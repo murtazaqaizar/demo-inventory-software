@@ -63,6 +63,13 @@ model Product {
   // The category decides the unit stock is counted and sold in. No category = sold by the piece.
   categoryId      String?
   category        Category? @relation(fields: [categoryId], references: [id])
+  // Brand, model and specification (client C, 2026-11-30). All optional, so shops
+  // that don't use them just leave them blank. A brand in use can't be deleted
+  // (Restrict) — products must never silently lose their brand.
+  brandId         String?
+  brand           Brand?    @relation(fields: [brandId], references: [id], onDelete: Restrict)
+  model           String? // "GWS 600"
+  specification   String? // "670W, 4 inch, 11000 rpm"
   // Quantities are stored in THOUSANDTHS of the product's unit (like paisa for money),
   // so 2.5 m = 2500 and no float drift creeps in. See src/lib/qty.ts.
   minStockMilli   Int      @default(0) // low-stock threshold (feature 5)
@@ -84,6 +91,7 @@ model Product {
 
   @@index([name])
   @@index([categoryId])
+  @@index([brandId])
 }
 
 model ProductColor {
@@ -126,6 +134,17 @@ model Color {
   invoiceItems    InvoiceItem[]
   creditNoteItems CreditNoteItem[]
   quotationItems  QuotationItem[]
+}
+
+// The shop's brand list (client C, 2026-11-30). Managed on /categories like colors,
+// so "Bosch", "bosch" and "BOSCH" stay one brand and products can be filtered by it.
+model Brand {
+  id        String   @id @default(cuid())
+  name      String   @unique // "Bosch"
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  products Product[]
 }
 
 model Category {
