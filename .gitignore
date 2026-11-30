@@ -44,6 +44,7 @@ next-env.d.ts
 
 # Client import data (real files) — keep only the .example.csv templates
 import-data/*.csv
+import-data/*.xlsx
 !import-data/*.example.csv
 
 # local DB snapshots taken before destructive operations
