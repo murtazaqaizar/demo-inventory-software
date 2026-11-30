@@ -107,9 +107,16 @@ export default async function ProductsPage({
         title="Products / Stock"
         description="Catalogue with sizes & variants, live stock levels and low-stock alerts."
         action={
-          <Link href="/products/new">
-            <Button>+ New product</Button>
-          </Link>
+          <div className="flex flex-wrap gap-2.5">
+            {owner && (
+              <Link href="/products/import">
+                <Button variant="secondary">Import from Excel</Button>
+              </Link>
+            )}
+            <Link href="/products/new">
+              <Button>+ New product</Button>
+            </Link>
+          </div>
         }
       />
 

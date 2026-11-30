@@ -91,6 +91,12 @@ export type ImportPlan = {
 
 export const MAX_ROWS = 5000;
 
+// Excel silently turns sizes like "7/29" or "4/1" into dates (29 July). The file
+// then holds a date and the original text is gone, so a product would quietly get
+// size "2026-07-29". The sheet reader (step 6) writes date cells as this marker +
+// the date, and planImport refuses them with a message saying how to fix it.
+export const EXCEL_DATE_MARK = "\u0000excel-date:";
+
 // ---------------------------------------------------------------------------
 // Columns
 // ---------------------------------------------------------------------------
@@ -162,6 +168,11 @@ export function normalizeHeader(h: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "");
+}
+
+/** Which field a column header means, or null if we don't recognise it. */
+export function fieldOf(header: string): Field | null {
+  return HEADER_ALIASES[normalizeHeader(header)] ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -242,7 +253,7 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
   };
 
   // --- Columns -------------------------------------------------------------
-  const fieldAt: (Field | null)[] = sheet.headers.map((h) => HEADER_ALIASES[normalizeHeader(h)] ?? null);
+  const fieldAt: (Field | null)[] = sheet.headers.map(fieldOf);
   const ignoredColumns = sheet.headers.filter((h, i) => tidy(h) && fieldAt[i] === null).map(tidy);
   const seenFields = new Set<Field>();
   sheet.headers.forEach((h, i) => {
@@ -261,9 +272,12 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
   const empty = emptyPlan(fileErrors, ignoredColumns, dataRows.length);
   if (fileErrors.length) return empty;
 
+  // A cell's text. Date cells (EXCEL_DATE_MARK) read as blank here; pass 1 reports
+  // them as errors first, so a blanked date can never slip through as valid.
   const cell = (r: SheetRow, f: Field) => {
     const i = fieldAt.indexOf(f);
-    return i === -1 ? "" : tidy(r.cells[i]);
+    const v = i === -1 ? "" : (r.cells[i] ?? "");
+    return v.startsWith(EXCEL_DATE_MARK) ? "" : tidy(v);
   };
 
   // --- Lookups (case-insensitive) -----------------------------------------
@@ -286,6 +300,15 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
   for (const r of dataRows) {
     const line = r.line;
     const errs: string[] = [];
+
+    r.cells.forEach((v, i) => {
+      if (fieldAt[i] && (v ?? "").startsWith(EXCEL_DATE_MARK)) {
+        const date = v.slice(EXCEL_DATE_MARK.length);
+        errs.push(
+          `"${tidy(sheet.headers[i])}" was turned into a date (${date}) by Excel. Format that column as Text, type the value again, and re-upload.`
+        );
+      }
+    });
 
     const category = cell(r, "category");
     const unitText = cell(r, "unit");

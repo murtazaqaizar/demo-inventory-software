@@ -7,7 +7,7 @@
  * (catalog) and fake sheets and checks what it decides. Exits non-zero on any
  * failure.
  */
-import { planImport, normalizeHeader, swatchFor, type Catalog, type Sheet, type ImportPlan } from "../src/lib/product-import.ts";
+import { planImport, normalizeHeader, swatchFor, EXCEL_DATE_MARK, type Catalog, type Sheet, type ImportPlan } from "../src/lib/product-import.ts";
 
 let failures = 0;
 let checks = 0;
@@ -194,7 +194,21 @@ const msgs = (plan: ImportPlan, line: number) => (row(plan, line)?.messages ?? [
   check("swatch: known names ignore case", swatchFor("BLACK") === "#111827");
 }
 
-// --- 10. Only-skips file has nothing to import ---------------------------------
+// --- 10. Excel turned a size into a date ---------------------------------------
+{
+  const p = planImport(
+    sheet([
+      { category: "Wire", size: `${EXCEL_DATE_MARK}2026-07-29` },
+      { category: "Wire", size: "7/29" }, // typed as text: fine
+    ]),
+    catalog
+  );
+  check("date: date cell refused with how-to-fix", msgs(p, 2).includes('"size" was turned into a date (2026-07-29)') && msgs(p, 2).includes("Format that column as Text"), msgs(p, 2));
+  check("date: same value as text is fine", row(p, 3)?.status === "new", row(p, 3));
+  check("date: blocks the import", !p.canImport);
+}
+
+// --- 11. Only-skips file has nothing to import ---------------------------------
 {
   const p = planImport(sheet([{ category: "Grinder", brand: "Bosch", model: "GWS 600", size: "4 inch" }]), catalog);
   check("nothing new: canImport is false", !p.canImport && p.summary.skippedRows === 1, p.summary);
