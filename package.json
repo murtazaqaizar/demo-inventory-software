@@ -22,6 +22,7 @@
     "verify:sheet-file": "tsx scripts/verify-sheet-file.mts",
     "import:test-file": "tsx scripts/make-import-test-file.mts",
     "import:test-cleanup": "tsx scripts/remove-import-test-data.mts",
+    "import:sample": "tsx scripts/make-sample-sheet.mts",
     "user:set": "tsx scripts/set-credentials.mts",
     "bench": "tsx scripts/bench-pages.mts",
     "verify:purchases": "tsx scripts/verify-purchase-edit.mts",
