@@ -11,6 +11,9 @@ import {
   createColor,
   updateColor,
   deleteColor,
+  createBrand,
+  updateBrand,
+  deleteBrand,
   type ActionResult,
 } from "./actions";
 import { Button, Input, Label, Panel, Select } from "@/components/ui";
@@ -357,6 +360,94 @@ export function ColorRow({ color, productCount, owner }: { color: ColorOption; p
             Edit
           </button>
           {productCount === 0 && <DeleteButton action={deleteColor} hidden={{ colorId: color.id }} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Brands
+// ---------------------------------------------------------------------------
+
+type BrandOption = { id: string; name: string };
+
+export function AddBrandForm() {
+  const [state, formAction, pending] = useActionState(
+    async (_p: ActionResult, fd: FormData) => createBrand(fd),
+    { ok: false }
+  );
+  return (
+    <form
+      key={state.ok ? state.message : "brand-form"}
+      action={formAction}
+      className="grid grid-cols-1 gap-3 border-b border-line px-6 py-4 sm:grid-cols-[1fr_auto] sm:items-end"
+    >
+      <div>
+        <Label htmlFor="new-brand-name">Brand name</Label>
+        <Input id="new-brand-name" name="name" required maxLength={40} placeholder="Bosch" />
+      </div>
+      <div>
+        <Button type="submit" disabled={pending}>
+          {pending ? "Adding…" : "Add brand"}
+        </Button>
+      </div>
+      {state.error && <p className="text-sm text-bad sm:col-span-2">{state.error}</p>}
+      {state.ok && state.message && <p className="text-sm text-ok sm:col-span-2">{state.message}</p>}
+    </form>
+  );
+}
+
+export function BrandRow({ brand, productCount, owner }: { brand: BrandOption; productCount: number; owner: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const [state, formAction, pending] = useActionState(async (_p: ActionResult, fd: FormData) => {
+    const r = await updateBrand(fd);
+    if (r.ok) setEditing(false);
+    return r;
+  }, { ok: false });
+
+  if (editing) {
+    return (
+      <form
+        action={formAction}
+        className="grid grid-cols-1 gap-3 border-b border-line px-6 py-3 last:border-0 sm:grid-cols-[1fr_auto] sm:items-end"
+      >
+        <input type="hidden" name="brandId" value={brand.id} />
+        <div>
+          <Label htmlFor={`b-${brand.id}-name`}>Brand name</Label>
+          <Input id={`b-${brand.id}-name`} name="name" required maxLength={40} defaultValue={brand.name} />
+        </div>
+        <div className="flex gap-2">
+          <Button type="submit" disabled={pending}>
+            {pending ? "Saving…" : "Save"}
+          </Button>
+          <Button type="button" variant="secondary" onClick={() => setEditing(false)}>
+            Cancel
+          </Button>
+        </div>
+        {state.error && <p className="text-sm text-bad sm:col-span-2">{state.error}</p>}
+      </form>
+    );
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-3 border-b border-line px-6 py-2.5 last:border-0">
+      <div className="flex items-center gap-2.5">
+        <span className="font-medium text-ink">{brand.name}</span>
+        <a href={`/products?brand=${brand.id}`} className="text-[13px] text-ink-muted underline-offset-2 hover:underline">
+          · {productCount} product{productCount === 1 ? "" : "s"}
+        </a>
+      </div>
+      {owner && (
+        <div className="flex items-center gap-4">
+          <button
+            type="button"
+            onClick={() => setEditing(true)}
+            className="text-sm font-medium text-ink transition-colors duration-150 hover:underline"
+          >
+            Edit
+          </button>
+          {productCount === 0 && <DeleteButton action={deleteBrand} hidden={{ brandId: brand.id }} />}
         </div>
       )}
     </div>

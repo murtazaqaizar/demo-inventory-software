@@ -293,3 +293,73 @@ export async function deleteColor(formData: FormData): Promise<ActionResult> {
     return { ok: true, message: `${existing.name} deleted.` };
   }, (error) => ({ ok: false, error }));
 }
+
+// ---------------------------------------------------------------------------
+// Brands (client C, 2026-11-30: products carry brand + model + specification)
+// ---------------------------------------------------------------------------
+
+const brandSchema = z.object({ name: nameField });
+
+async function brandNameTaken(name: string, exceptId?: string) {
+  const hit = await prisma.brand.findFirst({
+    where: { name: { equals: name, mode: "insensitive" }, ...(exceptId ? { id: { not: exceptId } } : {}) },
+    select: { id: true },
+  });
+  return !!hit;
+}
+
+// Staff may add brands (they add products too); rename and delete are owner-only.
+export async function createBrand(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requireUserApi();
+    const parsed = brandSchema.safeParse(Object.fromEntries(formData));
+    if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
+    const { name } = parsed.data;
+    if (await brandNameTaken(name)) return { ok: false, error: `A brand called "${name}" already exists.` };
+
+    const b = await prisma.brand.create({ data: { name } });
+    await audit({ id: user.id, username: user.username }, "BRAND_ADD", "Brand", b.id, `Added brand ${name}`);
+    done();
+    return { ok: true, message: `${name} added.` };
+  }, (error) => ({ ok: false, error }));
+}
+
+// Renaming is safe: products point at the brand by id, so every product, bill
+// and quotation shows the new name at once.
+export async function updateBrand(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requireOwnerApi();
+    const parsed = brandSchema.extend({ brandId: z.string().min(1) }).safeParse(Object.fromEntries(formData));
+    if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
+    const { brandId, name } = parsed.data;
+    const existing = await prisma.brand.findUnique({ where: { id: brandId } });
+    if (!existing) return { ok: false, error: "Brand not found" };
+    if (await brandNameTaken(name, brandId)) return { ok: false, error: `A brand called "${name}" already exists.` };
+
+    await prisma.brand.update({ where: { id: brandId }, data: { name } });
+    await audit({ id: user.id, username: user.username }, "BRAND_EDIT", "Brand", brandId, `Renamed brand ${existing.name} → ${name}`);
+    done();
+    return { ok: true, message: "Saved." };
+  }, (error) => ({ ok: false, error }));
+}
+
+export async function deleteBrand(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requireOwnerApi();
+    const brandId = String(formData.get("brandId") ?? "");
+    const existing = await prisma.brand.findUnique({
+      where: { id: brandId },
+      include: { _count: { select: { products: true } } },
+    });
+    if (!existing) return { ok: false, error: "Brand not found" };
+    // The database refuses this too (ON DELETE RESTRICT); checking first gives a
+    // readable message instead of a foreign-key error.
+    if (existing._count.products > 0) {
+      return { ok: false, error: `${existing.name} is used by ${existing._count.products} product(s).` };
+    }
+    await prisma.brand.delete({ where: { id: brandId } });
+    await audit({ id: user.id, username: user.username }, "BRAND_DELETE", "Brand", brandId, `Deleted brand ${existing.name}`);
+    done();
+    return { ok: true, message: `${existing.name} deleted.` };
+  }, (error) => ({ ok: false, error }));
+}

@@ -48,6 +48,11 @@ export const PRODUCT_INCLUDE = {
   colors: { select: { color: { select: COLOR_FIELDS } } },
 } as const;
 
+// The shop's brand list, for the product form's brand dropdown and the brand filter.
+export async function listBrands() {
+  return prisma.brand.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } });
+}
+
 // The shop's color list, for the product form's swatch dropdown.
 export async function listColors() {
   return prisma.color.findMany({ orderBy: { name: "asc" }, select: COLOR_FIELDS });

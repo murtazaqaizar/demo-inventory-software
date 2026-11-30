@@ -9,12 +9,16 @@ import { PIECE, qtyStep, unitShort, type Unit } from "@/lib/qty";
 import { Swatch, type ColorOption } from "@/components/color-select";
 
 export type CategoryOption = { id: string; name: string; unit: Unit };
+export type BrandOption = { id: string; name: string };
 
 export type ProductInitial = {
   id: string;
   name: string;
   size: string | null;
   variant: string | null;
+  brandId: string | null;
+  model: string | null;
+  specification: string | null;
   colorIds: string[]; // color variants this product comes in
   categoryId: string | null;
   minStock: number; // in the product's unit (not thousandths)
@@ -24,11 +28,13 @@ export type ProductInitial = {
 export function ProductForm({
   canSeeCost,
   categories,
+  brands,
   colors,
   initial,
 }: {
   canSeeCost: boolean;
   categories: CategoryOption[];
+  brands: BrandOption[];
   colors: ColorOption[];
   initial?: ProductInitial;
 }) {
@@ -98,6 +104,29 @@ export function ProductForm({
           </div>
         </div>
 
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+          <div>
+            <Label htmlFor="brandId">Brand</Label>
+            <Select id="brandId" name="brandId" defaultValue={initial?.brandId ?? ""}>
+              <option value="">No brand</option>
+              {brands.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </Select>
+            <p className="mt-1.5 text-[13px] text-ink-muted">
+              <Link href="/categories" className="underline-offset-2 hover:underline">
+                Manage brands
+              </Link>
+            </p>
+          </div>
+          <div>
+            <Label htmlFor="model">Model</Label>
+            <Input id="model" name="model" maxLength={60} placeholder="GWS 600" defaultValue={initial?.model ?? ""} />
+          </div>
+        </div>
+
         <fieldset>
           <legend className="mb-1.5 block text-[13px] font-medium text-ink-muted">
             Colors (optional) — tick every color this item comes in
@@ -142,9 +171,23 @@ export function ProductForm({
             <Input id="size" name="size" placeholder="4 inch" defaultValue={initial?.size ?? ""} />
           </div>
           <div>
-            <Label htmlFor="variant">Variant / brand</Label>
-            <Input id="variant" name="variant" placeholder="1.0mm - Brand A" defaultValue={initial?.variant ?? ""} />
+            <Label htmlFor="variant">Variant</Label>
+            <Input id="variant" name="variant" placeholder="1.0mm" defaultValue={initial?.variant ?? ""} />
           </div>
+        </div>
+
+        <div>
+          <Label htmlFor="specification">Specification</Label>
+          <Input
+            id="specification"
+            name="specification"
+            maxLength={200}
+            placeholder="670W, 4 inch, 11000 rpm"
+            defaultValue={initial?.specification ?? ""}
+          />
+          <p className="mt-1.5 text-[13px] text-ink-muted">
+            Shown on the products list and searchable. Not printed on bills, to keep lines short.
+          </p>
         </div>
 
         <div>

@@ -35,7 +35,7 @@ const NO_CATEGORY = "none";
 export default async function ProductsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; page?: string; low?: string; category?: string; color?: string }>;
+  searchParams: Promise<{ q?: string; page?: string; low?: string; category?: string; color?: string; brand?: string }>;
 }) {
   const user = await requireUser();
   const owner = user.role === "OWNER";
@@ -61,11 +61,15 @@ export default async function ProductsPage({
   else if (sp.category) where.categoryId = sp.category;
   // ?color=<id> shows only products that come in that color, and only that color's row.
   if (sp.color) where.colors = { some: { colorId: sp.color } };
+  // ?brand=<id> shows only that brand's products.
+  if (sp.brand) where.brandId = sp.brand;
 
-  const [categories, usedColors, products, total] = await Promise.all([
+  const [categories, usedColors, usedBrands, products, total] = await Promise.all([
     listCategories(),
     // Color chips: only colors some product actually comes in.
     prisma.color.findMany({ where: { variants: { some: {} } }, orderBy: { name: "asc" }, select: { id: true, name: true, hex: true } }),
+    // Brand chips: only brands some active product actually carries.
+    prisma.brand.findMany({ where: { products: { some: { active: true } } }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
     prisma.product.findMany({
       where,
       include: { category: { select: { name: true, unit: true } }, ...PRODUCT_BRAND, colors: { select: { color: { select: { id: true, name: true, hex: true } } } } },
@@ -78,11 +82,15 @@ export default async function ProductsPage({
   const ids = products.map((p) => p.id);
   const [stock, colorStock] = await Promise.all([getStockMap(ids), getColorStockMap(ids)]);
 
-  const tagHref = (category?: string, color: string | undefined = sp.color) => {
+  // Link for a filter chip: keeps the other filters, changes only what's passed.
+  // Passing a key as undefined clears that filter ("All").
+  const tagHref = (change: { category?: string; color?: string; brand?: string }) => {
+    const f = { category: sp.category, color: sp.color, brand: sp.brand, ...change };
     const qs = new URLSearchParams();
     if (sp.q) qs.set("q", sp.q);
-    if (category) qs.set("category", category);
-    if (color) qs.set("color", color);
+    if (f.category) qs.set("category", f.category);
+    if (f.color) qs.set("color", f.color);
+    if (f.brand) qs.set("brand", f.brand);
     const query = qs.toString();
     return query ? `/products?${query}` : "/products";
   };
@@ -113,16 +121,17 @@ export default async function ProductsPage({
         >
           {sp.category && <input type="hidden" name="category" value={sp.category} />}
           {sp.color && <input type="hidden" name="color" value={sp.color} />}
+          {sp.brand && <input type="hidden" name="brand" value={sp.brand} />}
         </SearchBar>
 
         {categories.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 md:px-6">
             <span className="mr-1 text-[13px] font-medium text-ink-muted">Product</span>
-            <Link href={tagHref()} className={tagClass(!sp.category)}>
+            <Link href={tagHref({ category: undefined })} className={tagClass(!sp.category)}>
               All
             </Link>
             {categories.map((c) => (
-              <Link key={c.id} href={tagHref(c.id)} className={tagClass(sp.category === c.id)}>
+              <Link key={c.id} href={tagHref({ category: c.id })} className={tagClass(sp.category === c.id)}>
                 {c.name} <span className="ml-1 text-ink-faint">{unitShort(c.unit as Unit)}</span>
               </Link>
             ))}
@@ -132,13 +141,27 @@ export default async function ProductsPage({
         {usedColors.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 md:px-6">
             <span className="mr-1 text-[13px] font-medium text-ink-muted">Color</span>
-            <Link href={tagHref(sp.category, undefined)} className={tagClass(!sp.color)}>
+            <Link href={tagHref({ color: undefined })} className={tagClass(!sp.color)}>
               All
             </Link>
             {usedColors.map((c) => (
-              <Link key={c.id} href={tagHref(sp.category, c.id)} className={`${tagClass(sp.color === c.id)} gap-1.5`}>
+              <Link key={c.id} href={tagHref({ color: c.id })} className={`${tagClass(sp.color === c.id)} gap-1.5`}>
                 <Swatch hex={c.hex} size={12} />
                 {c.name}
+              </Link>
+            ))}
+          </div>
+        )}
+
+        {usedBrands.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3 md:px-6">
+            <span className="mr-1 text-[13px] font-medium text-ink-muted">Brand</span>
+            <Link href={tagHref({ brand: undefined })} className={tagClass(!sp.brand)}>
+              All
+            </Link>
+            {usedBrands.map((b) => (
+              <Link key={b.id} href={tagHref({ brand: b.id })} className={tagClass(sp.brand === b.id)}>
+                {b.name}
               </Link>
             ))}
           </div>
@@ -255,7 +278,7 @@ export default async function ProductsPage({
         page={page}
         pageSize={PAGE_SIZE}
         total={total}
-        params={{ q: sp.q, category: sp.category, color: sp.color }}
+        params={{ q: sp.q, category: sp.category, color: sp.color, brand: sp.brand }}
       />
     </div>
   );

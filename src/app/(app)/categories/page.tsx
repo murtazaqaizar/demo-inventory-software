@@ -2,13 +2,13 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/guards";
 import { EmptyState, Panel, PanelHeader, PageHeader } from "@/components/ui";
 import { UNIT_FIELDS } from "@/lib/products";
-import { AddCategoryForm, AddColorForm, AddUnitForm, CategoryRow, ColorRow, UnitRow } from "./category-forms";
+import { AddBrandForm, AddCategoryForm, AddColorForm, AddUnitForm, BrandRow, CategoryRow, ColorRow, UnitRow } from "./category-forms";
 
 export default async function CategoriesPage() {
   const user = await requireUser();
   const owner = user.role === "OWNER";
 
-  const [categories, units, colors, withStock] = await Promise.all([
+  const [categories, units, colors, brands, withStock] = await Promise.all([
     prisma.category.findMany({
       orderBy: { name: "asc" },
       include: { unit: { select: { id: true, ...UNIT_FIELDS } }, _count: { select: { products: true } } },
@@ -20,6 +20,10 @@ export default async function CategoriesPage() {
     prisma.color.findMany({
       orderBy: { name: "asc" },
       select: { id: true, name: true, hex: true, _count: { select: { variants: true } } },
+    }),
+    prisma.brand.findMany({
+      orderBy: { name: "asc" },
+      select: { id: true, name: true, _count: { select: { products: true } } },
     }),
     // Categories whose unit is locked: at least one product with stock history.
     prisma.product.findMany({
@@ -34,8 +38,8 @@ export default async function CategoriesPage() {
   return (
     <div>
       <PageHeader
-        title="Categories, units & colors"
-        description="Group products, choose the unit each group is counted and sold in, and keep the color list."
+        title="Categories, units, colors & brands"
+        description="Group products, choose the unit each group is counted and sold in, and keep the color and brand lists."
       />
 
       <div className="mb-6">
@@ -75,10 +79,18 @@ export default async function CategoriesPage() {
         ))}
       </Panel>
 
+      <Panel className="mt-6">
+        <PanelHeader title={`Brands (${brands.length})`} />
+        <AddBrandForm />
+        {brands.map(({ _count, ...b }) => (
+          <BrandRow key={b.id} brand={b} productCount={_count.products} owner={owner} />
+        ))}
+      </Panel>
+
       <p className="mt-6 max-w-[72ch] text-[15px] text-ink-muted">
         Products without a category are counted by the piece. A category&apos;s unit can&apos;t be
-        changed once its products have stock — create a new category instead. Categories, units and colors
-        can only be deleted when nothing uses them.
+        changed once its products have stock — create a new category instead. Categories, units, colors
+        and brands can only be deleted when nothing uses them.
       </p>
     </div>
   );

@@ -4,7 +4,8 @@ import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
-import { PRODUCT_INCLUDE, UNIT_FIELDS, nextProductCode } from "@/lib/products";
+import { PRODUCT_BRAND, PRODUCT_INCLUDE, UNIT_FIELDS, nextProductCode } from "@/lib/products";
+import { productLabel } from "@/lib/product-label";
 import { requireUserApi, requireOwnerApi } from "@/lib/guards";
 import { rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
@@ -20,6 +21,10 @@ const productFields = {
   size: z.string().optional(),
   variant: z.string().optional(),
   categoryId: z.string().min(1, "Pick a category"),
+  // Brand / model / specification (client C, 2026-11-30). Blank brandId = no brand.
+  brandId: z.string().optional(),
+  model: z.string().max(60, "Keep the model under 60 characters").optional(),
+  specification: z.string().max(200, "Keep the specification under 200 characters").optional(),
   minStock: qtyText,
 };
 
@@ -47,32 +52,50 @@ async function unitForCategory(categoryId: string | null): Promise<Unit> {
   return c?.unit ?? PIECE;
 }
 
+// The brand picked on the form, checked against the shop's list so a stale form
+// can't attach a deleted brand. Blank = no brand.
+async function chosenBrandId(raw: string | undefined): Promise<{ brandId: string | null } | { error: string }> {
+  const id = (raw ?? "").trim();
+  if (!id) return { brandId: null };
+  const hit = await prisma.brand.findUnique({ where: { id }, select: { id: true } });
+  return hit ? { brandId: hit.id } : { error: "That brand no longer exists. Refresh the page." };
+}
+
+// What tells one product apart from another. Everything but categoryId is optional.
+type Identity = {
+  categoryId: string;
+  brandId: string | null;
+  model: string | null;
+  size: string | null;
+  variant: string | null;
+};
+
 // Products have no name of their own (client B, 2026-10-08): the category is the
-// product, and size + variant tell items apart. `Product.name` stores the category's
-// name so every screen, search and report keeps reading it unchanged; renaming a
-// category renames its products (categories/actions.ts).
-async function nameAndClash(
-  categoryId: string,
-  size: string | null,
-  variant: string | null,
-  exceptId?: string
-): Promise<{ name: string } | { error: string }> {
-  const category = await prisma.category.findUnique({ where: { id: categoryId }, select: { name: true } });
+// product, and brand + model + size + variant tell items apart. `Product.name` stores
+// the category's name so every screen, search and report keeps reading it unchanged;
+// renaming a category renames its products (categories/actions.ts).
+async function nameAndClash(id: Identity, exceptId?: string): Promise<{ name: string } | { error: string }> {
+  const category = await prisma.category.findUnique({ where: { id: id.categoryId }, select: { name: true } });
   if (!category) return { error: "That category no longer exists. Refresh the page." };
-  // Same category + size + variant would print identically on a bill.
+  // Same category + brand + model + size + variant would print identically on a
+  // bill. Text compares ignoring case ("GWS 600" = "gws 600"); blank matches blank.
+  const sameText = (v: string | null) => (v ? { equals: v, mode: "insensitive" as const } : null);
   const twin = await prisma.product.findFirst({
     where: {
       active: true,
-      categoryId,
-      size: size ? { equals: size, mode: "insensitive" } : null,
-      variant: variant ? { equals: variant, mode: "insensitive" } : null,
+      categoryId: id.categoryId,
+      brandId: id.brandId,
+      model: sameText(id.model),
+      size: sameText(id.size),
+      variant: sameText(id.variant),
       ...(exceptId ? { id: { not: exceptId } } : {}),
     },
-    select: { code: true },
+    select: { code: true, ...PRODUCT_BRAND },
   });
   if (twin) {
+    const label = productLabel({ name: category.name, brand: twin.brand, model: id.model, size: id.size, variant: id.variant });
     return {
-      error: `${category.name}${size ? " " + size : ""}${variant ? " · " + variant : ""} already exists (${twin.code}). Change the size or variant to tell them apart.`,
+      error: `${label} already exists (${twin.code}). Change the brand, model, size or variant to tell them apart.`,
     };
   }
   return { name: category.name };
@@ -111,7 +134,10 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
     const minErr = qtyError(d.minStock, unit, { allowZero: true });
     if (minErr) return { ok: false, error: `Low-stock level: ${minErr}` };
 
-    const named = await nameAndClash(categoryId!, clean(d.size), clean(d.variant));
+    const brand = await chosenBrandId(d.brandId);
+    if ("error" in brand) return { ok: false, error: brand.error };
+    const identity = { categoryId: categoryId!, brandId: brand.brandId, model: clean(d.model), size: clean(d.size), variant: clean(d.variant) };
+    const named = await nameAndClash(identity);
     if ("error" in named) return { ok: false, error: named.error };
 
     const code = await nextProductCode();
@@ -119,8 +145,11 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
       data: {
         code,
         name: named.name,
-        size: clean(d.size),
-        variant: clean(d.variant),
+        size: identity.size,
+        variant: identity.variant,
+        brandId: identity.brandId,
+        model: identity.model,
+        specification: clean(d.specification),
         categoryId,
         colors: colorIds.length ? { create: colorIds.map((colorId) => ({ colorId })) } : undefined,
         minStockMilli: d.minStock,
@@ -276,15 +305,21 @@ export async function updateProduct(formData: FormData): Promise<ActionResult> {
     const minErr = qtyError(d.minStock, newUnit, { allowZero: true });
     if (minErr) return { ok: false, error: `Low-stock level: ${minErr}` };
 
-    const named = await nameAndClash(categoryId!, clean(d.size), clean(d.variant), d.productId);
+    const brand = await chosenBrandId(d.brandId);
+    if ("error" in brand) return { ok: false, error: brand.error };
+    const identity = { categoryId: categoryId!, brandId: brand.brandId, model: clean(d.model), size: clean(d.size), variant: clean(d.variant) };
+    const named = await nameAndClash(identity, d.productId);
     if ("error" in named) return { ok: false, error: named.error };
 
     await prisma.product.update({
       where: { id: d.productId },
       data: {
         name: named.name,
-        size: clean(d.size),
-        variant: clean(d.variant),
+        size: identity.size,
+        variant: identity.variant,
+        brandId: identity.brandId,
+        model: identity.model,
+        specification: clean(d.specification),
         categoryId,
         minStockMilli: d.minStock,
         colors: {
