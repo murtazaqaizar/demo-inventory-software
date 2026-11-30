@@ -18,6 +18,7 @@
 
 import { qtyError, toMilli, type Unit } from "@/lib/qty";
 import { rupeesToPaisa } from "@/lib/money";
+import { SHOP_LOCATION_ID } from "@/lib/locations";
 
 // ---------------------------------------------------------------------------
 // Input / output types
@@ -33,6 +34,8 @@ export type Catalog = {
   categories: { id: string; name: string; unitId: string }[];
   brands: { id: string; name: string }[];
   colors: { id: string; name: string }[];
+  /** Stock locations (client C). Never created by an import — like units. */
+  locations: { id: string; name: string }[];
   /** Active products, to spot rows that already exist. */
   products: {
     code: string;
@@ -57,8 +60,11 @@ export type PlannedProduct = {
   specification: string | null;
   costPaisa: number;
   minStockMilli: number;
-  /** No colors: one entry with color null. With colors: one entry per color. */
-  stock: { color: Ref | null; openingMilli: number }[];
+  /**
+   * Opening stock, one entry per sheet row: per color (null = no colors) and per
+   * location. A color can appear in several entries — once per location.
+   */
+  stock: { color: Ref | null; locationId: string; openingMilli: number }[];
 };
 
 export type RowStatus = "new" | "skip" | "error";
@@ -110,11 +116,16 @@ export type Field =
   | "variant"
   | "color"
   | "specification"
+  | "location"
   | "opening_stock"
   | "cost_rs"
   | "low_stock";
 
-/** Column order of the downloadable template (step 6). */
+/**
+ * Column order of the downloadable template (step 6). Scripts that write sheets
+ * cell-by-position keep their OWN header list — adding a field here would shift
+ * their data a column.
+ */
 export const TEMPLATE_FIELDS: Field[] = [
   "category",
   "unit",
@@ -124,6 +135,7 @@ export const TEMPLATE_FIELDS: Field[] = [
   "variant",
   "color",
   "specification",
+  "location", // where the opening stock is (client C); blank = Shop
   "opening_stock",
   "cost_rs",
   "low_stock",
@@ -149,6 +161,10 @@ const HEADER_ALIASES: Record<string, Field> = {
   specifications: "specification",
   spec: "specification",
   specs: "specification",
+  location: "location",
+  stock_location: "location",
+  store: "location",
+  godown: "location",
   opening_stock: "opening_stock",
   stock: "opening_stock",
   qty: "opening_stock",
@@ -237,6 +253,7 @@ type ParsedRow = {
   variant: string | null;
   color: string | null;
   specification: string | null;
+  locationId: string; // resolved; blank cell = Shop
   openingMilli: number; // 0 when blank
   costPaisa: number | null; // null = not given
   minStockMilli: number | null; // null = not given
@@ -291,6 +308,9 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
   const categoryByName = new Map(catalog.categories.map((c) => [lower(c.name), c]));
   const brandByName = new Map(catalog.brands.map((b) => [lower(b.name), b]));
   const colorByName = new Map(catalog.colors.map((c) => [lower(c.name), c]));
+  const locationByName = new Map(catalog.locations.map((l) => [lower(l.name), l]));
+  const locationName = new Map(catalog.locations.map((l) => [l.id, l.name]));
+  const locationList = catalog.locations.map((l) => l.name).join(", ");
 
   // New categories: the first row naming one decides its unit; later rows must agree.
   const newCategories = new Map<string, { name: string; unitId: string; line: number }>();
@@ -355,6 +375,16 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
     }
     const unit = unitId ? unitById.get(unitId) : undefined;
 
+    // Location: blank = Shop. Never created by an import — a typo ("Warehous")
+    // must not quietly become a new place to keep stock.
+    const locationText = cell(r, "location");
+    let locationId: string = SHOP_LOCATION_ID;
+    if (locationText) {
+      const loc = locationByName.get(lower(locationText));
+      if (loc) locationId = loc.id;
+      else errs.push(`Unknown location "${locationText}". Use one of: ${locationList} — or add it on Categories first.`);
+    }
+
     // Numbers.
     const opening = parseNumber(cell(r, "opening_stock"));
     const cost = parseNumber(cell(r, "cost_rs"));
@@ -399,6 +429,7 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
         variant: orNull(cell(r, "variant")),
         color: orNull(color),
         specification: orNull(specification),
+        locationId,
         openingMilli,
         costPaisa,
         minStockMilli,
@@ -444,19 +475,27 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
     }
 
     const errs: string[] = [];
-    // Colors: all rows have one, or none do; never the same color twice.
+    // Colors: all rows have one, or none do.
     const withColor = rows.filter((r) => r.color);
     if (withColor.length && withColor.length !== rows.length) {
       errs.push("Some rows of this product have a color and some don't. Give every row a color, or none.");
     }
-    if (!withColor.length && rows.length > 1) {
-      errs.push(`The same product appears on rows ${lines.join(", ")}. Give each row a different color, or remove the repeat.`);
-    }
-    const seenColor = new Map<string, number>();
-    for (const r of withColor) {
-      const before = seenColor.get(lower(r.color));
-      if (before) errs.push(`Color ${r.color} appears twice for this product (rows ${before} and ${r.line}).`);
-      else seenColor.set(lower(r.color), r.line);
+    // Each row is one (color, location) of the product — the same pair twice is a
+    // repeat. Different locations are fine (client C): Shop row + Warehouse row.
+    const seen = new Map<string, number>();
+    for (const r of rows) {
+      const k = `${lower(r.color)}\u0001${r.locationId}`;
+      const before = seen.get(k);
+      if (before === undefined) {
+        seen.set(k, r.line);
+        continue;
+      }
+      const where = locationName.get(r.locationId) ?? "Shop";
+      errs.push(
+        r.color
+          ? `Color ${r.color} appears twice for this product in ${where} (rows ${before} and ${r.line}).`
+          : `The same product appears twice in ${where} (rows ${before} and ${r.line}). Give each row a different color or location, or remove the repeat.`
+      );
     }
     // Product-wide values may be left blank on extra rows, but must not disagree.
     const agree = <T>(label: string, pick: (r: ParsedRow) => T | null): T | null => {
@@ -504,9 +543,11 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
       specification,
       costPaisa,
       minStockMilli,
-      stock: withColor.length
-        ? rows.map((r) => ({ color: colorRef(r.color!), openingMilli: r.openingMilli }))
-        : [{ color: null, openingMilli: first.openingMilli }],
+      stock: rows.map((r) => ({
+        color: r.color ? colorRef(r.color) : null,
+        locationId: r.locationId,
+        openingMilli: r.openingMilli,
+      })),
     });
     for (const r of rows) results.set(r.line, { line: r.line, status: "new", messages: [] });
   }

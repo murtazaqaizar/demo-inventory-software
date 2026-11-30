@@ -4,6 +4,7 @@ import { requireOwnerPage } from "@/lib/guards";
 import { Button, PageHeader } from "@/components/ui";
 import type { ShopLists } from "@/lib/sheet-file";
 import { recentImports } from "@/lib/product-import-db";
+import { listLocations } from "@/lib/products";
 import { ImportClient } from "./import-client";
 import type { RecentImport } from "./recent-imports";
 
@@ -17,12 +18,13 @@ export default async function ImportProductsPage() {
   await requireOwnerPage();
 
   // The shop's lists, for the template's "Your lists" sheet; and the last imports, to undo.
-  const [units, categories, brands, colors, imports] = await Promise.all([
+  const [units, categories, brands, colors, imports, locations] = await Promise.all([
     prisma.unit.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, short: true, decimals: true } }),
     prisma.category.findMany({ orderBy: { name: "asc" }, select: { name: true, unit: { select: { short: true } } } }),
     prisma.brand.findMany({ orderBy: { name: "asc" }, select: { name: true } }),
     prisma.color.findMany({ orderBy: { name: "asc" }, select: { name: true } }),
     recentImports(),
+    listLocations(),
   ]);
   const recent: RecentImport[] = imports.map((im) => ({
     id: im.id,
@@ -39,6 +41,7 @@ export default async function ImportProductsPage() {
     categories: categories.map((c) => ({ name: c.name, unit: c.unit.short })),
     brands: brands.map((b) => b.name),
     colors: colors.map((c) => c.name),
+    locations: locations.map((l) => l.name),
   };
 
   return (

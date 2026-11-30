@@ -84,6 +84,7 @@ export type ShopLists = {
   categories: { name: string; unit: string }[];
   brands: string[];
   colors: string[];
+  locations: string[]; // client C — Shop first
 };
 
 const widths = (...w: number[]) => w.map((width) => ({ width }));
@@ -100,19 +101,30 @@ export function templateSheets(lists: ShopLists): OutSheet[] {
     ["• One row per product. A product that comes in several colors gets ONE ROW PER COLOR, each with that color's stock."],
     ["• category is required — it is the product's name (Grinder, Cutting Disc, Wire…)."],
     ["• unit is only needed for a NEW category. Use a unit from the 'Your lists' sheet."],
-    ["• New categories, brands and colors are created for you. New units are not — add them in the app first."],
+    ["• New categories, brands and colors are created for you. New units and locations are not — add them in the app first."],
+    ["• location is where the opening stock is (Shop, Warehouse…). Blank = Shop. Stock in two places = one row per place."],
     ["• Products that already exist are skipped, never changed."],
     ["• Sizes like 7/29 or 4/1: format the size column as Text first, or Excel turns them into dates."],
     ["• Leave the first row (the column names) as it is."],
     [],
     ["Example rows (copy the pattern to the Products sheet — these are not imported):"],
     [...TEMPLATE_FIELDS],
-    ["Grinder", "Piece", "Bosch", "GWS 600", "4 inch", "", "", "670W, 11000 rpm", "12", "8500", "2"],
-    ["Pipe", "Meter", "Dadex", "", "1 inch", "Class B", "Red", "", "120", "90", "20"],
-    ["Pipe", "Meter", "Dadex", "", "1 inch", "Class B", "Blue", "", "60", "90", "20"],
+    // Same order as TEMPLATE_FIELDS: … specification, location, opening_stock, cost_rs, low_stock
+    ["Grinder", "Piece", "Bosch", "GWS 600", "4 inch", "", "", "670W, 11000 rpm", "", "12", "8500", "2"],
+    ["Grinder", "Piece", "Bosch", "GWS 600", "4 inch", "", "", "670W, 11000 rpm", "Warehouse", "30", "8500", "2"],
+    ["Pipe", "Meter", "Dadex", "", "1 inch", "Class B", "Red", "", "", "120", "90", "20"],
+    ["Pipe", "Meter", "Dadex", "", "1 inch", "Class B", "Blue", "", "", "60", "90", "20"],
   ];
-  const longest = Math.max(lists.units.length, lists.categories.length, lists.brands.length, lists.colors.length);
-  const yourLists: (string | null)[][] = [["Units", "Decimals?", "", "Categories", "Counted in", "", "Brands", "", "Colors"]];
+  const longest = Math.max(
+    lists.units.length,
+    lists.categories.length,
+    lists.brands.length,
+    lists.colors.length,
+    lists.locations.length
+  );
+  const yourLists: (string | null)[][] = [
+    ["Units", "Decimals?", "", "Categories", "Counted in", "", "Brands", "", "Colors", "", "Locations"],
+  ];
   for (let i = 0; i < longest; i++) {
     const u = lists.units[i];
     const c = lists.categories[i];
@@ -126,12 +138,14 @@ export function templateSheets(lists: ShopLists): OutSheet[] {
       lists.brands[i] ?? null,
       null,
       lists.colors[i] ?? null,
+      null,
+      lists.locations[i] ?? null,
     ]);
   }
   return [
-    { sheet: "Products", data: [[...TEMPLATE_FIELDS]], columns: widths(18, 10, 16, 14, 12, 14, 12, 30, 14, 10, 10), stickyRowsCount: 1 },
-    { sheet: "How to fill", data: howTo, columns: widths(18, 10, 12, 12, 10, 10, 8, 18, 14, 10, 10) },
-    { sheet: "Your lists", data: yourLists, columns: widths(20, 12, 3, 20, 14, 3, 20, 3, 16), stickyRowsCount: 1 },
+    { sheet: "Products", data: [[...TEMPLATE_FIELDS]], columns: widths(18, 10, 16, 14, 12, 14, 12, 30, 14, 14, 10, 10), stickyRowsCount: 1 },
+    { sheet: "How to fill", data: howTo, columns: widths(18, 10, 12, 12, 10, 10, 8, 18, 12, 14, 10, 10) },
+    { sheet: "Your lists", data: yourLists, columns: widths(20, 12, 3, 20, 14, 3, 20, 3, 16, 3, 16), stickyRowsCount: 1 },
   ];
 }
 

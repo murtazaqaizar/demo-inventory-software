@@ -92,12 +92,17 @@ try {
     categories: cats.map((c) => ({ name: c.name, unit: c.unit.short })),
     brands: catalog.brands.map((b) => b.name).sort(),
     colors: catalog.colors.map((c) => c.name).sort(),
+    locations: catalog.locations.map((l) => l.name),
   });
-  sheets[0].data = [[...TEMPLATE_FIELDS], ...products];
+  // The rows above are written without the location column (blank = Shop). Insert
+  // it where the template has it, so the client's sample matches the template.
+  const at = TEMPLATE_FIELDS.indexOf("location");
+  const withLocation = products.map((r) => [...r.slice(0, at), "", ...r.slice(at)]);
+  sheets[0].data = [[...TEMPLATE_FIELDS], ...withLocation];
 
   // Check it with the real rules against this database before handing it out.
   const plan = planImport(
-    { headers: [...TEMPLATE_FIELDS], rows: products.map((cells, i) => ({ line: i + 2, cells: cells.map(String) })) },
+    { headers: [...TEMPLATE_FIELDS], rows: withLocation.map((cells, i) => ({ line: i + 2, cells: cells.map(String) })) },
     catalog
   );
   console.log(`Check: ${JSON.stringify(plan.summary)}  canImport=${plan.canImport}`);

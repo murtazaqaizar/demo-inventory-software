@@ -14,12 +14,12 @@
  */
 import { join } from "node:path";
 import writeExcelFile from "write-excel-file/node";
-import { TEMPLATE_FIELDS } from "../src/lib/product-import.ts";
-
 const N = Number(process.argv[2] ?? 600);
 type Cell = string | number | Date | null;
-const head = [...TEMPLATE_FIELDS];
-// category, unit, brand, model, size, variant, color, specification, opening_stock, cost_rs, low_stock
+// This script writes cells by POSITION, so it keeps its own column list rather
+// than the app's template (which gained "location" — that would shift every cell).
+// The import accepts any column order; a missing location column means Shop.
+const head = ["category", "unit", "brand", "model", "size", "variant", "color", "specification", "opening_stock", "cost_rs", "low_stock"];
 const row = (...cells: Cell[]): Cell[] => cells;
 
 const rows: Cell[][] = [head];

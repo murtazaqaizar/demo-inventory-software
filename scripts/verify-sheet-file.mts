@@ -36,6 +36,7 @@ const catalog: Catalog = {
   categories: [{ id: "c_wire", name: "Wire", unitId: "u_m" }],
   brands: [],
   colors: [],
+  locations: [{ id: "loc_shop", name: "Shop" }],
   products: [],
 };
 
@@ -109,6 +110,7 @@ try {
       categories: [{ name: "Wire", unit: "m" }],
       brands: ["Bosch"],
       colors: ["Red", "Blue"],
+      locations: ["Shop", "Warehouse"],
     });
     await writeExcelFile(sheets).toFile(path);
     const first = toSheet(await read(path)); // the page reads the FIRST sheet

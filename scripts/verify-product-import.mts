@@ -31,12 +31,13 @@ const catalog: Catalog = {
   ],
   brands: [{ id: "b_bosch", name: "Bosch" }],
   colors: [{ id: "k_red", name: "Red" }],
+  locations: [{ id: "loc_shop", name: "Shop" }, { id: "loc_wh", name: "Warehouse" }],
   products: [
     { code: "PRD-0001", categoryId: "c_grinder", brandId: "b_bosch", model: "GWS 600", size: "4 inch", variant: null },
   ],
 };
 
-const HEAD = ["category", "unit", "brand", "model", "size", "variant", "color", "specification", "opening_stock", "cost_rs", "low_stock"];
+const HEAD = ["category", "unit", "brand", "model", "size", "variant", "color", "specification", "location", "opening_stock", "cost_rs", "low_stock"];
 // Build a sheet from rows given as objects; line numbers start at 2 (row 1 = headers).
 function sheet(rows: Record<string, string>[], headers = HEAD): Sheet {
   return {
@@ -164,7 +165,7 @@ const msgs = (plan: ImportPlan, line: number) => (row(plan, line)?.messages ?? [
     ]),
     catalog
   );
-  check("group: repeat without colors (case-insensitive)", msgs(p, 2).includes("appears on rows 2, 3") && msgs(p, 3).includes("appears on rows 2, 3"), [msgs(p, 2), msgs(p, 3)]);
+  check("group: repeat without colors (case-insensitive)", msgs(p, 2).includes("appears twice in Shop (rows 2 and 3)") && msgs(p, 3).includes("appears twice in Shop (rows 2 and 3)"), [msgs(p, 2), msgs(p, 3)]);
   check("group: color on some rows only", msgs(p, 4).includes("Some rows of this product have a color"), msgs(p, 4));
   check("group: same color twice", msgs(p, 7).includes("Color red appears twice"), msgs(p, 7));
   check("group: costs disagree", msgs(p, 8).includes("Cost differs between rows 8, 9"), msgs(p, 8));
@@ -206,6 +207,46 @@ const msgs = (plan: ImportPlan, line: number) => (row(plan, line)?.messages ?? [
   check("date: date cell refused with how-to-fix", msgs(p, 2).includes('"size" was turned into a date (2026-07-29)') && msgs(p, 2).includes("Format that column as Text"), msgs(p, 2));
   check("date: same value as text is fine", row(p, 3)?.status === "new", row(p, 3));
   check("date: blocks the import", !p.canImport);
+}
+
+// --- 12. Stock locations (client C) --------------------------------------------
+{
+  const p = planImport(
+    sheet([
+      { category: "Grinder", model: "L1", opening_stock: "5" }, // row 2: blank = Shop
+      { category: "grinder", model: "L1", location: "warehouse", opening_stock: "30" }, // row 3: same product, Warehouse
+      { category: "Grinder", model: "L2", location: "Warehouse" }, // row 4
+      { category: "Grinder", model: "L2", location: "WAREHOUSE" }, // row 5: same product, same place again
+      { category: "Wire", size: "L3", color: "Red", opening_stock: "100" }, // row 6: Red in Shop
+      { category: "Wire", size: "L3", color: "Red", location: "Warehouse", opening_stock: "400" }, // row 7: Red in Warehouse
+      { category: "Wire", size: "L3", color: "Blue", opening_stock: "50" }, // row 8: Blue in Shop
+      { category: "Wire", size: "L4", color: "Red", location: "Warehouse" }, // row 9
+      { category: "Wire", size: "L4", color: "Red", location: "Warehouse" }, // row 10: Red, Warehouse twice
+      { category: "Grinder", model: "L5", location: "Godown 9" }, // row 11: unknown
+    ]),
+    catalog
+  );
+  const l1 = p.products.find((x) => x.model === "L1");
+  check(
+    "loc: one product, stock in Shop and Warehouse",
+    JSON.stringify(l1?.stock) === JSON.stringify([
+      { color: null, locationId: "loc_shop", openingMilli: 5000 },
+      { color: null, locationId: "loc_wh", openingMilli: 30000 },
+    ]),
+    l1?.stock
+  );
+  check("loc: same product twice in one place is a repeat", msgs(p, 4).includes("appears twice in Warehouse (rows 4 and 5)"), msgs(p, 4));
+  const l3 = p.products.find((x) => x.size === "L3");
+  check(
+    "loc: Red in two places + Blue — three stock entries",
+    l3?.stock.map((s) => [s.locationId, s.openingMilli]).join() === ["loc_shop", 100000, "loc_wh", 400000, "loc_shop", 50000].join(),
+    l3?.stock
+  );
+  check("loc: same color twice in one place", msgs(p, 9).includes("Color Red appears twice for this product in Warehouse"), msgs(p, 9));
+  check("loc: unknown location lists the shop's", msgs(p, 11).includes('Unknown location "Godown 9". Use one of: Shop, Warehouse'), msgs(p, 11));
+  check("loc: locations are never in 'create'", JSON.stringify(Object.keys(p.create)) === JSON.stringify(["categories", "brands", "colors"]), p.create);
+  const g = planImport(sheet([{ Category: "Grinder", Godown: "Warehouse", Stock: "4", Model: "L6" }], ["Category", "Godown", "Stock", "Model"]), catalog);
+  check("loc: 'Godown' header understood", g.canImport && g.products[0].stock[0].locationId === "loc_wh", g.rows);
 }
 
 // --- 11. Only-skips file has nothing to import ---------------------------------

@@ -372,6 +372,9 @@ export function ImportClient({
                       </td>
                       <td className={`${tdClass} font-mono`} data-label="Stock">
                         {get(cells, "opening_stock")}
+                        {get(cells, "location") && (
+                          <span className="font-sans text-[13px] text-ink-muted"> · {get(cells, "location")}</span>
+                        )}
                       </td>
                       <td className={`${tdClass} font-mono`} data-label="Cost">
                         {get(cells, "cost_rs")}

@@ -138,19 +138,20 @@ export async function recentImports(take = 10) {
   });
 }
 
-/** Everything planImport compares the sheet against, in five parallel queries. */
+/** Everything planImport compares the sheet against, in six parallel queries. */
 export async function loadCatalog(db: Prisma.TransactionClient | typeof prisma = prisma): Promise<Catalog> {
-  const [units, categories, brands, colors, products] = await Promise.all([
+  const [units, categories, brands, colors, locations, products] = await Promise.all([
     db.unit.findMany({ select: { id: true, name: true, short: true, decimals: true } }),
     db.category.findMany({ select: { id: true, name: true, unitId: true } }),
     db.brand.findMany({ select: { id: true, name: true } }),
     db.color.findMany({ select: { id: true, name: true } }),
+    db.location.findMany({ select: { id: true, name: true } }),
     db.product.findMany({
       where: { active: true },
       select: { code: true, categoryId: true, brandId: true, model: true, size: true, variant: true },
     }),
   ]);
-  return { units, categories, brands, colors, products };
+  return { units, categories, brands, colors, locations, products };
 }
 
 // Products per INSERT. ~12 columns × 500 = 6,000 parameters — far under the limit.
@@ -286,27 +287,31 @@ function writePlan(plan: ImportPlan, meta: ImportMeta, rehearse: boolean): Promi
       }
 
       // 4. Color variants and opening stock — same as the product form does, but
-      //    batched: one ProductColor per color, one ADJUST movement per non-zero stock.
-      const variants: { productId: string; colorId: string }[] = [];
+      //    batched: one ProductColor per product + color, one ADJUST movement per
+      //    non-zero stock entry, in that entry's location.
+      //    A color stocked in two locations is two stock entries but ONE variant:
+      //    writing it twice would break ProductColor's unique key and fail the import.
+      const variants = new Map<string, { productId: string; colorId: string }>();
       const movements: Prisma.StockMovementCreateManyInput[] = [];
       for (const r of rows) {
         const productId = idByCode.get(r.data.code)!;
         for (const s of r.plan.stock) {
           const colorId = s.color ? idOf(s.color, "color") : null;
-          if (colorId) variants.push({ productId, colorId });
+          if (colorId) variants.set(`${productId}|${colorId}`, { productId, colorId });
           if (s.openingMilli > 0) {
             movements.push({
               productId,
               type: "ADJUST",
               qtyMilli: s.openingMilli,
               colorId,
+              locationId: s.locationId,
               unitCostPaisa: r.data.latestCostPaisa,
               reason: IMPORT_OPENING_REASON, // how undo tells this apart from later stock changes
             });
           }
         }
       }
-      for (const part of chunks(variants)) await tx.productColor.createMany({ data: part });
+      for (const part of chunks([...variants.values()])) await tx.productColor.createMany({ data: part });
       for (const part of chunks(movements)) await tx.stockMovement.createMany({ data: part });
 
       const result = {

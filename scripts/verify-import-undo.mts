@@ -31,19 +31,30 @@ const counts = async () => ({
   productColor: await prisma.productColor.count(),
   stockMovement: await prisma.stockMovement.count(),
   productImport: await prisma.productImport.count(),
+  location: await prisma.location.count(),
 });
 
 const before = await counts();
 let importId = "";
+let tempLocationId = "";
 try {
-  // 1. Import 20 products: one new category, brand and color.
+  // A second location, so one product can be stocked in two places (client C).
+  const temp = await prisma.location.create({ data: { name: "ZZ Test Undo Location" } });
+  tempLocationId = temp.id;
+
+  // 1. Import 21 products: one new category, brand and color. The 21st (U-LOC)
+  //    has the new color stocked in BOTH Shop and the test location.
   const catalog = await loadCatalog();
   const piece = catalog.units.find((u) => !u.decimals)!;
-  const headers = ["category", "unit", "brand", "model", "color", "opening_stock", "cost_rs"];
+  const headers = ["category", "unit", "brand", "model", "color", "location", "opening_stock", "cost_rs"];
   const rows = Array.from({ length: 20 }, (_, i) => ({
     line: i + 2,
-    cells: ["ZZ Test Undo", piece.short, "ZZ Test Undo Brand", `U-${i}`, i % 2 ? "ZZ Test Undo Color" : "", String(i + 1), "50"],
+    cells: ["ZZ Test Undo", piece.short, "ZZ Test Undo Brand", `U-${i}`, i % 2 ? "ZZ Test Undo Color" : "", "", String(i + 1), "50"],
   }));
+  rows.push(
+    { line: 22, cells: ["ZZ Test Undo", piece.short, "ZZ Test Undo Brand", "U-LOC", "ZZ Test Undo Color", "", "4", "50"] },
+    { line: 23, cells: ["ZZ Test Undo", piece.short, "ZZ Test Undo Brand", "U-LOC", "ZZ Test Undo Color", temp.name, "9", "50"] }
+  );
   // Rows alternate color / no color, so give each its own model — fine; colors only on odd rows.
   const plan = planImport({ headers, rows }, catalog);
   check("import: plan is clean", plan.canImport, plan.rows.filter((r) => r.status === "error"));
@@ -52,9 +63,22 @@ try {
 
   // 2. The record lists exactly what this import created.
   const rec = await prisma.productImport.findUniqueOrThrow({ where: { id: importId } });
-  check("record: 20 products, 1 category, 1 brand, 1 color", rec.productCount === 20 && rec.categoryIds.length === 1 && rec.brandIds.length === 1 && rec.colorIds.length === 1, rec);
-  check("record: products tagged with the import", (await prisma.product.count({ where: { importId } })) === 20);
+  check("record: 21 products, 1 category, 1 brand, 1 color", rec.productCount === 21 && rec.categoryIds.length === 1 && rec.brandIds.length === 1 && rec.colorIds.length === 1, rec);
+  check("record: products tagged with the import", (await prisma.product.count({ where: { importId } })) === 21);
   check("record: file name and user kept", rec.fileName === FILE && rec.username === "verify", rec);
+
+  // 2b. One color in two locations: ONE color link (a second would break the
+  //     unique key and fail the whole import) but stock in both places.
+  const uloc = await prisma.product.findFirstOrThrow({
+    where: { importId, model: "U-LOC" },
+    select: { _count: { select: { colors: true } }, movements: { select: { locationId: true, qtyMilli: true }, orderBy: { qtyMilli: "asc" } } },
+  });
+  check("location: one color link for a color stocked in two places", uloc._count.colors === 1, uloc._count);
+  check(
+    "location: opening stock 4 in Shop and 9 in the test location",
+    JSON.stringify(uloc.movements) === JSON.stringify([{ locationId: "loc_shop", qtyMilli: 4000 }, { locationId: temp.id, qtyMilli: 9000 }]),
+    uloc.movements
+  );
 
   // 3. A stock change since the import blocks undo — and undo deletes nothing.
   const victim = await prisma.product.findFirstOrThrow({ where: { importId }, orderBy: { code: "asc" } });
@@ -67,7 +91,7 @@ try {
   );
   const refused = await undoImport(importId, "verify");
   check("blocked: undo refuses", !refused.ok, refused);
-  check("blocked: nothing was deleted", (await prisma.product.count({ where: { importId } })) === 20);
+  check("blocked: nothing was deleted", (await prisma.product.count({ where: { importId } })) === 21);
   await prisma.stockMovement.delete({ where: { id: adj.id } });
 
   // 4. A hand-made product in the import's new category keeps that category alive.
@@ -77,9 +101,9 @@ try {
 
   // 5. Undo.
   const ok = await checkUndo(importId);
-  check("undo: allowed once the blocker is gone", ok.ok && ok.products === 20, ok);
+  check("undo: allowed once the blocker is gone", ok.ok && ok.products === 21, ok);
   const done = await undoImport(importId, "verify");
-  check("undo: removed 20 products, the brand and the color", done.ok && done.products === 20 && done.brands === 1 && done.colors === 1, done);
+  check("undo: removed 21 products, the brand and the color", done.ok && done.products === 21 && done.brands === 1 && done.colors === 1, done);
   check("undo: kept the category the hand-made product uses", done.ok && done.categories === 0, done);
   check("undo: no products left from the import", (await prisma.product.count({ where: { importId } })) === 0);
   check("undo: hand-made product untouched", !!(await prisma.product.findUnique({ where: { id: manual.id } })));
@@ -99,6 +123,8 @@ try {
 } finally {
   // The test's own import record — so it never shows in the demo's Recent imports.
   if (importId) await prisma.productImport.deleteMany({ where: { id: importId } }).catch(() => {});
+  // The test location — its stock went with the undo, so nothing points at it now.
+  if (tempLocationId) await prisma.location.deleteMany({ where: { id: tempLocationId } }).catch(() => {});
   const end = await counts();
   check("cleanup: every table back to its starting row count", JSON.stringify(before) === JSON.stringify(end), { before, end });
   await prisma.$disconnect();
