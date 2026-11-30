@@ -69,6 +69,7 @@ There are two accounts, and they see **different things**:
 |---|---|---|
 | Make bills | ✅ | ✅ |
 | Manage products & stock | ✅ | ✅ |
+| Import products from Excel | ✅ | ❌ |
 | Customers & udhaar, take payments | ✅ | ✅ |
 | **Purchase prices & product cost** | ✅ | ❌ hidden |
 | **Profit & income statement** | ✅ | ❌ hidden |
@@ -98,26 +99,37 @@ Do these steps **in this order** — later steps depend on earlier ones.
 ### Step 1 — Change both passwords
 Go to **Users** → set a new password for Owner and for Staff. (See [section 17](#17-changing-passwords).)
 
-### Step 2 — Enter your products
-Go to **Products / Stock** → **+ New product**. For each product fill in:
+### Step 2 — Check your units
+Go to **Categories** → **Units**. Make sure every unit you sell in is there — Piece, Meter,
+Feet, Kilogram, Dozen… Tick **Allow decimals** for units you sell in parts (2.5 m). Units are
+the one thing an import can't create for you, so set them up first.
 
-- **Product name** — e.g. `Cutting Disc`
-- **Size** — e.g. `4 inch`
-- **Variant / brand** — e.g. `1.0mm - Brand A`
-  *(Size and variant matter: a 4-inch 1.0mm disc and a 4-inch 1.5mm disc are two separate products.)*
-- **Pieces per box** — how many pieces are in one box (e.g. `25`)
-- **Pieces per carton** — how many pieces in a carton (put `0` if you don't sell cartons)
-- **Low-stock alert level** — when stock falls to this number, the system warns you (e.g. `50`)
-- **Opening stock count (pieces)** — how many pieces you have **right now** on the shelf
-- **Initial cost / piece (Rs)** — what one piece costs you *(Owner only; you can leave it 0
-  and it will be set automatically the first time you record a purchase)*
+### Step 3 — Enter your products
+With many products, **import them from Excel** — see [Importing products from Excel](#importing-products-from-excel).
+It is much faster than typing them one by one, and every row is checked before anything is saved.
 
-Tap **Save product**. A unique code (ABR-0001, ABR-0002…) is created automatically — you
-don't need barcodes.
+To add a single product instead, go to **Products / Stock** → **+ New product** and fill in:
 
-> Repeat for all ~50 products. This is the longest part of setup — do it once, carefully.
+- **Product (category)** — what the product is, e.g. `Angle Grinder`. The category also decides
+  the unit it is counted in. Add new categories under **Categories**.
+- **Brand** — pick from your brand list, or leave **No brand**. Add brands under **Categories**.
+- **Model** — e.g. `GWS 600`
+- **Colors** — tick every color it comes in. Stock is then kept separately for each color.
+- **Size** — e.g. `4 inch` · **Variant** — e.g. `1.0mm`
+- **Specification** — e.g. `670W, 11000 rpm`. Shown on the products list and searchable; not
+  printed on bills, to keep bill lines short.
+- **Low-stock alert level** — when stock falls to this number, the system warns you
+- **Opening stock** — how many you have **right now** on the shelf (per color, if it has colors)
+- **Cost (Rs)** — what one unit costs you *(Owner only; you can leave it 0 and it will be set
+  automatically the first time you record a purchase)*
 
-### Step 3 — Enter your customers and what they already owe
+*(Brand, model, size and variant tell products apart: a Bosch GWS 600 grinder and a Makita
+9553NB grinder are two separate products. The same category + brand + model + size + variant
+twice is refused as a duplicate.)*
+
+Tap **Save product**. A unique code (PRD-0001, PRD-0002…) is created automatically.
+
+### Step 4 — Enter your customers and what they already owe
 Go to **Customers (Udhaar)** → fill the **Add customer** form:
 
 - **Name**, **Phone**
@@ -125,10 +137,10 @@ Go to **Customers (Udhaar)** → fill the **Add customer** form:
 
 Tap **Add customer**. This makes the system match reality from day one.
 
-### Step 4 — Enter your suppliers
+### Step 5 — Enter your suppliers
 Go to **Suppliers (Payables)** → add each local supplier you buy from on credit.
 
-### Step 5 — Enter your opening cash and bank balance
+### Step 6 — Enter your opening cash and bank balance
 Go to **Cash & Bank** → use the **Opening / adjust** box:
 - Choose **Cash in Hand**, enter the cash amount you have, note "Opening cash", tap **Apply**.
 - Choose **Bank**, enter your bank balance, tap **Apply**.
@@ -152,13 +164,46 @@ Check this every morning.
 
 ## 7. Products & Stock
 
-Go to **Products / Stock**. You'll see every product with its code, size/variant, unit
-conversions, current stock in pieces, and (Owner only) its latest cost.
+Go to **Products / Stock**. You'll see every product with its code, brand and model, size and
+variant, specification, current stock in its unit (per color, for products with colors), and
+(Owner only) its latest cost.
 
 A red **Low** tag appears when stock has fallen to or below the alert level you set.
 
+**Finding products:** search by name, code, brand, model, size, specification or color, or tap
+the **Product**, **Color** and **Brand** chips to filter. Filters combine — e.g. Angle Grinder + Bosch.
+
 ### Adding a product
-Tap **+ New product** — see [Step 2 above](#step-2--enter-your-products).
+Tap **+ New product** — see [Step 3 above](#step-3--enter-your-products).
+
+### Importing products from Excel
+*(Owner only.)* Tap **Import from Excel** on the Products page.
+
+1. Tap **Download template**. The Excel file has three sheets:
+   - **Products** — fill this one. One row per product; a product that comes in several colors
+     gets **one row per color**, each with that color's opening stock.
+   - **How to fill** — instructions and example rows.
+   - **Your lists** — the units, categories, brands and colors you already have, so you spell
+     them the same way.
+2. Fill the **Products** sheet. Only **category** is required. **unit** is only needed for a
+   category you don't have yet.
+3. Tap **Upload .xlsx or .csv** and choose your file. **Nothing is saved yet.** Every row is
+   checked and shown as:
+   - **New** — will be added
+   - **Skip** — that product already exists; it is left exactly as it is
+   - **Problem** — something must be fixed; the note says what, and which Excel row
+4. Check the line **"This import will also add…"** — it names every new category, brand and
+   color. A typo here (`Bosh` instead of `Bosch`) would become a new brand, so fix it in Excel.
+5. If there are problems, fix them in Excel (or tap **Download problem & skipped rows**, which
+   gives you just those rows with the reason next to each) and upload again. **Import** stays
+   greyed out until there are no problems.
+6. Tap **Import**. Everything is saved together — if anything goes wrong, nothing is saved,
+   so you never end up with half a list.
+
+> **Sizes like 7/29 or 4/1:** Excel quietly turns these into dates. Format the size column as
+> **Text** before typing them. If it happens, the preview tells you which row.
+
+> **Old .xls files** can't be read — open them in Excel and **Save As → Excel Workbook (.xlsx)**.
 
 ### Changing stock by hand
 Each product row has a small control with a dropdown and a quantity box:
@@ -169,10 +214,8 @@ Each product row has a small control with a dropdown and a quantity box:
 | **Sample out** | You give a free sample/bonus outside a bill | Removes pieces (cost still recorded) |
 | **Adjust ±** | Correcting a counting mistake | Adds or removes (type `-5` to remove 5) |
 
-Type the number of **pieces**, then tap **Apply**.
-
-> **Important:** stock is always counted in **pieces** inside the system. If you sell 2 boxes
-> of a 12-piece product, stock drops by 24 automatically.
+Type the quantity **in the product's unit** (pieces, meters, feet…), pick the color if the
+product has colors, then tap **Apply**.
 
 ---
 
