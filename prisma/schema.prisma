@@ -194,6 +194,43 @@ enum MovementType {
   RETURN_IN // customer return back into stock (feature 6)
   SAMPLE_OUT // free sample / bonus (feature 18)
   ADJUST // manual correction / first stock count (feature 34 note)
+  TRANSFER // moved between locations: one movement out of one, one into the other (client C)
+}
+
+// Where stock is kept — Shop, Warehouse, Godown 2… (client C, 2026-11-30). The
+// owner manages the list; "Shop" (id loc_shop) is created by the migration and
+// everything that existed before locations is in it.
+model Location {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  movements       StockMovement[]
+  invoiceItems    InvoiceItem[]
+  purchaseItems   PurchaseItem[]
+  creditNoteItems CreditNoteItem[]
+  transfersOut    StockTransfer[] @relation("TransferFrom")
+  transfersIn     StockTransfer[] @relation("TransferTo")
+}
+
+// Moving stock between locations (client C). Each product line becomes TWO
+// StockMovements of type TRANSFER — out of `from`, into `to` — linked here, so
+// the total never changes and the slip can be reprinted from its movements.
+model StockTransfer {
+  id             String   @id @default(cuid())
+  number         Int      @unique @default(autoincrement()) // printed on the slip
+  fromLocationId String
+  fromLocation   Location @relation("TransferFrom", fields: [fromLocationId], references: [id])
+  toLocationId   String
+  toLocation     Location @relation("TransferTo", fields: [toLocationId], references: [id])
+  note           String?
+  username       String // who moved it; text like AuditLog, so history survives user deletion
+  createdAt      DateTime @default(now())
+
+  movements StockMovement[]
+
+  @@index([createdAt])
 }
 
 model StockMovement {
@@ -205,6 +242,10 @@ model StockMovement {
   qtyMilli      Int
   colorId       String? // which color variant, when the product has colors
   color         Color?  @relation(fields: [colorId], references: [id])
+  // Where (client C). Defaults to Shop, so anything not yet location-aware lands
+  // there — exactly where all stock was before locations existed.
+  locationId    String       @default("loc_shop")
+  location      Location     @relation(fields: [locationId], references: [id])
   // cost per one unit captured at movement time (paisa) — keeps profit honest on samples/returns
   unitCostPaisa Int          @default(0)
   reason        String?
@@ -215,11 +256,15 @@ model StockMovement {
   purchase      Purchase?    @relation(fields: [purchaseId], references: [id])
   creditNoteId  String?
   creditNote    CreditNote?  @relation(fields: [creditNoteId], references: [id])
+  transferId    String?
+  transfer      StockTransfer? @relation(fields: [transferId], references: [id])
   createdAt     DateTime     @default(now())
 
   @@index([productId])
   @@index([productId, colorId])
+  @@index([productId, colorId, locationId])
   @@index([type])
+  @@index([transferId])
 }
 
 // ---------------------------------------------------------------------------
@@ -275,6 +320,8 @@ model PurchaseItem {
   qtyMilli              Int // quantity received, in thousandths of the product's unit
   colorId               String? // which color variant, when the product has colors
   color                 Color?  @relation(fields: [colorId], references: [id])
+  locationId            String   @default("loc_shop") // where it was received (client C)
+  location              Location @relation(fields: [locationId], references: [id])
   supplierUnitCostPaisa Int // supplier price per one unit before landed extras
   landedUnitCostPaisa   Int // final cost per one unit incl. allocated extras (feature 8)
 
@@ -416,6 +463,8 @@ model InvoiceItem {
   unit          String   @default("pcs") // unit's short label at sale time, for printing
   colorId       String? // which color variant, when the product has colors
   color         Color?  @relation(fields: [colorId], references: [id])
+  locationId    String   @default("loc_shop") // where the stock came out of (client C); unused on custom lines
+  location      Location @relation(fields: [locationId], references: [id])
   qtyMilli      Int // thousandths of the unit
   ratePaisa     Int // negotiated rate per one unit (feature 13)
   // cost per one unit captured at sale time for latest-cost profit (feature 9, 28).
@@ -469,6 +518,8 @@ model CreditNoteItem {
   unit          String     @default("pcs") // unit's short label at return time
   colorId       String? // which color variant, when the product has colors
   color         Color?  @relation(fields: [colorId], references: [id])
+  locationId    String   @default("loc_shop") // where returned goods go back in (client C)
+  location      Location @relation(fields: [locationId], references: [id])
   qtyMilli      Int // thousandths of the unit
   ratePaisa     Int // credited per unit
   unitCostPaisa Int        @default(0) // cost restored to stock
