@@ -17,6 +17,7 @@
     "verify:receivables": "tsx scripts/verify-receivables.mts",
     "db:wipe": "tsx scripts/wipe-business-data.mts",
     "verify:reports": "tsx scripts/verify-reports.mts",
+    "verify:import": "tsx scripts/verify-product-import.mts",
     "user:set": "tsx scripts/set-credentials.mts",
     "bench": "tsx scripts/bench-pages.mts",
     "verify:purchases": "tsx scripts/verify-purchase-edit.mts",

@@ -1,0 +1,207 @@
+/**
+ * Checks the bulk-import rules in src/lib/product-import.ts with made-up sheets.
+ *
+ *   npm run verify:import
+ *
+ * No database: planImport is a pure function, so this feeds it a fake shop
+ * (catalog) and fake sheets and checks what it decides. Exits non-zero on any
+ * failure.
+ */
+import { planImport, normalizeHeader, swatchFor, type Catalog, type Sheet, type ImportPlan } from "../src/lib/product-import.ts";
+
+let failures = 0;
+let checks = 0;
+function check(label: string, ok: boolean, detail?: unknown) {
+  checks++;
+  if (!ok) {
+    failures++;
+    console.error(`FAIL ${label}${detail === undefined ? "" : `\n     ${JSON.stringify(detail)}`}`);
+  }
+}
+
+// --- A small fake shop ------------------------------------------------------
+const catalog: Catalog = {
+  units: [
+    { id: "u_pcs", name: "Piece", short: "pcs", decimals: false },
+    { id: "u_m", name: "Meter", short: "m", decimals: true },
+  ],
+  categories: [
+    { id: "c_grinder", name: "Grinder", unitId: "u_pcs" },
+    { id: "c_wire", name: "Wire", unitId: "u_m" },
+  ],
+  brands: [{ id: "b_bosch", name: "Bosch" }],
+  colors: [{ id: "k_red", name: "Red" }],
+  products: [
+    { code: "PRD-0001", categoryId: "c_grinder", brandId: "b_bosch", model: "GWS 600", size: "4 inch", variant: null },
+  ],
+};
+
+const HEAD = ["category", "unit", "brand", "model", "size", "variant", "color", "specification", "opening_stock", "cost_rs", "low_stock"];
+// Build a sheet from rows given as objects; line numbers start at 2 (row 1 = headers).
+function sheet(rows: Record<string, string>[], headers = HEAD): Sheet {
+  return {
+    headers,
+    rows: rows.map((r, i) => ({ line: i + 2, cells: headers.map((h) => r[h] ?? "") })),
+  };
+}
+const row = (plan: ImportPlan, line: number) => plan.rows.find((r) => r.line === line);
+const msgs = (plan: ImportPlan, line: number) => (row(plan, line)?.messages ?? []).join(" | ");
+
+// --- 1. Happy path: new + existing categories, new brand, colors per row -----
+{
+  const p = planImport(
+    sheet([
+      { category: "Grinder", brand: "Makita", model: "9553", size: "4 inch", opening_stock: "5", cost_rs: "8,500", low_stock: "2" },
+      { category: "Pipe", unit: "m", brand: "Dadex", size: "1 inch", color: "Red", opening_stock: "120.5", cost_rs: "90" },
+      { category: "Pipe", unit: "Meter", brand: "dadex", size: "1 inch", color: "Maroon", opening_stock: "60" },
+      { category: "Wire", brand: "Pakistan Cables", size: "7/29", specification: "Copper, 1.5mm", opening_stock: "1000" },
+    ]),
+    catalog
+  );
+  check("happy: no file errors", p.fileErrors.length === 0, p.fileErrors);
+  check("happy: can import", p.canImport, p.rows);
+  check("happy: 3 products (pipe rows combined)", p.products.length === 3, p.products.length);
+  check("happy: one new category (Pipe)", JSON.stringify(p.create.categories) === JSON.stringify([{ name: "Pipe", unitId: "u_m" }]), p.create.categories);
+  check("happy: brands Makita, Dadex, Pakistan Cables (dadex/Dadex once)", p.create.brands.join() === "Makita,Dadex,Pakistan Cables", p.create.brands);
+  check("happy: one new color, Maroon with its real swatch", JSON.stringify(p.create.colors) === JSON.stringify([{ name: "Maroon", hex: "#7f1d1d" }]), p.create.colors);
+  const pipe = p.products.find((x) => x.size === "1 inch")!;
+  check("happy: pipe has 2 color stocks", pipe.stock.length === 2, pipe.stock);
+  check("happy: pipe red = 120.5 m (120500 thousandths)", pipe.stock[0].openingMilli === 120500 && "id" in pipe.stock[0].color!, pipe.stock[0]);
+  check("happy: pipe cost taken from the row that gave it", pipe.costPaisa === 9000, pipe.costPaisa);
+  const grinder = p.products.find((x) => x.model === "9553")!;
+  check("happy: '8,500' → Rs 8500", grinder.costPaisa === 850000, grinder.costPaisa);
+  check("happy: low stock 2 pcs", grinder.minStockMilli === 2000, grinder.minStockMilli);
+  check("happy: no-color product has one colorless stock entry", grinder.stock.length === 1 && grinder.stock[0].color === null, grinder.stock);
+  check("happy: existing category referenced by id", "id" in grinder.category && grinder.category.id === "c_grinder", grinder.category);
+  const wire = p.products.find((x) => x.size === "7/29")!;
+  check("happy: spec kept", wire.specification === "Copper, 1.5mm", wire.specification);
+  check("happy: summary", p.summary.newProducts === 3 && p.summary.errorRows === 0 && p.summary.rows === 4, p.summary);
+}
+
+// --- 2. Headers people actually write ---------------------------------------
+{
+  check("header: 'Cost (Rs)' → cost_rs", normalizeHeader("Cost (Rs)") === "cost_rs");
+  check("header: ' Opening Stock ' → opening_stock", normalizeHeader(" Opening Stock ") === "opening_stock");
+  const p = planImport(
+    sheet([{ Category: "Grinder", Colour: "Red", "Opening Stock": "3", "Cost (Rs)": "100", Remarks: "x" }], ["Category", "Colour", "Opening Stock", "Cost (Rs)", "Remarks"]),
+    catalog
+  );
+  check("header: aliases understood", p.canImport && p.products[0].costPaisa === 10000 && p.products[0].stock[0].openingMilli === 3000, p);
+  check("header: unknown column reported, not fatal", p.ignoredColumns.join() === "Remarks", p.ignoredColumns);
+}
+
+// --- 3. File-level problems -------------------------------------------------
+{
+  const noCat = planImport(sheet([{ brand: "Bosch" }], ["brand"]), catalog);
+  check("file: missing category column", noCat.fileErrors.some((e) => e.includes('"category" column')) && !noCat.canImport, noCat.fileErrors);
+  const blank = planImport(sheet([{}, {}]), catalog);
+  check("file: only blank rows → no product rows", blank.fileErrors.some((e) => e.includes("no product rows")), blank.fileErrors);
+  const twice = planImport(sheet([{ category: "Grinder" }], ["category", "Product"]), catalog);
+  check("file: two columns meaning category", twice.fileErrors.some((e) => e.includes("Two columns")), twice.fileErrors);
+}
+
+// --- 4. Blank rows are skipped but line numbers stay true --------------------
+{
+  const p = planImport(sheet([{ category: "Grinder", size: "5 inch" }, {}, { category: "", brand: "Bosch" }]), catalog);
+  check("blank: blank row ignored", p.summary.rows === 2, p.summary);
+  check("blank: error reported on Excel row 4", msgs(p, 4).includes("Category is missing"), p.rows);
+}
+
+// --- 5. Units -----------------------------------------------------------------
+{
+  const p = planImport(
+    sheet([
+      { category: "Cable", unit: "mtr" }, // unknown unit
+      { category: "Grinder", unit: "Meter" }, // existing category, wrong unit
+      { category: "Tape" }, // new category, no unit
+      { category: "Hose", unit: "m" },
+      { category: "hose", unit: "pcs", size: "2 inch" }, // same new category, other unit
+    ]),
+    catalog
+  );
+  check("unit: unknown unit lists the shop's units", msgs(p, 2).includes('Unknown unit "mtr"') && msgs(p, 2).includes("Meter (m)"), msgs(p, 2));
+  check("unit: existing category, different unit", msgs(p, 3).includes("Grinder is counted in Piece"), msgs(p, 3));
+  check("unit: new category needs a unit", msgs(p, 4).includes("Tape is a new category"), msgs(p, 4));
+  check("unit: first new-category row is fine", row(p, 5)?.status === "new", row(p, 5));
+  check("unit: later row disagrees with first", msgs(p, 6).includes("Row 5 made Hose a Meter category"), msgs(p, 6));
+  check("unit: any error blocks the import", !p.canImport);
+}
+
+// --- 6. Numbers ---------------------------------------------------------------
+{
+  const p = planImport(
+    sheet([
+      { category: "Grinder", size: "a", opening_stock: "2.5" }, // pieces must be whole
+      { category: "Wire", size: "b", opening_stock: "2.5" }, // meters may be decimal
+      { category: "Grinder", size: "c", cost_rs: "abc" },
+      { category: "Grinder", size: "d", low_stock: "-1" },
+      { category: "Grinder", size: "e", cost_rs: "Rs 1,200.50" },
+    ]),
+    catalog
+  );
+  check("num: 2.5 pieces refused", msgs(p, 2).includes("whole number"), msgs(p, 2));
+  check("num: 2.5 m allowed", row(p, 3)?.status === "new", row(p, 3));
+  check("num: text cost refused", msgs(p, 4).includes("Cost is not a number"), msgs(p, 4));
+  check("num: negative low-stock refused", msgs(p, 5).includes("can't be negative"), msgs(p, 5));
+  const e = p.products.find((x) => x.size === "e");
+  check("num: 'Rs 1,200.50' → 120050 paisa", e?.costPaisa === 120050, e);
+}
+
+// --- 7. Rows of the same product ----------------------------------------------
+{
+  const p = planImport(
+    sheet([
+      { category: "Grinder", brand: "Makita", size: "4" }, // duplicate (no colors)
+      { category: "grinder", brand: "MAKITA", size: "4" },
+      { category: "Pipe", unit: "m", size: "1", color: "Red" }, // mixed color / no color
+      { category: "Pipe", unit: "m", size: "1" },
+      { category: "Pipe", unit: "m", size: "2", color: "Red" }, // same color twice
+      { category: "Pipe", unit: "m", size: "2", color: "red" },
+      { category: "Pipe", unit: "m", size: "3", color: "Red", cost_rs: "10" }, // costs disagree
+      { category: "Pipe", unit: "m", size: "3", color: "Blue", cost_rs: "12" },
+      { category: "Pipe", unit: "m", size: "4", color: "Red", cost_rs: "10" }, // blank cost on 2nd row is fine
+      { category: "Pipe", unit: "m", size: "4", color: "Blue" },
+    ]),
+    catalog
+  );
+  check("group: repeat without colors (case-insensitive)", msgs(p, 2).includes("appears on rows 2, 3") && msgs(p, 3).includes("appears on rows 2, 3"), [msgs(p, 2), msgs(p, 3)]);
+  check("group: color on some rows only", msgs(p, 4).includes("Some rows of this product have a color"), msgs(p, 4));
+  check("group: same color twice", msgs(p, 7).includes("Color red appears twice"), msgs(p, 7));
+  check("group: costs disagree", msgs(p, 8).includes("Cost differs between rows 8, 9"), msgs(p, 8));
+  check("group: blank cost on extra row is fine", row(p, 10)?.status === "new" && row(p, 11)?.status === "new", [row(p, 10), row(p, 11)]);
+}
+
+// --- 8. Already in the shop → skipped, never overwritten -----------------------
+{
+  const p = planImport(
+    sheet([
+      { category: "grinder", brand: "BOSCH", model: "gws 600", size: "4 INCH" },
+      { category: "Grinder", brand: "Bosch", model: "GWS 600", size: "5 inch" },
+    ]),
+    catalog
+  );
+  check("skip: existing product matched ignoring case", row(p, 2)?.status === "skip" && msgs(p, 2).includes("PRD-0001"), row(p, 2));
+  check("skip: different size is new", row(p, 3)?.status === "new", row(p, 3));
+  check("skip: skips don't block the import", p.canImport && p.summary.skippedRows === 1, p.summary);
+  check("skip: no brand created for an existing brand", p.create.brands.length === 0, p.create.brands);
+}
+
+// --- 9. Limits and swatches ----------------------------------------------------
+{
+  const p = planImport(sheet([{ category: "Grinder", model: "x".repeat(61) }]), catalog);
+  check("limit: model over 60 chars refused", msgs(p, 2).includes("Model is too long"), msgs(p, 2));
+  check("swatch: unknown color name gets neutral grey", swatchFor("Teal") === "#9ca3af");
+  check("swatch: known names ignore case", swatchFor("BLACK") === "#111827");
+}
+
+// --- 10. Only-skips file has nothing to import ---------------------------------
+{
+  const p = planImport(sheet([{ category: "Grinder", brand: "Bosch", model: "GWS 600", size: "4 inch" }]), catalog);
+  check("nothing new: canImport is false", !p.canImport && p.summary.skippedRows === 1, p.summary);
+}
+
+console.log(`${checks - failures}/${checks} checks passed`);
+if (failures) {
+  console.error(`${failures} FAILED`);
+  process.exit(1);
+}
