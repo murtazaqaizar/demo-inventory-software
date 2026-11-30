@@ -11,10 +11,12 @@ import {
   allocateLandedCost,
   applyPurchaseEffects,
   findShortProducts,
+  productIdsOf,
   recomputeLatestCosts,
   reversePurchaseEffects,
   stockDelta,
 } from "@/lib/purchasing";
+import { SHOP_LOCATION_ID } from "@/lib/locations";
 import { audit } from "@/lib/audit";
 import { PRODUCT_INCLUDE } from "@/lib/products";
 import { colorsOf, lineColorError } from "@/lib/variants";
@@ -45,8 +47,14 @@ const purchaseSchema = z.object({
   clearingRs: z.coerce.number().min(0).default(0),
   transportRs: z.coerce.number().min(0).default(0),
   notes: z.string().optional(),
+  // Where the goods arrive (client C). Blank = Shop.
+  locationId: z.string().optional(),
   items: z.array(itemSchema).min(1, "Add at least one line"),
 });
+
+async function resolveLocation(locationId: string | undefined) {
+  return prisma.location.findUnique({ where: { id: locationId || SHOP_LOCATION_ID }, select: { id: true, name: true } });
+}
 
 const editPurchaseSchema = purchaseSchema.extend({ purchaseId: z.string().min(1) });
 
@@ -107,6 +115,8 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
     }
     const unitErr = await lineUnitError(d.items);
     if (unitErr) return { ok: false, error: unitErr };
+    const location = await resolveLocation(d.locationId);
+    if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
 
     const { lines: computed, totalValuePaisa: totalValue } = computeLines(d);
 
@@ -124,7 +134,7 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
         },
       });
 
-      await applyPurchaseEffects(tx, purchase, computed, totalValue);
+      await applyPurchaseEffects(tx, purchase, computed, totalValue, location.id);
       await recomputeLatestCosts(tx, computed.map((c) => c.productId));
       return purchase;
     }, TX_OPTIONS);
@@ -134,7 +144,8 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
       "PURCHASE_CREATE",
       "Purchase",
       created.id,
-      `Recorded purchase #${created.number} — ${computed.length} line(s), goods value ${formatPKR(totalValue)}`
+      `Recorded purchase #${created.number} — ${computed.length} line(s), goods value ${formatPKR(totalValue)}` +
+        (location.id !== SHOP_LOCATION_ID ? `, received into ${location.name}` : "")
     );
 
     revalidatePath("/purchases");
@@ -167,9 +178,12 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
     });
     if (!existing) return { ok: false, error: "Purchase not found" };
 
+    const location = await resolveLocation(d.locationId);
+    if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
     const { lines: computed, totalValuePaisa: totalValue } = computeLines(d);
 
-    const delta = stockDelta(existing.items, computed);
+    // Old lines come out of where they were received; new lines go into `location`.
+    const delta = stockDelta(existing.items, computed, location.id);
     const short = await findShortProducts(prisma, delta);
     if (short.length > 0) {
       return {
@@ -195,10 +209,10 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
         },
       });
 
-      await applyPurchaseEffects(tx, purchase, computed, totalValue);
+      await applyPurchaseEffects(tx, purchase, computed, totalValue, location.id);
 
       // Both the products that left the purchase and the ones now on it.
-      await recomputeLatestCosts(tx, [...delta.keys()]);
+      await recomputeLatestCosts(tx, productIdsOf(delta));
     }, TX_OPTIONS);
 
     await audit(
@@ -244,7 +258,7 @@ export async function deletePurchase(formData: FormData): Promise<ActionResult> 
     await prisma.$transaction(async (tx) => {
       await reversePurchaseEffects(tx, purchase);
       await tx.purchase.delete({ where: { id: purchaseId } });
-      await recomputeLatestCosts(tx, [...delta.keys()]);
+      await recomputeLatestCosts(tx, productIdsOf(delta));
     }, TX_OPTIONS);
 
     await audit(

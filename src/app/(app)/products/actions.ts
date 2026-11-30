@@ -12,6 +12,7 @@ import { audit } from "@/lib/audit";
 import { PIECE, formatQtyUnit, qtyError, toMilli, unitOf, type Unit } from "@/lib/qty";
 import { colorsOf, lineColorError, stockKey } from "@/lib/variants";
 import { getColorStockMap } from "@/lib/stock";
+import { SHOP_LOCATION_ID } from "@/lib/locations";
 
 // Quantities arrive as typed text ("16000", "2.5") in the category's unit and are
 // stored as thousandths (src/lib/qty.ts). Blank = 0.
@@ -181,6 +182,7 @@ const movementSchema = z.object({
   colorId: z.string().optional(), // required when the product has colors
   kind: z.enum(["ADJUST", "RETURN_IN", "SAMPLE_OUT"]),
   qty: z.string().min(1, "Enter a quantity"),
+  locationId: z.string().optional(), // where (client C); blank = Shop
   reason: z.string().optional(),
 });
 
@@ -193,8 +195,13 @@ export async function recordMovement(formData: FormData): Promise<ActionResult> 
     const user = await requireUserApi();
     const parsed = movementSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: "Invalid input" };
-    const { productId, colorId: rawColorId, kind, qty, reason } = parsed.data;
+    const { productId, colorId: rawColorId, kind, qty, reason, locationId } = parsed.data;
     const colorId = rawColorId || null;
+    const location = await prisma.location.findUnique({
+      where: { id: locationId || SHOP_LOCATION_ID },
+      select: { id: true, name: true },
+    });
+    if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
 
     const product = await prisma.product.findUnique({
       where: { id: productId },
@@ -223,6 +230,7 @@ export async function recordMovement(formData: FormData): Promise<ActionResult> 
         type: kind,
         qtyMilli: delta,
         colorId,
+        locationId: location.id,
         // cost captured so profit stays honest even on samples/returns (feature 18)
         unitCostPaisa: product.latestCostPaisa,
         reason: reason || defaultReason,
@@ -234,7 +242,8 @@ export async function recordMovement(formData: FormData): Promise<ActionResult> 
       "STOCK_MOVEMENT",
       "Product",
       productId,
-      `${defaultReason}: ${delta > 0 ? "+" : "−"}${formatQtyUnit(Math.abs(delta), unit)} of ${product.name}${colorName ? ` (${colorName})` : ""}${reason ? ` — ${reason}` : ""}`
+      `${defaultReason}: ${delta > 0 ? "+" : "−"}${formatQtyUnit(Math.abs(delta), unit)} of ${product.name}${colorName ? ` (${colorName})` : ""}` +
+        `${location.id !== SHOP_LOCATION_ID ? ` in ${location.name}` : ""}${reason ? ` — ${reason}` : ""}`
     );
 
     revalidatePath("/products");

@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requireOwnerPage } from "@/lib/guards";
 import { toPickerProducts } from "@/lib/picker";
-import { PRODUCT_INCLUDE } from "@/lib/products";
+import { PRODUCT_INCLUDE, listLocations } from "@/lib/products";
 import { fromMilli } from "@/lib/qty";
 import { Button, Panel, PageHeader } from "@/components/ui";
 import { PurchaseBuilder } from "../../new/purchase-builder";
@@ -54,8 +54,11 @@ export default async function EditPurchasePage({
       <PurchaseBuilder
         products={await toPickerProducts(products, { withCost: true })}
         suppliers={suppliers.map((s) => ({ id: s.id, name: s.name }))}
+        locations={await listLocations()}
         initial={{
           id: purchase.id,
+          // A purchase is received into one location; its lines all carry it.
+          locationId: purchase.items[0]?.locationId,
           supplierId: purchase.supplierId ?? "",
           isImport: purchase.isImport,
           onCredit: purchase.onCredit,

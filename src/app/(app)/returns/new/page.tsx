@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/guards";
 import { toPickerProducts } from "@/lib/picker";
-import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
+import { PRODUCT_INCLUDE, listLocations, listUnits } from "@/lib/products";
 import { PageHeader } from "@/components/ui";
 import { ReturnBuilder } from "../return-builder";
 
@@ -23,6 +23,7 @@ export default async function NewReturnPage() {
         products={await toPickerProducts(products)}
         customers={customers.map((c) => ({ id: c.id, name: c.name, isCash: c.isCashCustomer }))}
         units={await listUnits()}
+        locations={await listLocations()}
       />
     </div>
   );

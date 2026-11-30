@@ -5,7 +5,7 @@ import { requireUser } from "@/lib/guards";
 import { getColorStockMap, getStockMap } from "@/lib/stock";
 import { colorsOf, stockKey } from "@/lib/variants";
 import { formatPKR } from "@/lib/money";
-import { PRODUCT_BRAND, listCategories } from "@/lib/products";
+import { PRODUCT_BRAND, listCategories, listLocations } from "@/lib/products";
 import { productDetails } from "@/lib/product-label";
 import { formatQty, formatQtyUnit, unitOf, unitShort, type Unit } from "@/lib/qty";
 import {
@@ -64,7 +64,7 @@ export default async function ProductsPage({
   // ?brand=<id> shows only that brand's products.
   if (sp.brand) where.brandId = sp.brand;
 
-  const [categories, usedColors, usedBrands, products, total] = await Promise.all([
+  const [categories, usedColors, usedBrands, products, total, locations] = await Promise.all([
     listCategories(),
     // Color chips: only colors some product actually comes in.
     prisma.color.findMany({ where: { variants: { some: {} } }, orderBy: { name: "asc" }, select: { id: true, name: true, hex: true } }),
@@ -78,6 +78,7 @@ export default async function ProductsPage({
       take: PAGE_SIZE,
     }),
     prisma.product.count({ where }),
+    listLocations(),
   ]);
   const ids = products.map((p) => p.id);
   const [stock, colorStock] = await Promise.all([getStockMap(ids), getColorStockMap(ids)]);
@@ -240,7 +241,7 @@ export default async function ProductsPage({
                         {hasColors ? (
                           <span className="text-[13px] text-ink-muted">Per color below</span>
                         ) : (
-                          <StockAdjuster productId={p.id} unit={unit} />
+                          <StockAdjuster productId={p.id} unit={unit} locations={locations} />
                         )}
                       </td>
                       <td className={`${tdClass} text-right`} data-label="Actions">
@@ -266,7 +267,7 @@ export default async function ProductsPage({
                         </td>
                         {owner && <td className={tdClass} />}
                         <td className={tdClass} data-label="Adjust">
-                          <StockAdjuster productId={p.id} colorId={c.id} unit={unit} />
+                          <StockAdjuster productId={p.id} colorId={c.id} unit={unit} locations={locations} />
                         </td>
                         <td className={tdClass} />
                       </tr>

@@ -16,6 +16,7 @@ import { ProductPicker, type PickerProduct } from "@/components/product-picker";
 import { LineColorSelect } from "@/components/line-color";
 import { formatPKR } from "@/lib/money";
 import { PIECE, PIECE_UNIT_ID, lineAmount, qtyStep, toMilli, type Unit, type UnitOption } from "@/lib/qty";
+import { SHOP_LOCATION_ID, type LocationRef } from "@/lib/locations";
 
 type CustomerOpt = { id: string; name: string; isCash: boolean };
 // "custom" credits a free-text bill line (goods bought from outside): money only, no stock.
@@ -27,10 +28,13 @@ export function ReturnBuilder({
   products,
   customers,
   units,
+  locations = [],
 }: {
   products: PickerProduct[];
   customers: CustomerOpt[];
   units: UnitOption[]; // for custom lines
+  /** Stock locations (client C). With fewer than two, no "Return into" choice is shown. */
+  locations?: LocationRef[];
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -38,6 +42,7 @@ export function ReturnBuilder({
   const [customerId, setCustomerId] = useState(customers[0]?.id ?? "");
   const [refundMethod, setRefundMethod] = useState<"CREDIT_TO_ACCOUNT" | "CASH_REFUND">("CREDIT_TO_ACCOUNT");
   const [reason, setReason] = useState("");
+  const [locationId, setLocationId] = useState(SHOP_LOCATION_ID);
   const [lines, setLines] = useState<Line[]>([{ ...emptyLine }]);
 
   const totalPaisa = useMemo(
@@ -74,7 +79,7 @@ export function ReturnBuilder({
       return;
     }
     startTransition(async () => {
-      const res = await createReturn({ customerId, refundMethod, reason, items });
+      const res = await createReturn({ customerId, refundMethod, reason, locationId, items });
       if (res.ok) router.push("/returns");
       else setError(res.error ?? "Could not save the return.");
     });
@@ -106,9 +111,23 @@ export function ReturnBuilder({
             </Select>
           </div>
         </div>
-        <div className="mt-4">
-          <Label htmlFor="reason">Reason (optional)</Label>
-          <Input id="reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Damaged, wrong item…" />
+        <div className={`mt-4 grid grid-cols-1 gap-5 ${locations.length > 1 ? "sm:grid-cols-2" : ""}`}>
+          <div>
+            <Label htmlFor="reason">Reason (optional)</Label>
+            <Input id="reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Damaged, wrong item…" />
+          </div>
+          {locations.length > 1 && (
+            <div>
+              <Label htmlFor="return-into">Goods go back into</Label>
+              <Select id="return-into" value={locationId} onChange={(e) => setLocationId(e.target.value)}>
+                {locations.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
         </div>
       </Panel>
 

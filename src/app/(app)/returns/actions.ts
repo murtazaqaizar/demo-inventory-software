@@ -10,6 +10,7 @@ import { rupeesToPaisa, formatPKR } from "@/lib/money";
 import { PRODUCT_INCLUDE, unitsById } from "@/lib/products";
 import { colorsOf, lineColorError } from "@/lib/variants";
 import { PIECE, lineAmount, qtyError, toMilli, unitOf } from "@/lib/qty";
+import { SHOP_LOCATION_ID } from "@/lib/locations";
 import { audit } from "@/lib/audit";
 
 export type ReturnResult =
@@ -33,6 +34,8 @@ const schema = z.object({
   invoiceId: z.string().optional(),
   refundMethod: z.enum(["CREDIT_TO_ACCOUNT", "CASH_REFUND"]).default("CREDIT_TO_ACCOUNT"),
   reason: z.string().optional(),
+  // Where the returned goods go back in (client C). Blank = Shop.
+  locationId: z.string().optional(),
   items: z.array(itemSchema).min(1, "Add at least one line"),
 });
 
@@ -55,6 +58,11 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
 
     const customer = await prisma.customer.findUnique({ where: { id: d.customerId } });
     if (!customer) return { ok: false, error: "Customer not found." };
+    const location = await prisma.location.findUnique({
+      where: { id: d.locationId || SHOP_LOCATION_ID },
+      select: { id: true, name: true },
+    });
+    if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
 
     type Line = {
       productId: string | null;
@@ -112,7 +120,7 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
           refundMethod: d.refundMethod,
           reason: d.reason || null,
           createdById: user.id,
-          items: { create: lines },
+          items: { create: lines.map((l) => ({ ...l, locationId: location.id })) },
         },
       });
 
@@ -126,6 +134,7 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
           type: "RETURN_IN" as const,
           qtyMilli: l.qtyMilli,
           colorId: l.colorId,
+          locationId: location.id,
           unitCostPaisa: l.unitCostPaisa,
           reason: `Return — credit note #${note.number}`,
           creditNoteId: note.id,
@@ -158,7 +167,7 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
       result.id,
       `Return #${result.number} from ${customer.name} — ${formatPKR(total)} (${
         d.refundMethod === "CASH_REFUND" ? "cash refund" : "credit to account"
-      })`
+      })${location.id !== SHOP_LOCATION_ID ? `, back into ${location.name}` : ""}`
     );
 
     revalidatePath("/returns");

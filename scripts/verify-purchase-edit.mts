@@ -49,6 +49,7 @@ const {
   allocateLandedCost,
   applyPurchaseEffects,
   findShortProducts,
+  productIdsOf,
   recomputeLatestCosts,
   reversePurchaseEffects,
   stockDelta,
@@ -185,7 +186,7 @@ try {
       check(
         "delete: the whole quantity comes back out",
         [...stockDelta([{ productId: a.id, colorId: null, qtyMilli: 60000 }])],
-        [[`${a.id}|`, -60_000]]
+        [[`${a.id}||loc_shop`, -60_000]]
       );
       check(
         "edit: A 100→60 nets −40, dropped B nets −50",
@@ -197,14 +198,14 @@ try {
           [{ productId: a.id, colorId: null, qtyMilli: 60000 }]
         )],
         [
-          [`${a.id}|`, -40_000],
-          [`${b.id}|`, -50_000],
+          [`${a.id}||loc_shop`, -40_000],
+          [`${b.id}||loc_shop`, -50_000],
         ]
       );
       check(
         "edit: increasing a line nets positive (never blocks)",
         [...stockDelta([{ productId: a.id, colorId: null, qtyMilli: 60000 }], [{ productId: a.id, colorId: null, qtyMilli: 100000 }])],
-        [[`${a.id}|`, 40_000]]
+        [[`${a.id}||loc_shop`, 40_000]]
       );
 
       // --- 4. negative-stock guard -----------------------------------------
@@ -262,7 +263,7 @@ try {
             { productId: pipe.id, colorId: "color_blue", qtyMilli: 200_000 },
           ]
         )],
-        [[`${pipe.id}|color_black`, -50_000], [`${pipe.id}|color_blue`, 50_000]]
+        [[`${pipe.id}|color_black|loc_shop`, -50_000], [`${pipe.id}|color_blue|loc_shop`, 50_000]]
       );
       // Sell 140 Blue: deleting the purchase must be blocked for Blue only (10 left < 150).
       await tx.stockMovement.create({
@@ -347,6 +348,46 @@ try {
       console.log(`        (2 lines: ${twoLines} statements · 8 lines: ${eightLines} statements)`);
       check("8-line purchase costs the same as a 2-line one", eightLines, twoLines);
       check("and that cost is a small constant", twoLines <= 5, true);
+
+      // --- Stock locations (client C) + the latest-cost fix -----------------
+      console.log("\nL. Receiving into a location; deleting falls back to the previous cost");
+      const wh = await tx.location.create({ data: { name: `${TAG} Warehouse` } });
+      const L = await tx.product.create({ data: { code: `${TAG}-L`, name: `${TAG} product L`, latestCostPaisa: 0 } });
+      const atLoc = async (locationId: string) =>
+        (await tx.stockMovement.aggregate({ _sum: { qtyMilli: true }, where: { productId: L.id, locationId } }))._sum.qtyMilli ?? 0;
+
+      const x = allocateLandedCost([{ productId: L.id, qtyMilli: 10_000, colorId: null, supplierUnitCostPaisa: 10_000 }], 0);
+      const purX = await tx.purchase.create({ data: { supplierId: supplier.id } });
+      await applyPurchaseEffects(tx, purX, x.lines, x.totalValuePaisa); // Shop, Rs 100
+      await recomputeLatestCosts(tx, [L.id]);
+      const y = allocateLandedCost([{ productId: L.id, qtyMilli: 30_000, colorId: null, supplierUnitCostPaisa: 20_000 }], 0);
+      const purY = await tx.purchase.create({ data: { supplierId: supplier.id } });
+      await applyPurchaseEffects(tx, purY, y.lines, y.totalValuePaisa, wh.id); // Warehouse, Rs 200
+      await recomputeLatestCosts(tx, [L.id]);
+
+      check("received into Warehouse: 30 there, Shop still 10", [await atLoc(wh.id), await atLoc("loc_shop")], [30_000, 10_000]);
+      const itemsY = await tx.purchaseItem.findMany({ where: { purchaseId: purY.id } });
+      check("the purchase line remembers it went to Warehouse", itemsY.map((it) => it.locationId === wh.id), [true]);
+      check(
+        "re-receiving it into Shop instead nets −30 Warehouse / +30 Shop",
+        [...stockDelta(itemsY, y.lines, "loc_shop")].map(([k, v]) => [k.endsWith(wh.id) ? "warehouse" : "shop", v]),
+        [["warehouse", -30_000], ["shop", 30_000]]
+      );
+
+      // 25 sold out of the Warehouse: deleting Y would take 30 back out of 5.
+      await tx.stockMovement.create({ data: { productId: L.id, type: "SALE_OUT", qtyMilli: -25_000, locationId: wh.id } });
+      const deleteY = stockDelta(itemsY);
+      check("delete blocked, naming the location", await findShortProducts(tx, deleteY), [`${TAG} product L in ${TAG} Warehouse`]);
+      await tx.stockMovement.deleteMany({ where: { productId: L.id, type: "SALE_OUT" } });
+
+      // The bug: edit/delete passed the delta's KEYS ("product|color|location") as
+      // product ids, so the latest cost was never recomputed.
+      check("latest cost is Y's Rs 200 before the delete", (await tx.product.findUniqueOrThrow({ where: { id: L.id } })).latestCostPaisa, 20_000);
+      await reversePurchaseEffects(tx, purY);
+      await recomputeLatestCosts(tx, [...deleteY.keys()]); // the old call
+      check("old call (keys as ids) leaves the deleted purchase's cost", (await tx.product.findUniqueOrThrow({ where: { id: L.id } })).latestCostPaisa, 20_000);
+      await recomputeLatestCosts(tx, productIdsOf(deleteY)); // the fixed call
+      check("fixed call falls back to X's Rs 100", (await tx.product.findUniqueOrThrow({ where: { id: L.id } })).latestCostPaisa, 10_000);
 
       throw new Rollback(); // never keep any of this
     },

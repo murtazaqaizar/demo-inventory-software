@@ -16,6 +16,7 @@ import { ProductPicker, type PickerProduct } from "@/components/product-picker";
 import { LineColorSelect } from "@/components/line-color";
 import { formatPKR } from "@/lib/money";
 import { lineAmount, qtyStep, toMilli } from "@/lib/qty";
+import { SHOP_LOCATION_ID, type LocationRef } from "@/lib/locations";
 
 // Same shape the billing screen feeds its picker, plus the cost side — on a
 // purchase you want to see what this product last cost you while typing.
@@ -36,6 +37,7 @@ export type PurchaseInitial = {
   transportRs: string;
   notes: string;
   lines: Line[];
+  locationId?: string; // where it was received (client C); blank = Shop
 };
 
 // A half-entered purchase is real work — a stray refresh, a closed tab or a
@@ -51,10 +53,13 @@ export function PurchaseBuilder({
   products,
   suppliers,
   initial,
+  locations = [],
 }: {
   products: ProductOpt[];
   suppliers: SupplierOpt[];
   initial?: PurchaseInitial;
+  /** Stock locations (client C). With fewer than two, no "Receive into" choice is shown. */
+  locations?: LocationRef[];
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -69,6 +74,7 @@ export function PurchaseBuilder({
   const [clearingRs, setClearingRs] = useState(initial?.clearingRs ?? "0");
   const [transportRs, setTransportRs] = useState(initial?.transportRs ?? "0");
   const [notes, setNotes] = useState(initial?.notes ?? "");
+  const [locationId, setLocationId] = useState(initial?.locationId ?? SHOP_LOCATION_ID);
   const [lines, setLines] = useState<Line[]>(
     initial?.lines?.length ? initial.lines : [{ productId: "", colorId: "", qty: "", unitCostRs: "" }]
   );
@@ -213,6 +219,7 @@ export function PurchaseBuilder({
       clearingRs: Number(clearingRs) || 0,
       transportRs: Number(transportRs) || 0,
       notes: notes || undefined,
+      locationId,
       items,
     };
     startTransition(async () => {
@@ -269,6 +276,19 @@ export function PurchaseBuilder({
               On credit (payable)
             </label>
           </div>
+          {locations.length > 1 && (
+            <div>
+              <Label htmlFor="receive-into">Receive into</Label>
+              <Select id="receive-into" value={locationId} onChange={(e) => setLocationId(e.target.value)}>
+                {locations.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+              </Select>
+              <p className="mt-1.5 text-[13px] text-ink-muted">The stock lands here. Move it later with a transfer.</p>
+            </div>
+          )}
         </div>
 
         {isImport && (

@@ -8,7 +8,7 @@
 
 import type { Prisma } from "@/generated/prisma/client";
 import { MILLI, lineAmount } from "@/lib/qty";
-import { stockKey } from "@/lib/variants";
+import { SHOP_LOCATION_ID, locStockKey } from "@/lib/locations";
 
 type Tx = Prisma.TransactionClient;
 
@@ -106,11 +106,13 @@ export async function reversePurchaseEffects(
 }
 
 // Write the line items, stock-in and payable for a Purchase row that exists.
+// `locationId`: where the goods were received (client C). Defaults to Shop.
 export async function applyPurchaseEffects(
   tx: Tx,
   purchase: { id: string; number: number; supplierId: string | null; onCredit: boolean },
   computed: AllocatedLine[],
-  totalValuePaisa: number
+  totalValuePaisa: number,
+  locationId: string = SHOP_LOCATION_ID
 ) {
   await tx.purchaseItem.createMany({
     data: computed.map((c) => ({
@@ -118,6 +120,7 @@ export async function applyPurchaseEffects(
       productId: c.productId,
       qtyMilli: c.qtyMilli,
       colorId: c.colorId,
+      locationId,
       supplierUnitCostPaisa: c.supplierUnitCostPaisa,
       landedUnitCostPaisa: c.landedUnitCostPaisa,
     })),
@@ -131,6 +134,7 @@ export async function applyPurchaseEffects(
       type: "PURCHASE_IN" as const,
       qtyMilli: c.qtyMilli,
       colorId: c.colorId,
+      locationId,
       unitCostPaisa: c.landedUnitCostPaisa,
       reason: "Purchase received",
       purchaseId: purchase.id,
@@ -158,55 +162,76 @@ export async function applyPurchaseEffects(
 // answer decides whether an edit or delete is allowed at all.
 //
 // Deleting a purchase is the same calculation with no new lines.
+//
+// Keyed per product + color + LOCATION (locStockKey): moving 50 m from Black to
+// Blue nets −50 Black / +50 Blue, and re-receiving a line into the Warehouse
+// instead of Shop nets −qty Shop / +qty Warehouse — never zero. Old items carry the
+// location they were received into; new lines arrive at `newLocationId`. Missing
+// locations mean Shop (everything before locations existed).
+type DeltaItem = { productId: string; colorId: string | null; qtyMilli: number; locationId?: string };
 export function stockDelta(
-  oldItems: { productId: string; colorId: string | null; qtyMilli: number }[],
-  newLines: { productId: string; colorId: string | null; qtyMilli: number }[] = []
+  oldItems: DeltaItem[],
+  newLines: DeltaItem[] = [],
+  newLocationId: string = SHOP_LOCATION_ID
 ): Map<string, number> {
-  // Keyed per color variant (stockKey), so moving 50 m from Black to Blue nets
-  // −50 Black / +50 Blue instead of zero.
   const delta = new Map<string, number>();
   for (const it of oldItems) {
-    const k = stockKey(it.productId, it.colorId);
+    const k = locStockKey(it.productId, it.colorId, it.locationId ?? SHOP_LOCATION_ID);
     delta.set(k, (delta.get(k) ?? 0) - it.qtyMilli);
   }
   for (const l of newLines) {
-    const k = stockKey(l.productId, l.colorId);
+    const k = locStockKey(l.productId, l.colorId, l.locationId ?? newLocationId);
     delta.set(k, (delta.get(k) ?? 0) + l.qtyMilli);
   }
   return delta;
 }
 
+/**
+ * The product ids in a stockDelta map. Its keys are "product|color|location", NOT
+ * product ids — passing the keys straight to recomputeLatestCosts (as edit and
+ * delete used to, since colors arrived) matched no product, so a deleted
+ * purchase's cost silently stayed as the product's latest cost.
+ */
+export function productIdsOf(delta: Map<string, number>): string[] {
+  return [...new Set([...delta.keys()].map((k) => k.split("|")[0]))];
+}
+
 // Removing or shrinking a received line takes stock back out. If those pieces
 // have already been sold the count would go negative, so the caller refuses and
 // names the products — the owner should void the bills (or adjust stock) first.
+// Checked per location: taking 50 back out of the Warehouse needs 50 in the
+// Warehouse, whatever Shop holds.
 export async function findShortProducts(
   tx: Tx,
   deltaByProduct: Map<string, number>
 ): Promise<string[]> {
-  // Keys are stockKey(productId, colorId).
-  const ids = [...new Set([...deltaByProduct.keys()].map((k) => k.split("|")[0]))];
+  // Keys are locStockKey(productId, colorId, locationId).
+  const ids = productIdsOf(deltaByProduct);
   if (ids.length === 0) return [];
 
-  const [grouped, products, colors] = await Promise.all([
+  const [grouped, products, colors, locations] = await Promise.all([
     tx.stockMovement.groupBy({
-      by: ["productId", "colorId"],
+      by: ["productId", "colorId", "locationId"],
       _sum: { qtyMilli: true },
       where: { productId: { in: ids } },
     }),
     tx.product.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } }),
     tx.color.findMany({ select: { id: true, name: true } }),
+    tx.location.findMany({ select: { id: true, name: true } }),
   ]);
 
-  const stock = new Map(grouped.map((g) => [stockKey(g.productId, g.colorId), g._sum.qtyMilli ?? 0]));
+  const stock = new Map(grouped.map((g) => [locStockKey(g.productId, g.colorId, g.locationId), g._sum.qtyMilli ?? 0]));
   const names = new Map(products.map((p) => [p.id, p.name]));
   const colorNames = new Map(colors.map((c) => [c.id, c.name]));
+  const locationNames = new Map(locations.map((l) => [l.id, l.name]));
 
   const short: string[] = [];
   for (const [key, delta] of deltaByProduct) {
     if ((stock.get(key) ?? 0) + delta < 0) {
-      const [productId, colorId] = key.split("|");
+      const [productId, colorId, locationId] = key.split("|");
       const name = names.get(productId) ?? productId;
-      short.push(colorId ? `${name} (${colorNames.get(colorId) ?? "color"})` : name);
+      const where = locationId && locationId !== SHOP_LOCATION_ID ? ` in ${locationNames.get(locationId) ?? "another location"}` : "";
+      short.push((colorId ? `${name} (${colorNames.get(colorId) ?? "color"})` : name) + where);
     }
   }
   return short;

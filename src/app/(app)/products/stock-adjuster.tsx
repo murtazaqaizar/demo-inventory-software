@@ -4,10 +4,22 @@ import { useActionState } from "react";
 import { recordMovement, type ActionResult } from "./actions";
 import { Button, Input, Select } from "@/components/ui";
 import { qtyStep, unitShort, type Unit } from "@/lib/qty";
+import { SHOP_LOCATION_ID, type LocationRef } from "@/lib/locations";
 
 // One control for the three hand-entered stock movements (feature 6, 18 + adjust).
 // colorId: which color variant the movement is for (products with colors only).
-export function StockAdjuster({ productId, colorId, unit }: { productId: string; colorId?: string; unit: Unit }) {
+// locations: with two or more, a small "where" choice appears (client C).
+export function StockAdjuster({
+  productId,
+  colorId,
+  unit,
+  locations = [],
+}: {
+  productId: string;
+  colorId?: string;
+  unit: Unit;
+  locations?: LocationRef[];
+}) {
   const [state, formAction, pending] = useActionState(
     async (_prev: ActionResult, fd: FormData) => recordMovement(fd),
     { ok: false }
@@ -22,6 +34,15 @@ export function StockAdjuster({ productId, colorId, unit }: { productId: string;
         <option value="SAMPLE_OUT">Sample out</option>
         <option value="ADJUST">Adjust ±</option>
       </Select>
+      {locations.length > 1 && (
+        <Select name="locationId" defaultValue={SHOP_LOCATION_ID} className="w-28" aria-label="Location">
+          {locations.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.name}
+            </option>
+          ))}
+        </Select>
+      )}
       <Input
         name="qty"
         type="number"
