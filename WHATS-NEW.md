@@ -3,6 +3,22 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Stock in more than one place: Shop, Warehouse… (2026-11-30)
+
+- **Stock locations** (Owner): add your warehouse — or any other place you keep stock — under
+  **Categories → Stock locations**. Everything you had before is in **Shop**; nothing changes
+  until you add a second location.
+- **Transfers**: move stock between locations, with a numbered slip to print and send with
+  the goods. Your total stock never changes — only where it is.
+- **Bills** choose **Sell from** (Shop by default). If it's short there, the warning says where
+  else the stock is. **Purchases** choose **Receive into**, **returns** where the goods go back,
+  and stock adjustments which location they're in.
+- **Products** show the stock in each place (*Shop 40 · Warehouse 260*) with a Location filter;
+  **Reports** and the stock export show stock and its value per location.
+- **Excel import** has an optional **location** column (blank = Shop).
+- Fixed: editing or deleting a purchase now restores each product's previous cost. Since
+  October, a deleted purchase's cost could stay on as the product's latest cost.
+
 ## Import products from Excel; brand, model & specification (2026-11-30)
 
 - **Import from Excel** (Owner): Products → Import from Excel. Download the template, fill

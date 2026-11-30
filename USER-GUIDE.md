@@ -70,6 +70,8 @@ There are two accounts, and they see **different things**:
 | Make bills | ✅ | ✅ |
 | Manage products & stock | ✅ | ✅ |
 | Import products from Excel | ✅ | ❌ |
+| Move stock between locations (transfers) | ✅ | ✅ |
+| Add / rename stock locations (Shop, Warehouse…) | ✅ | ❌ |
 | Customers & udhaar, take payments | ✅ | ✅ |
 | **Purchase prices & product cost** | ✅ | ❌ hidden |
 | **Profit & income statement** | ✅ | ❌ hidden |
@@ -99,10 +101,14 @@ Do these steps **in this order** — later steps depend on earlier ones.
 ### Step 1 — Change both passwords
 Go to **Users** → set a new password for Owner and for Staff. (See [section 17](#17-changing-passwords).)
 
-### Step 2 — Check your units
+### Step 2 — Check your units (and stock locations)
 Go to **Categories** → **Units**. Make sure every unit you sell in is there — Piece, Meter,
-Feet, Kilogram, Dozen… Tick **Allow decimals** for units you sell in parts (2.5 m). Units are
-the one thing an import can't create for you, so set them up first.
+Feet, Kilogram, Dozen… Tick **Allow decimals** for units you sell in parts (2.5 m).
+
+**Stock in more than one place?** Under **Categories → Stock locations**, add each place you keep
+stock (e.g. *Warehouse*). **Shop** is already there.
+
+Units and locations are the two things an Excel import can't create for you, so set them up first.
 
 ### Step 3 — Enter your products
 With many products, **import them from Excel** — see [Importing products from Excel](#importing-products-from-excel).
@@ -173,6 +179,11 @@ A red **Low** tag appears when stock has fallen to or below the alert level you 
 **Finding products:** search by name, code, brand, model, size, specification or color, or tap
 the **Product**, **Color** and **Brand** chips to filter. Filters combine — e.g. Angle Grinder + Bosch.
 
+**With more than one stock location**, each product shows where its stock is under the total —
+*Shop 40 pcs · Warehouse 260 pcs*. Tap a **Location** chip to see just that place: the column
+shows what's in it ("In Warehouse"), with the total underneath. The **Low** tag always looks
+at the total across all locations.
+
 ### Adding a product
 Tap **+ New product** — see [Step 3 above](#step-3--enter-your-products).
 
@@ -183,10 +194,12 @@ Tap **+ New product** — see [Step 3 above](#step-3--enter-your-products).
    - **Products** — fill this one. One row per product; a product that comes in several colors
      gets **one row per color**, each with that color's opening stock.
    - **How to fill** — instructions and example rows.
-   - **Your lists** — the units, categories, brands and colors you already have, so you spell
-     them the same way.
+   - **Your lists** — the units, categories, brands, colors and locations you already have, so
+     you spell them the same way.
 2. Fill the **Products** sheet. Only **category** is required. **unit** is only needed for a
-   category you don't have yet.
+   category you don't have yet. **location** says where the opening stock is — leave it blank
+   for Shop. Stock in two places = two rows (one with *Shop*, one with *Warehouse*). A location
+   that doesn't exist yet is a Problem — add it under Categories first.
 3. Tap **Upload .xlsx or .csv** and choose your file. **Nothing is saved yet.** Every row is
    checked and shown as:
    - **New** — will be added
@@ -228,7 +241,32 @@ Each product row has a small control with a dropdown and a quantity box:
 | **Adjust ±** | Correcting a counting mistake | Adds or removes (type `-5` to remove 5) |
 
 Type the quantity **in the product's unit** (pieces, meters, feet…), pick the color if the
-product has colors, then tap **Apply**.
+product has colors, then tap **Apply**. With more than one location, also pick **where** — it
+starts on the Location chip you're viewing, so a stock count in the Warehouse view adjusts the
+Warehouse.
+
+### Stock in more than one place (Shop, Warehouse…)
+Every piece of stock is in a location. Everything from before locations existed is in **Shop**.
+Once you add a second location (Categories → Stock locations), these choices appear:
+
+| Where | Choice | Default |
+|---|---|---|
+| **Bills** | **Sell from** — stock comes out of this location | Shop |
+| **Purchases** | **Receive into** — where the goods arrive | Shop |
+| **Returns** | **Goods go back into** | Shop |
+| **Changing stock by hand** | which location the change is in | the Location chip you're viewing |
+| **Excel import** | the **location** column | Shop (blank) |
+
+**Moving stock — Transfers.** Go to **Transfers** → **+ New transfer**, pick **Move from** and
+**To**, and add the products. The stock shown is what's in the "from" place — you can't move
+more than is there. Saving gives a numbered **transfer slip** to print and send with the goods
+(with *Sent by* / *Received by* lines). A transfer never changes your total stock — only where it is.
+
+**On a bill**, if the chosen location is short, the warning says where else it is:
+*"only 5 pcs in Shop — Warehouse has 200 pcs: transfer it first, or sell from there."*
+
+A location can be renamed any time. It can only be deleted if nothing was ever stocked there;
+Shop can never be deleted.
 
 ---
 
@@ -239,6 +277,9 @@ Go to **Billing** → **+ New bill**.
 ### a) Choose the customer
 - Pick the customer's name from the dropdown, **or**
 - Leave it as **Cash Sale (walk-in)** for a customer you don't track.
+
+With more than one stock location, a **Sell from** box appears next to the customer (Shop by
+default). The stock shown on each line is what's in that location.
 
 ### b) Choose how it's being paid
 | Method | Meaning |
@@ -335,7 +376,8 @@ udhaar bill and every payment in order, and the closing balance.
 3. Tick **Import (landed cost)** if the goods came from abroad. Extra boxes appear:
    - **Freight**, **Customs duty**, **Clearing**, **Local transport**
 4. Add a line per product: **product**, **pieces received**, **cost per piece (Rs)**.
-5. Tap **Save purchase**.
+5. With more than one stock location, pick **Receive into** — where the goods arrive (Shop by default).
+6. Tap **Save purchase**.
 
 **What happens automatically:**
 - Stock goes **up** by the pieces received.
@@ -439,7 +481,9 @@ A table showing, for every product sold in that period: pieces sold, revenue, co
 glance which products to push and which to rethink.
 
 ### Stock summary
-How many active products you have, how many are low, and the list of low-stock items.
+How many active products you have, how many are low, and the list of low-stock items. With more
+than one stock location, a small table shows the stock and its value **in each location**; the
+Excel stock export also gets a quantity column per location.
 
 > **One thing to know about profit:** the system values sales at the **most recent cost** you
 > paid. While you still have older, cheaper stock on the shelf, profit may read slightly high
@@ -492,7 +536,6 @@ These were agreed as out of scope, so there are no surprises:
 - **No bill-by-bill udhaar matching** — payments are lump sums against the balance.
 - **No aging reports or credit limits** — no "how old is this debt" breakdown, no automatic blocking.
 - **No barcode scanning** — product codes are generated and picked on screen.
-- **One storage location only.**
 - **No advance orders or quotations** — billing and delivery happen together.
 - **English interface and A4 printing only** — no Urdu interface, no thermal receipts.
 - **WhatsApp sending is not automatic** — the chat opens ready, you tap send.
