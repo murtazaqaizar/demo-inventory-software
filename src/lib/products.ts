@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { SHOP_LOCATION_ID } from "@/lib/locations";
 
 // Auto product code (spec feature 2): PRD-0001, PRD-0002, ... No barcode hardware;
 // codes are generated and picked on screen.
@@ -51,6 +52,12 @@ export const PRODUCT_INCLUDE = {
 // The shop's brand list, for the product form's brand dropdown and the brand filter.
 export async function listBrands() {
   return prisma.brand.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } });
+}
+
+// Stock locations (client C), Shop first then by name — for location dropdowns.
+export async function listLocations() {
+  const all = await prisma.location.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } });
+  return [...all.filter((l) => l.id === SHOP_LOCATION_ID), ...all.filter((l) => l.id !== SHOP_LOCATION_ID)];
 }
 
 // The shop's color list, for the product form's swatch dropdown.

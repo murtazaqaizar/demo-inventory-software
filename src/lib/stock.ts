@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { num } from "@/lib/sql";
 import { stockKey } from "@/lib/variants";
+import { locStockKey } from "@/lib/locations";
 
 // Current stock (in thousandths of the product unit — see src/lib/qty.ts) is the sum of all movement deltas — never a mutable
 // counter, so the count can always be reconciled against its history.
@@ -26,6 +27,47 @@ export async function getColorStockMap(productIds?: string[]): Promise<Map<strin
   const map = new Map<string, number>();
   for (const g of grouped) map.set(stockKey(g.productId, g.colorId), g._sum.qtyMilli ?? 0);
   return map;
+}
+
+// ---------------------------------------------------------------------------
+// Per location (client C, 2026-11-30). The two maps above stay the TOTALS across
+// all locations, so screens that don't care where stock is keep working unchanged.
+// ---------------------------------------------------------------------------
+
+/** Stock per product + color + location, keyed by locStockKey(). */
+export async function getLocationStockMap(productIds?: string[]): Promise<Map<string, number>> {
+  const grouped = await prisma.stockMovement.groupBy({
+    by: ["productId", "colorId", "locationId"],
+    _sum: { qtyMilli: true },
+    where: productIds ? { productId: { in: productIds } } : undefined,
+  });
+  const map = new Map<string, number>();
+  for (const g of grouped) map.set(locStockKey(g.productId, g.colorId, g.locationId), g._sum.qtyMilli ?? 0);
+  return map;
+}
+
+/**
+ * Stock in ONE location — what a bill selling from there can actually take.
+ * `byProduct`: productId → qty; `byColor`: stockKey(product, color) → qty, the same
+ * keys as getColorStockMap so callers can swap one for the other.
+ */
+export async function getStockAtLocation(
+  locationId: string,
+  productIds?: string[]
+): Promise<{ byProduct: Map<string, number>; byColor: Map<string, number> }> {
+  const grouped = await prisma.stockMovement.groupBy({
+    by: ["productId", "colorId"],
+    _sum: { qtyMilli: true },
+    where: { locationId, ...(productIds ? { productId: { in: productIds } } : {}) },
+  });
+  const byProduct = new Map<string, number>();
+  const byColor = new Map<string, number>();
+  for (const g of grouped) {
+    const q = g._sum.qtyMilli ?? 0;
+    byColor.set(stockKey(g.productId, g.colorId), q);
+    byProduct.set(g.productId, (byProduct.get(g.productId) ?? 0) + q);
+  }
+  return { byProduct, byColor };
 }
 
 export type LowStockProduct = {

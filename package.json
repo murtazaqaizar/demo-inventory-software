@@ -21,6 +21,7 @@
     "verify:import-write": "tsx scripts/verify-import-write.mts",
     "verify:sheet-file": "tsx scripts/verify-sheet-file.mts",
     "verify:import-undo": "tsx scripts/verify-import-undo.mts",
+    "verify:locations": "tsx scripts/verify-locations.mts",
     "import:test-file": "tsx scripts/make-import-test-file.mts",
     "import:test-cleanup": "tsx scripts/remove-import-test-data.mts",
     "import:sample": "tsx scripts/make-sample-sheet.mts",
