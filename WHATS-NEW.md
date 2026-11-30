@@ -9,6 +9,9 @@ deliberately not carried over — it is a different shop's history.
   it, upload it, and check every row in a preview — New, Skip (already exists) or Problem with
   the Excel row number — before anything is saved. Missing categories, brands and colors are
   created; existing products are never changed. Everything is saved together or not at all.
+- **Undo an import**: uploaded the wrong file? Undo it right after, or later from **Recent
+  imports**. It removes exactly what that import added — refused if any of its products have
+  been used on a bill, quotation, purchase or return since.
 - Products now have a **Brand**, **Model** and **Specification**. Brands are kept as a list
   under Categories. Brand and model print on bills, challans and quotations, and appear in
   search, the product picker, reports and exports. Products can be filtered by brand.

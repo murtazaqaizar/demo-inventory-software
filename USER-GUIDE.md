@@ -205,6 +205,19 @@ Tap **+ New product** — see [Step 3 above](#step-3--enter-your-products).
 
 > **Old .xls files** can't be read — open them in Excel and **Save As → Excel Workbook (.xlsx)**.
 
+#### Uploaded the wrong file? Undo it
+Right after an import, the screen shows **Undo this import**. Later, use **Recent imports** at
+the bottom of the Import page — it lists your last 10 imports, each with its own **Undo**.
+
+- Undo removes **exactly what that import added**: its products with their opening stock, and
+  any categories, brands and colors it created (unless something else uses them now). Nothing
+  else in your shop is touched.
+- Tap **Undo this import** → it tells you how many products will be removed → **Yes, undo**.
+- **Undo is refused if any of those products have been used since** — put on a bill,
+  quotation, purchase or return, or had their stock changed. They are part of your records
+  then; the message lists which products, so you can correct or hide them instead.
+- So **check right after importing** — the sooner you undo, the simpler it is.
+
 ### Changing stock by hand
 Each product row has a small control with a dropdown and a quantity box:
 

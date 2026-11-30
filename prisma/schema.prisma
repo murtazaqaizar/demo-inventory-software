@@ -88,10 +88,15 @@ model Product {
   // Color variants (client B, 2026-10-07): one product, stock tracked per color.
   // A product with colors must name one on every stock line; one without never does.
   colors          ProductColor[]
+  // Which bulk import created this product, so that import can be undone. Null for
+  // products added by hand (and those imported before undo existed).
+  importId        String?
+  productImport   ProductImport? @relation(fields: [importId], references: [id], onDelete: SetNull)
 
   @@index([name])
   @@index([categoryId])
   @@index([brandId])
+  @@index([importId])
 }
 
 model ProductColor {
@@ -145,6 +150,27 @@ model Brand {
   updatedAt DateTime @updatedAt
 
   products Product[]
+}
+
+// One bulk import from Excel (client C, 2026-11-30), kept so it can be undone after
+// a wrong file. Its products point at it, and it lists the categories, brands and
+// colors it CREATED — undo removes exactly what the import added, and only when
+// nothing has used them since. The row stays after an undo, as history.
+model ProductImport {
+  id           String    @id @default(cuid())
+  fileName     String
+  username     String // who imported; text, like AuditLog, so history survives user deletion
+  productCount Int
+  categoryIds  String[] // created by this import
+  brandIds     String[]
+  colorIds     String[]
+  createdAt    DateTime  @default(now())
+  undoneAt     DateTime?
+  undoneBy     String?
+
+  products Product[]
+
+  @@index([createdAt])
 }
 
 model Category {

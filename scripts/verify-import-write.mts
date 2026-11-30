@@ -67,7 +67,7 @@ try {
 
   const before = await counts();
   const t1 = performance.now();
-  const result = await applyImport(plan, { rehearse: true });
+  const result = await applyImport(plan, { fileName: "verify-import-write (rehearsal)", username: "verify" }, { rehearse: true });
   const tWrite = performance.now() - t1;
   const after = await counts();
 

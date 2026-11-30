@@ -17,6 +17,7 @@ import { fieldOf, type Field, type ImportPlan, type RowStatus, type Sheet } from
 import { parseCsv, problemRowsSheet, templateSheets, toSheet, type OutSheet, type ShopLists } from "@/lib/sheet-file";
 import type { ImportResult } from "@/lib/product-import-db";
 import { previewImport, runImport } from "./actions";
+import { RecentImports, UndoImport, type RecentImport } from "./recent-imports";
 
 type Stage =
   | { kind: "pick" }
@@ -62,10 +63,13 @@ const MAX_SHOWN = 1000; // a 5,000-row table would make the page sluggish
 export function ImportClient({
   lists,
   unitShort,
+  recent,
 }: {
   lists: ShopLists;
   /** unit id → short label ("m"), to show a new category's unit in the preview. */
   unitShort: Record<string, string>;
+  /** The last imports, each with Undo. */
+  recent: RecentImport[];
 }) {
   const [stage, setStage] = useState<Stage>({ kind: "pick" });
   const [error, setError] = useState<string | null>(null);
@@ -104,7 +108,7 @@ export function ImportClient({
     const { sheet, fileName } = stage;
     setError(null);
     startTransition(async () => {
-      const res = await runImport(sheet);
+      const res = await runImport(sheet, fileName);
       if (res.ok) {
         setStage({ kind: "done", fileName, sheet, plan: stage.plan, result: res.result });
       } else {
@@ -121,7 +125,8 @@ export function ImportClient({
   // --- 1. Choose a file -------------------------------------------------------
   if (stage.kind === "pick") {
     return (
-      <Panel pad className="max-w-3xl">
+      <>
+        <Panel pad className="max-w-3xl">
         <ol className="mb-5 list-decimal space-y-1.5 pl-5 text-[15px] text-ink">
           <li>
             Download the template and fill the <span className="font-medium">Products</span> sheet. The{" "}
@@ -166,7 +171,9 @@ export function ImportClient({
           first. Products that already exist are skipped, never changed.
         </p>
         {error && <p className="mt-4 text-sm text-bad">{error}</p>}
-      </Panel>
+        </Panel>
+        <RecentImports imports={recent} />
+      </>
     );
   }
 
@@ -209,6 +216,11 @@ export function ImportClient({
           <Button type="button" variant="quiet" onClick={reset}>
             Import another file
           </Button>
+        </div>
+        {/* The likeliest moment to notice a wrong file is right after importing it. */}
+        <div className="mt-5 border-t border-line pt-4">
+          <p className="mb-2 text-sm text-ink-muted">Uploaded the wrong file?</p>
+          <UndoImport importId={r.importId} />
         </div>
       </Panel>
     );

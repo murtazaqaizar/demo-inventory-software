@@ -15,6 +15,129 @@ import { TX_OPTIONS } from "@/lib/tx";
 import type { Catalog, ImportPlan, Ref } from "@/lib/product-import";
 import type { Prisma } from "@/generated/prisma/client";
 
+// ---------------------------------------------------------------------------
+// Undo an import (client C, 2026-11-30: "what if I upload the wrong file?")
+// ---------------------------------------------------------------------------
+
+/** The reason opening stock from an import carries — anything else is "used since". */
+export const IMPORT_OPENING_REASON = "Opening stock (import)";
+
+export type UndoBlocker = { code: string; reasons: string[] };
+export type UndoCheck =
+  | { ok: true; products: number }
+  | { ok: false; error: string; blockers?: UndoBlocker[] };
+
+type Db = Prisma.TransactionClient | typeof prisma;
+
+/**
+ * Can this import be undone? Its products must not have been used since: not on a
+ * bill, quotation, purchase or return, no saved customer price, and no stock change
+ * except the import's own opening stock — deleting them would break those records.
+ */
+export async function checkUndo(importId: string, db: Db = prisma): Promise<UndoCheck> {
+  const record = await db.productImport.findUnique({ where: { id: importId }, select: { undoneAt: true } });
+  if (!record) return { ok: false, error: "That import no longer exists." };
+  if (record.undoneAt) return { ok: false, error: "That import has already been undone." };
+
+  const products = await db.product.findMany({
+    where: { importId },
+    orderBy: { code: "asc" },
+    select: {
+      code: true,
+      _count: { select: { invoiceItems: true, quotationItems: true, purchaseItems: true, creditNoteItems: true, lastPrices: true } },
+      movements: { where: { NOT: { type: "ADJUST", reason: IMPORT_OPENING_REASON } }, select: { id: true }, take: 1 },
+    },
+  });
+  const blockers: UndoBlocker[] = [];
+  for (const p of products) {
+    const c = p._count;
+    const reasons = [
+      c.invoiceItems && "on a bill",
+      c.quotationItems && "on a quotation",
+      c.purchaseItems && "on a purchase",
+      c.creditNoteItems && "on a return",
+      c.lastPrices && "has a saved customer price",
+      p.movements.length && "stock changed since the import",
+    ].filter((r): r is string => typeof r === "string");
+    if (reasons.length) blockers.push({ code: p.code, reasons });
+  }
+  if (blockers.length) {
+    return {
+      ok: false,
+      error: `${blockers.length} of these products ${blockers.length === 1 ? "has" : "have"} been used since the import, so it can't be undone.`,
+      blockers,
+    };
+  }
+  return { ok: true, products: products.length };
+}
+
+export type UndoResult = { products: number; categories: number; brands: number; colors: number; fileName: string };
+
+/**
+ * Remove what an import added, all or nothing: its products (with their opening
+ * stock and color links), then the categories, brands and colors it created —
+ * each only if nothing else uses it now. The check runs again INSIDE the
+ * transaction, so a bill made after the owner looked at the page still blocks it;
+ * and the database's own foreign keys refuse to delete anything a document points at.
+ */
+export async function undoImport(
+  importId: string,
+  username: string
+): Promise<Extract<UndoCheck, { ok: false }> | ({ ok: true } & UndoResult)> {
+  return prisma.$transaction(async (tx) => {
+    const check = await checkUndo(importId, tx);
+    if (!check.ok) return check;
+    const record = await tx.productImport.findUniqueOrThrow({ where: { id: importId } });
+    const ids = (await tx.product.findMany({ where: { importId }, select: { id: true } })).map((p) => p.id);
+
+    await tx.stockMovement.deleteMany({ where: { productId: { in: ids } } });
+    await tx.productColor.deleteMany({ where: { productId: { in: ids } } });
+    await tx.product.deleteMany({ where: { id: { in: ids } } });
+    // What the import created, if nothing else uses it now.
+    const categories = await tx.category.deleteMany({ where: { id: { in: record.categoryIds }, products: { none: {} } } });
+    const brands = await tx.brand.deleteMany({ where: { id: { in: record.brandIds }, products: { none: {} } } });
+    const colors = await tx.color.deleteMany({
+      where: {
+        id: { in: record.colorIds },
+        variants: { none: {} },
+        movements: { none: {} },
+        purchaseItems: { none: {} },
+        invoiceItems: { none: {} },
+        creditNoteItems: { none: {} },
+        quotationItems: { none: {} },
+      },
+    });
+    await tx.productImport.update({ where: { id: importId }, data: { undoneAt: new Date(), undoneBy: username } });
+
+    return {
+      ok: true as const,
+      products: ids.length,
+      categories: categories.count,
+      brands: brands.count,
+      colors: colors.count,
+      fileName: record.fileName,
+    };
+  }, { ...TX_OPTIONS, timeout: 60_000 });
+}
+
+/** The latest imports for the "Recent imports" list, with how many products remain. */
+export async function recentImports(take = 10) {
+  return prisma.productImport.findMany({
+    orderBy: { createdAt: "desc" },
+    take,
+    select: {
+      id: true,
+      fileName: true,
+      username: true,
+      productCount: true,
+      createdAt: true,
+      undoneAt: true,
+      undoneBy: true,
+      _count: { select: { products: true } },
+    },
+  });
+}
+
 /** Everything planImport compares the sheet against, in five parallel queries. */
 export async function loadCatalog(db: Prisma.TransactionClient | typeof prisma = prisma): Promise<Catalog> {
   const [units, categories, brands, colors, products] = await Promise.all([
@@ -38,7 +161,18 @@ function chunks<T>(xs: T[]): T[][] {
   return out;
 }
 
-export type ImportResult = { products: number; categories: number; brands: number; colors: number; firstCode: string; lastCode: string };
+export type ImportResult = {
+  importId: string; // the ProductImport record — what Undo works from
+  products: number;
+  categories: number;
+  brands: number;
+  colors: number;
+  firstCode: string;
+  lastCode: string;
+};
+
+/** Who imported which file — stored on the ProductImport record. */
+export type ImportMeta = { fileName: string; username: string };
 
 // Thrown on purpose at the end of a rehearsal so Prisma rolls the transaction back.
 class Rehearsal extends Error {
@@ -57,17 +191,17 @@ class Rehearsal extends Error {
  * exactly as it started. Used by scripts/verify-import-write.mts to test the SQL
  * and time it on a live database without leaving test products behind.
  */
-export async function applyImport(plan: ImportPlan, { rehearse = false } = {}): Promise<ImportResult> {
+export async function applyImport(plan: ImportPlan, meta: ImportMeta, { rehearse = false } = {}): Promise<ImportResult> {
   if (!plan.canImport) throw new Error("applyImport called with a plan that can't be imported");
   try {
-    return await writePlan(plan, rehearse);
+    return await writePlan(plan, meta, rehearse);
   } catch (e) {
     if (e instanceof Rehearsal) return e.result;
     throw e;
   }
 }
 
-function writePlan(plan: ImportPlan, rehearse: boolean): Promise<ImportResult> {
+function writePlan(plan: ImportPlan, meta: ImportMeta, rehearse: boolean): Promise<ImportResult> {
   return prisma.$transaction(
     async (tx) => {
       const low = (s: string) => s.toLowerCase();
@@ -87,6 +221,20 @@ function writePlan(plan: ImportPlan, rehearse: boolean): Promise<ImportResult> {
         brand: new Map(newBrands.map((b) => [low(b.name), b.id])),
         color: new Map(newColors.map((c) => [low(c.name), c.id])),
       };
+      // The import record, so Undo knows exactly what this import added. Created in
+      // the same transaction: if the import fails, the record never existed either.
+      const record = await tx.productImport.create({
+        data: {
+          fileName: meta.fileName.slice(0, 200),
+          username: meta.username,
+          productCount: plan.products.length,
+          categoryIds: newCats.map((c) => c.id),
+          brandIds: newBrands.map((b) => b.id),
+          colorIds: newColors.map((c) => c.id),
+        },
+        select: { id: true },
+      });
+
       const idOf = (ref: Ref, kind: keyof typeof created): string => {
         if ("id" in ref) return ref.id;
         const id = created[kind].get(low(ref.create));
@@ -125,6 +273,7 @@ function writePlan(plan: ImportPlan, rehearse: boolean): Promise<ImportResult> {
             specification: p.specification,
             minStockMilli: p.minStockMilli,
             latestCostPaisa: p.costPaisa,
+            importId: record.id,
           },
         };
       });
@@ -152,7 +301,7 @@ function writePlan(plan: ImportPlan, rehearse: boolean): Promise<ImportResult> {
               qtyMilli: s.openingMilli,
               colorId,
               unitCostPaisa: r.data.latestCostPaisa,
-              reason: "Opening stock (import)",
+              reason: IMPORT_OPENING_REASON, // how undo tells this apart from later stock changes
             });
           }
         }
@@ -161,6 +310,7 @@ function writePlan(plan: ImportPlan, rehearse: boolean): Promise<ImportResult> {
       for (const part of chunks(movements)) await tx.stockMovement.createMany({ data: part });
 
       const result = {
+        importId: record.id,
         products: rows.length,
         categories: newCats.length,
         brands: newBrands.length,
