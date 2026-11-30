@@ -33,6 +33,8 @@ export type LowStockProduct = {
   name: string;
   size: string | null;
   variant: string | null;
+  model: string | null;
+  brand: { name: string } | null; // shaped for productDetails()
   minStockMilli: number;
   unit: string; // short label, e.g. "m"
   qty: number; // thousandths
@@ -42,21 +44,27 @@ export type LowStockProduct = {
 // load every active product plus every stock movement and filter in JS to show six.
 export async function getLowStock(): Promise<LowStockProduct[]> {
   const rows = await prisma.$queryRaw<
-    (Omit<LowStockProduct, "qty"> & { qty: number | string })[]
+    (Omit<LowStockProduct, "qty" | "brand"> & { brandName: string | null; qty: number | string })[]
   >`
-    SELECT p."id", p."name", p."size", p."variant", p."minStockMilli",
+    SELECT p."id", p."name", p."size", p."variant", p."model", p."minStockMilli",
+           b."name" AS "brandName",
            COALESCE(un."short", 'pcs') AS "unit",
            COALESCE(SUM(m."qtyMilli"), 0) AS "qty"
     FROM "Product" p
     LEFT JOIN "Category" c ON c."id" = p."categoryId"
     LEFT JOIN "Unit" un ON un."id" = c."unitId"
+    LEFT JOIN "Brand" b ON b."id" = p."brandId"
     LEFT JOIN "StockMovement" m ON m."productId" = p."id"
     WHERE p."active" = true
-    GROUP BY p."id", p."name", p."size", p."variant", p."minStockMilli", un."short"
+    GROUP BY p."id", p."name", p."size", p."variant", p."model", p."minStockMilli", b."name", un."short"
     HAVING COALESCE(SUM(m."qtyMilli"), 0) <= p."minStockMilli"
     ORDER BY (COALESCE(SUM(m."qtyMilli"), 0) - p."minStockMilli") ASC, p."name" ASC
   `;
-  return rows.map((r) => ({ ...r, qty: num(r.qty) }));
+  return rows.map(({ brandName, ...r }) => ({
+    ...r,
+    brand: brandName ? { name: brandName } : null,
+    qty: num(r.qty),
+  }));
 }
 
 export async function getCurrentStock(productId: string): Promise<number> {

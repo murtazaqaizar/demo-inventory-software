@@ -39,9 +39,12 @@ export async function listUnits() {
 export const UNIT_FIELDS = { name: true, short: true, decimals: true } as const;
 export const PRODUCT_UNIT = { category: { select: { unit: { select: UNIT_FIELDS } } } } as const;
 export const COLOR_FIELDS = { id: true, name: true, hex: true } as const;
-// Unit + color variants: what any screen listing products needs. Flatten with colorsOf().
+// The brand's name, for productLabel() (src/lib/product-label.ts).
+export const PRODUCT_BRAND = { brand: { select: { name: true } } } as const;
+// Unit + color variants + brand: what any screen listing products needs. Flatten with colorsOf().
 export const PRODUCT_INCLUDE = {
   ...PRODUCT_UNIT,
+  ...PRODUCT_BRAND,
   colors: { select: { color: { select: COLOR_FIELDS } } },
 } as const;
 

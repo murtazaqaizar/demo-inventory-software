@@ -2,7 +2,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requireOwnerPage } from "@/lib/guards";
-import { PRODUCT_UNIT } from "@/lib/products";
+import { PRODUCT_BRAND, PRODUCT_UNIT } from "@/lib/products";
+import { productDetails } from "@/lib/product-label";
 import { formatQtyTotals, formatQtyUnit, lineAmount, unitOf } from "@/lib/qty";
 import { formatPKR } from "@/lib/money";
 import { getSupplierBalance } from "@/lib/suppliers";
@@ -31,7 +32,7 @@ export default async function PurchaseDetailPage({
     where: { id },
     include: {
       supplier: true,
-      items: { include: { product: { include: PRODUCT_UNIT } } },
+      items: { include: { product: { include: { ...PRODUCT_UNIT, ...PRODUCT_BRAND } }, color: { select: { name: true } } } },
       movements: true,
     },
   });
@@ -121,7 +122,9 @@ export default async function PurchaseDetailPage({
                   >
                     {it.product.code} — {it.product.name}
                   </Link>
-                  {it.product.size && <span className="text-ink-muted"> {it.product.size}</span>}
+                  {productDetails(it.product, it.color?.name) && (
+                    <span className="text-ink-muted"> {productDetails(it.product, it.color?.name)}</span>
+                  )}
                 </td>
                 <td className="px-4 py-3 text-ink-muted" data-label="Qty">{formatQtyUnit(it.qtyMilli, unitOf(it.product))}</td>
                 <td className="px-4 py-3 text-ink-muted" data-label="Supplier cost /unit">

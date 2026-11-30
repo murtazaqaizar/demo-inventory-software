@@ -16,6 +16,7 @@ import {
 import { ProductPicker, type PickerProduct } from "@/components/product-picker";
 import { LineColorSelect } from "@/components/line-color";
 import { formatPKR } from "@/lib/money";
+import { productLabel } from "@/lib/product-label";
 import { PIECE, PIECE_UNIT_ID, formatQtyUnit, fromMilli, lineAmount, qtyStep, toMilli, type Unit, type UnitOption } from "@/lib/qty";
 
 type CustomerOpt = { id: string; name: string; isCash: boolean };
@@ -199,7 +200,7 @@ export function BillingBuilder({
         const colorName = product?.colors?.find((c) => c.id === s.colorId)?.name;
         added.push({
           ...emptyCustom,
-          description: [product?.name, product?.size, product?.variant, colorName].filter(Boolean).join(" · ") + " (from outside)",
+          description: (product ? productLabel(product, colorName) : "") + " (from outside)",
           unitId: units.find((u) => u.short === product?.unit?.short)?.id ?? PIECE_UNIT_ID,
           qty: String(fromMilli(outside)),
           rateRs: rate,

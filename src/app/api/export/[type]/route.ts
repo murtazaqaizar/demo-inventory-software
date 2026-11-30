@@ -3,7 +3,7 @@ import { fromMilli, lineAmount, unitOf, unitShort } from "@/lib/qty";
 import { requireOwnerApi, ForbiddenError } from "@/lib/guards";
 import { getAging, sumLines, getCustomerLedgers, getLaterPaidByInvoice } from "@/lib/receivables";
 import { getColorStockMap, getStockMap } from "@/lib/stock";
-import { COLOR_FIELDS } from "@/lib/products";
+import { COLOR_FIELDS, PRODUCT_BRAND } from "@/lib/products";
 import { colorsOf, stockKey } from "@/lib/variants";
 import { getIncomeStatement, resolvePeriod } from "@/lib/reports";
 
@@ -44,12 +44,14 @@ export async function GET(
     case "stock-valuation": {
       const products = await prisma.product.findMany({
         where: { active: true },
-        include: { category: { select: { name: true, unit: true } }, colors: { select: { color: { select: COLOR_FIELDS } } } },
+        include: { category: { select: { name: true, unit: true } }, ...PRODUCT_BRAND, colors: { select: { color: { select: COLOR_FIELDS } } } },
         orderBy: { code: "asc" },
       });
       const ids = products.map((p) => p.id);
       const [stock, colorStock] = await Promise.all([getStockMap(ids), getColorStockMap(ids)]);
-      rows = [["Code", "Product", "Category", "Color", "Size", "Variant", "In stock", "Unit", "Cost/unit (Rs)", "Stock value (Rs)"]];
+      // Separate columns (not productLabel) so the owner can sort/filter in Excel.
+      const header = ["Code", "Product", "Category", "Brand", "Model", "Color", "Size", "Variant", "Specification", "In stock", "Unit", "Cost/unit (Rs)", "Stock value (Rs)"];
+      rows = [header];
       let totalValue = 0;
       for (const p of products) {
         // A product with color variants gets one row per color (client B: "how much
@@ -65,9 +67,12 @@ export async function GET(
             p.code,
             p.name,
             p.category?.name ?? "",
+            p.brand?.name ?? "",
+            p.model ?? "",
             part.color,
             p.size ?? "",
             p.variant ?? "",
+            p.specification ?? "",
             fromMilli(part.qty),
             unitShort(unitOf(p)),
             rs(p.latestCostPaisa),
@@ -76,7 +81,8 @@ export async function GET(
         }
       }
       rows.push([]);
-      rows.push(["", "", "", "", "", "", "", "", "TOTAL STOCK VALUE", rs(totalValue)]);
+      // Total sits under the last two columns, however many columns there are.
+      rows.push([...Array(header.length - 2).fill(""), "TOTAL STOCK VALUE", rs(totalValue)]);
       break;
     }
 
@@ -152,12 +158,13 @@ export async function GET(
         ["Net profit", rs(statement.netPaisa)],
         [],
         ["Profit per product"],
-        ["Code", "Product", "Qty sold", "Unit", "Revenue (Rs)", "COGS (Rs)", "Profit (Rs)"],
+        ["Code", "Product", "Details", "Qty sold", "Unit", "Revenue (Rs)", "COGS (Rs)", "Profit (Rs)"],
       ];
       for (const p of perProduct) {
         rows.push([
           p.code,
           p.name,
+          p.details,
           p.qtyMilli === null ? "" : fromMilli(p.qtyMilli),
           p.qtyMilli === null ? "" : unitShort(p.unit),
           rs(p.revenuePaisa),

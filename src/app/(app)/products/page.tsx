@@ -5,7 +5,8 @@ import { requireUser } from "@/lib/guards";
 import { getColorStockMap, getStockMap } from "@/lib/stock";
 import { colorsOf, stockKey } from "@/lib/variants";
 import { formatPKR } from "@/lib/money";
-import { listCategories } from "@/lib/products";
+import { PRODUCT_BRAND, listCategories } from "@/lib/products";
+import { productDetails } from "@/lib/product-label";
 import { formatQty, formatQtyUnit, unitOf, unitShort, type Unit } from "@/lib/qty";
 import {
   Badge,
@@ -48,6 +49,9 @@ export default async function ProductsPage({
       { code: { contains: sp.q, mode: "insensitive" } },
       { size: { contains: sp.q, mode: "insensitive" } },
       { variant: { contains: sp.q, mode: "insensitive" } },
+      { model: { contains: sp.q, mode: "insensitive" } },
+      { specification: { contains: sp.q, mode: "insensitive" } },
+      { brand: { name: { contains: sp.q, mode: "insensitive" } } },
       { colors: { some: { color: { name: { contains: sp.q, mode: "insensitive" } } } } },
       { category: { name: { contains: sp.q, mode: "insensitive" } } },
     ];
@@ -64,7 +68,7 @@ export default async function ProductsPage({
     prisma.color.findMany({ where: { variants: { some: {} } }, orderBy: { name: "asc" }, select: { id: true, name: true, hex: true } }),
     prisma.product.findMany({
       where,
-      include: { category: { select: { name: true, unit: true } }, colors: { select: { color: { select: { id: true, name: true, hex: true } } } } },
+      include: { category: { select: { name: true, unit: true } }, ...PRODUCT_BRAND, colors: { select: { color: { select: { id: true, name: true, hex: true } } } } },
       orderBy: { code: "asc" },
       skip: (page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
@@ -105,7 +109,7 @@ export default async function ProductsPage({
         <SearchBar
           action="/products"
           q={sp.q}
-          placeholder="Search name, code, size, brand, color or category"
+          placeholder="Search name, code, brand, model, size, spec, color or category"
         >
           {sp.category && <input type="hidden" name="category" value={sp.category} />}
           {sp.color && <input type="hidden" name="color" value={sp.color} />}
@@ -180,9 +184,10 @@ export default async function ProductsPage({
                       <td className={tdClass} data-label="Product">
                         <div className="text-right sm:text-left">
                           <div className="font-medium text-ink">{p.name}</div>
-                          <div className="text-[13px] text-ink-muted">
-                            {[p.size, p.variant].filter(Boolean).join(" · ")}
-                          </div>
+                          <div className="text-[13px] text-ink-muted">{productDetails(p)}</div>
+                          {p.specification && (
+                            <div className="text-[13px] text-ink-faint">{p.specification}</div>
+                          )}
                         </div>
                       </td>
                       <td className={tdNumClass} data-label="Stock">

@@ -9,6 +9,9 @@ type ProductRow = {
   name: string;
   size: string | null;
   variant: string | null;
+  model: string | null;
+  specification: string | null;
+  brand: { name: string } | null;
   latestCostPaisa: number;
   category: { unit: Unit } | null;
   colors: { color: ColorRef }[];
@@ -34,6 +37,9 @@ export async function toPickerProducts(
       name: p.name,
       size: p.size,
       variant: p.variant,
+      model: p.model,
+      specification: p.specification,
+      brand: p.brand,
       unit: unitOf(p),
       stock: stock.get(p.id) ?? 0,
       colors,

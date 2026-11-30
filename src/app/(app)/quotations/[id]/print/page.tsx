@@ -1,5 +1,7 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { PRODUCT_BRAND } from "@/lib/products";
+import { productDetails } from "@/lib/product-label";
 import { requireUser } from "@/lib/guards";
 import { formatPKR } from "@/lib/money";
 import { formatQtyUnit } from "@/lib/qty";
@@ -31,7 +33,7 @@ export default async function QuotationPrintPage({
     where: { id },
     include: {
       customer: true,
-      items: { include: { product: true, color: { select: { name: true } } } },
+      items: { include: { product: { include: PRODUCT_BRAND }, color: { select: { name: true } } } },
       invoice: { select: { number: true } },
       payments: true,
     },
@@ -140,7 +142,7 @@ export default async function QuotationPrintPage({
                   <span className="font-medium">{it.product?.name ?? it.description}</span>{" "}
                   {it.product && (
                     <span className="text-ink-muted">
-                      {[it.product.size, it.product.variant, it.color?.name].filter(Boolean).join(" · ")}
+                      {productDetails(it.product, it.color?.name)}
                     </span>
                   )}
                   {it.isSample && (

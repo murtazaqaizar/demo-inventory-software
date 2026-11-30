@@ -1,5 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { num } from "@/lib/sql";
+import { PRODUCT_BRAND } from "@/lib/products";
+import { productDetails } from "@/lib/product-label";
 
 export type SalesTotals = { today: number; month: number; lastMonth: number };
 
@@ -48,6 +50,7 @@ export type ProductProfit = {
   productId: string | null;
   code: string;
   name: string;
+  details: string; // "Bosch GWS 600 · 4 inch" — productDetails(); "" for custom items
   unit: string; // short label, e.g. "m"
   qtyMilli: number | null;
   revenuePaisa: number;
@@ -131,6 +134,7 @@ export async function getIncomeStatement(from: Date, to: Date): Promise<{
       productId: r.productId,
       code: r.code ?? "—",
       name: r.name ?? "Custom items (not from stock)",
+      details: "",
       unit: r.unit,
       qtyMilli: r.productId ? 0 : null,
       revenuePaisa: 0,
@@ -173,6 +177,18 @@ export async function getIncomeStatement(from: Date, to: Date): Promise<{
   const netPaisa = grossPaisa - expensesPaisa - samplesCostPaisa;
 
   const perProduct = [...perProductMap.values()].sort((a, b) => b.profitPaisa - a.profitPaisa);
+
+  // `name` is the category ("Grinder"), so twenty grinders would read identically.
+  // One lookup adds brand/model/size/variant for the products in this period.
+  const ids = perProduct.flatMap((p) => (p.productId ? [p.productId] : []));
+  if (ids.length) {
+    const rows = await prisma.product.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, name: true, size: true, variant: true, model: true, ...PRODUCT_BRAND },
+    });
+    const byId = new Map(rows.map((r) => [r.id, productDetails(r)]));
+    for (const p of perProduct) if (p.productId) p.details = byId.get(p.productId) ?? "";
+  }
 
   return {
     statement: { salesPaisa, cogsPaisa, grossPaisa, expensesPaisa, samplesCostPaisa, netPaisa },

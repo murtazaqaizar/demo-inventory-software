@@ -1,5 +1,7 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { PRODUCT_BRAND } from "@/lib/products";
+import { productDetails } from "@/lib/product-label";
 import { docTitle } from "@/lib/doc-title";
 import { requireUser } from "@/lib/guards";
 import { getBusinessSettings } from "@/lib/settings";
@@ -27,7 +29,7 @@ export default async function ChallanPage({
 
   const invoice = await prisma.invoice.findUnique({
     where: { id },
-    include: { customer: true, items: { include: { product: true, color: { select: { name: true } } } } },
+    include: { customer: true, items: { include: { product: { include: PRODUCT_BRAND }, color: { select: { name: true } } } } },
   });
   if (!invoice) notFound();
 
@@ -91,7 +93,7 @@ export default async function ChallanPage({
                   <span className="font-medium">{it.product?.name ?? it.description}</span>{" "}
                   {it.product && (
                     <span className="text-ink-muted">
-                      {[it.product.size, it.product.variant, it.color?.name].filter(Boolean).join(" · ")}
+                      {productDetails(it.product, it.color?.name)}
                     </span>
                   )}
                 </td>

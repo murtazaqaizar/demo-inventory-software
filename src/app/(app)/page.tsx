@@ -8,6 +8,7 @@ import { getSalesTotals, } from "@/lib/reports";
 import { getLaterPaidByInvoice, sumLines } from "@/lib/receivables";
 import { getAccountBalances } from "@/lib/money-accounts";
 import { formatPKR } from "@/lib/money";
+import { productDetails } from "@/lib/product-label";
 import {
   Badge,
   Button,
@@ -265,7 +266,7 @@ export default async function DashboardPage() {
                     <span className="min-w-0">
                       <span className="block truncate font-medium text-ink">{p.name}</span>
                       <span className="block truncate text-[13px] text-ink-muted">
-                        {[p.size, p.variant].filter(Boolean).join(" · ")}
+                        {productDetails(p)}
                       </span>
                     </span>
                     <Badge tone="red">

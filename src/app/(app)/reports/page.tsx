@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
-import { PRODUCT_UNIT } from "@/lib/products";
+import { PRODUCT_BRAND, PRODUCT_UNIT } from "@/lib/products";
+import { productLabel } from "@/lib/product-label";
 import { formatQty, formatQtyTotals, formatQtyUnit, lineAmount, unitOf } from "@/lib/qty";
 import { requireOwnerPage } from "@/lib/guards";
 import { getIncomeStatement, resolvePeriod } from "@/lib/reports";
@@ -31,7 +32,7 @@ export default async function ReportsPage({
   // Stock reports (feature 29) + stock valuation (improvement 9)
   const products = await prisma.product.findMany({
     where: { active: true },
-    include: PRODUCT_UNIT,
+    include: { ...PRODUCT_UNIT, ...PRODUCT_BRAND },
     orderBy: { code: "asc" },
   });
   const stock = await getStockMap(products.map((p) => p.id));
@@ -148,7 +149,7 @@ export default async function ReportsPage({
             <ul className="divide-y divide-line text-sm">
               {lowStock.map((p) => (
                 <li key={p.id} className="flex items-center justify-between py-2">
-                  <span className="text-ink">{p.name}</span>
+                  <span className="text-ink">{productLabel(p)}</span>
                   <span className="flex items-center gap-2">
                     <span className="text-ink-muted">{formatQtyUnit(stock.get(p.id) ?? 0, unitOf(p))}</span>
                     <Badge tone="red">min {formatQty(p.minStockMilli)}</Badge>
@@ -187,6 +188,7 @@ export default async function ReportsPage({
                   <td className="h-11 px-4 py-3" data-label="Product">
                     <span className="font-mono text-xs text-ink-muted">{p.code}</span>{" "}
                     <span className="font-medium text-ink">{p.name}</span>
+                    {p.details && <span className="text-ink-muted"> · {p.details}</span>}
                   </td>
                   <td className="h-11 px-4 py-3 text-right font-mono" data-label="Qty sold">{p.qtyMilli === null ? "—" : formatQtyUnit(p.qtyMilli, p.unit)}</td>
                   <td className="h-11 px-4 py-3 text-right font-mono" data-label="Revenue">{formatPKR(p.revenuePaisa)}</td>

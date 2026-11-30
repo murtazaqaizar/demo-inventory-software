@@ -5,6 +5,7 @@ import { inputClass } from "@/components/ui";
 import { formatQtyUnit, type Unit } from "@/lib/qty";
 import { Swatch } from "@/components/color-select";
 import type { ColorRef } from "@/lib/variants";
+import { productDetails, productLabel, productSearchText } from "@/lib/product-label";
 
 export type PickerProduct = {
   id: string;
@@ -12,6 +13,9 @@ export type PickerProduct = {
   name: string;
   size?: string | null;
   variant?: string | null;
+  model?: string | null;
+  specification?: string | null; // searchable, not shown in the label
+  brand?: { name: string } | null;
   colors?: ColorRef[]; // color variants; a line for this product must pick one
   colorStock?: Record<string, number>; // colorId -> thousandths in stock
   stock?: number; // thousandths of `unit`
@@ -19,7 +23,7 @@ export type PickerProduct = {
 };
 
 // Type-to-search product picker (improvement 4). Much faster than a long <select>,
-// especially on a phone: type any part of the code, name, size or brand.
+// especially on a phone: type any part of the code, name, brand, model, size or spec.
 export function ProductPicker({
   products,
   value,
@@ -44,7 +48,7 @@ export function ProductPicker({
     const words = q.split(/\s+/);
     return products
       .filter((p) => {
-        const hay = `${p.code} ${p.name} ${p.size ?? ""} ${p.variant ?? ""} ${(p.colors ?? []).map((c) => c.name).join(" ")}`.toLowerCase();
+        const hay = productSearchText(p);
         return words.every((w) => hay.includes(w));
       })
       .slice(0, 50);
@@ -83,8 +87,7 @@ export function ProductPicker({
     }
   }
 
-  const label = (p: PickerProduct) =>
-    `${p.name}${p.size ? " " + p.size : ""}${p.variant ? " · " + p.variant : ""}`;
+  const label = (p: PickerProduct) => productLabel(p);
 
   return (
     <div className="relative" ref={boxRef}>
@@ -145,9 +148,7 @@ export function ProductPicker({
                     i === highlight ? "text-accent" : "text-ink-muted"
                   }`}
                 >
-                  {p.code}
-                  {p.size ? ` · ${p.size}` : ""}
-                  {p.variant ? ` · ${p.variant}` : ""}
+                  {[p.code, productDetails(p)].filter(Boolean).join(" · ")}
                 </span>
               </span>
               {typeof p.stock === "number" && (
