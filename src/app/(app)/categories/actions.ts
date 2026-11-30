@@ -7,6 +7,7 @@ import { safeAction } from "@/lib/action-errors";
 import { requireUserApi, requireOwnerApi } from "@/lib/guards";
 import { audit } from "@/lib/audit";
 import { PIECE_UNIT_ID } from "@/lib/qty";
+import { SHOP_LOCATION_ID } from "@/lib/locations";
 
 export type ActionResult = { ok: boolean; error?: string; message?: string };
 
@@ -290,6 +291,81 @@ export async function deleteColor(formData: FormData): Promise<ActionResult> {
     await prisma.color.delete({ where: { id: colorId } });
     await audit({ id: user.id, username: user.username }, "COLOR_DELETE", "Color", colorId, `Deleted color ${existing.name}`);
     done();
+    return { ok: true, message: `${existing.name} deleted.` };
+  }, (error) => ({ ok: false, error }));
+}
+
+// ---------------------------------------------------------------------------
+// Locations (client C, 2026-11-30: stock in the shop AND in the warehouse)
+// Owner only — unlike brands, a location changes where stock lives.
+// ---------------------------------------------------------------------------
+
+const locationSchema = z.object({ name: nameField });
+
+async function locationNameTaken(name: string, exceptId?: string) {
+  const hit = await prisma.location.findFirst({
+    where: { name: { equals: name, mode: "insensitive" }, ...(exceptId ? { id: { not: exceptId } } : {}) },
+    select: { id: true },
+  });
+  return !!hit;
+}
+
+export async function createLocation(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requireOwnerApi();
+    const parsed = locationSchema.safeParse(Object.fromEntries(formData));
+    if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
+    const { name } = parsed.data;
+    if (await locationNameTaken(name)) return { ok: false, error: `A location called "${name}" already exists.` };
+
+    const l = await prisma.location.create({ data: { name } });
+    await audit({ id: user.id, username: user.username }, "LOCATION_ADD", "Location", l.id, `Added location ${name}`);
+    done();
+    revalidatePath("/transfers");
+    return { ok: true, message: `${name} added.` };
+  }, (error) => ({ ok: false, error }));
+}
+
+// Renaming is safe — everything points at the location by id — including Shop.
+export async function updateLocation(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requireOwnerApi();
+    const parsed = locationSchema.extend({ locationId: z.string().min(1) }).safeParse(Object.fromEntries(formData));
+    if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
+    const { locationId, name } = parsed.data;
+    const existing = await prisma.location.findUnique({ where: { id: locationId } });
+    if (!existing) return { ok: false, error: "Location not found" };
+    if (await locationNameTaken(name, locationId)) return { ok: false, error: `A location called "${name}" already exists.` };
+
+    await prisma.location.update({ where: { id: locationId }, data: { name } });
+    await audit({ id: user.id, username: user.username }, "LOCATION_EDIT", "Location", locationId, `Renamed location ${existing.name} → ${name}`);
+    done();
+    revalidatePath("/transfers");
+    return { ok: true, message: "Saved." };
+  }, (error) => ({ ok: false, error }));
+}
+
+export async function deleteLocation(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requireOwnerApi();
+    const locationId = String(formData.get("locationId") ?? "");
+    // Shop holds everything from before locations existed, and new lines default to it.
+    if (locationId === SHOP_LOCATION_ID) return { ok: false, error: "Shop can't be deleted — rename it instead." };
+    const existing = await prisma.location.findUnique({
+      where: { id: locationId },
+      include: {
+        _count: { select: { movements: true, invoiceItems: true, purchaseItems: true, creditNoteItems: true, transfersOut: true, transfersIn: true } },
+      },
+    });
+    if (!existing) return { ok: false, error: "Location not found" };
+    // The database refuses too (ON DELETE RESTRICT); checking first gives a readable message.
+    if (Object.values(existing._count).some((n) => n > 0)) {
+      return { ok: false, error: `${existing.name} has stock history, so it can't be deleted.` };
+    }
+    await prisma.location.delete({ where: { id: locationId } });
+    await audit({ id: user.id, username: user.username }, "LOCATION_DELETE", "Location", locationId, `Deleted location ${existing.name}`);
+    done();
+    revalidatePath("/transfers");
     return { ok: true, message: `${existing.name} deleted.` };
   }, (error) => ({ ok: false, error }));
 }

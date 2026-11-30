@@ -2,13 +2,25 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/guards";
 import { EmptyState, Panel, PanelHeader, PageHeader } from "@/components/ui";
 import { UNIT_FIELDS } from "@/lib/products";
-import { AddBrandForm, AddCategoryForm, AddColorForm, AddUnitForm, BrandRow, CategoryRow, ColorRow, UnitRow } from "./category-forms";
+import { SHOP_LOCATION_ID } from "@/lib/locations";
+import {
+  AddBrandForm,
+  AddCategoryForm,
+  AddColorForm,
+  AddLocationForm,
+  AddUnitForm,
+  BrandRow,
+  CategoryRow,
+  ColorRow,
+  LocationRow,
+  UnitRow,
+} from "./category-forms";
 
 export default async function CategoriesPage() {
   const user = await requireUser();
   const owner = user.role === "OWNER";
 
-  const [categories, units, colors, brands, withStock] = await Promise.all([
+  const [categories, units, colors, brands, locations, withStock] = await Promise.all([
     prisma.category.findMany({
       orderBy: { name: "asc" },
       include: { unit: { select: { id: true, ...UNIT_FIELDS } }, _count: { select: { products: true } } },
@@ -24,6 +36,14 @@ export default async function CategoriesPage() {
     prisma.brand.findMany({
       orderBy: { name: "asc" },
       select: { id: true, name: true, _count: { select: { products: true } } },
+    }),
+    prisma.location.findMany({
+      orderBy: { name: "asc" },
+      select: {
+        id: true,
+        name: true,
+        _count: { select: { movements: true, invoiceItems: true, purchaseItems: true, creditNoteItems: true, transfersOut: true, transfersIn: true } },
+      },
     }),
     // Categories whose unit is locked: at least one product with stock history.
     prisma.product.findMany({
@@ -87,10 +107,26 @@ export default async function CategoriesPage() {
         ))}
       </Panel>
 
+      <Panel className="mt-6">
+        <PanelHeader title={`Stock locations (${locations.length})`} />
+        {owner && <AddLocationForm />}
+        {[...locations]
+          .sort((a, b) => Number(b.id === SHOP_LOCATION_ID) - Number(a.id === SHOP_LOCATION_ID))
+          .map(({ _count, ...l }) => (
+            <LocationRow
+              key={l.id}
+              location={l}
+              used={Object.values(_count).some((n) => n > 0)}
+              isShop={l.id === SHOP_LOCATION_ID}
+              owner={owner}
+            />
+          ))}
+      </Panel>
+
       <p className="mt-6 max-w-[72ch] text-[15px] text-ink-muted">
         Products without a category are counted by the piece. A category&apos;s unit can&apos;t be
-        changed once its products have stock — create a new category instead. Categories, units, colors
-        and brands can only be deleted when nothing uses them.
+        changed once its products have stock — create a new category instead. Categories, units, colors,
+        brands and locations can only be deleted when nothing uses them.
       </p>
     </div>
   );

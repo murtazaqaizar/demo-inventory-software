@@ -14,6 +14,9 @@ import {
   createBrand,
   updateBrand,
   deleteBrand,
+  createLocation,
+  updateLocation,
+  deleteLocation,
   type ActionResult,
 } from "./actions";
 import { Button, Input, Label, Panel, Select } from "@/components/ui";
@@ -360,6 +363,100 @@ export function ColorRow({ color, productCount, owner }: { color: ColorOption; p
             Edit
           </button>
           {productCount === 0 && <DeleteButton action={deleteColor} hidden={{ colorId: color.id }} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Locations (owner only)
+// ---------------------------------------------------------------------------
+
+export function AddLocationForm() {
+  const [state, formAction, pending] = useActionState(
+    async (_p: ActionResult, fd: FormData) => createLocation(fd),
+    { ok: false }
+  );
+  return (
+    <form
+      key={state.ok ? state.message : "location-form"}
+      action={formAction}
+      className="grid grid-cols-1 gap-3 border-b border-line px-6 py-4 sm:grid-cols-[1fr_auto] sm:items-end"
+    >
+      <div>
+        <Label htmlFor="new-location-name">Location name</Label>
+        <Input id="new-location-name" name="name" required maxLength={40} placeholder="Warehouse" />
+      </div>
+      <div>
+        <Button type="submit" disabled={pending}>
+          {pending ? "Adding…" : "Add location"}
+        </Button>
+      </div>
+      {state.error && <p className="text-sm text-bad sm:col-span-2">{state.error}</p>}
+      {state.ok && state.message && <p className="text-sm text-ok sm:col-span-2">{state.message}</p>}
+    </form>
+  );
+}
+
+export function LocationRow({
+  location,
+  used,
+  isShop,
+  owner,
+}: {
+  location: { id: string; name: string };
+  used: boolean; // has stock history — can't be deleted
+  isShop: boolean;
+  owner: boolean;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [state, formAction, pending] = useActionState(async (_p: ActionResult, fd: FormData) => {
+    const r = await updateLocation(fd);
+    if (r.ok) setEditing(false);
+    return r;
+  }, { ok: false });
+
+  if (editing) {
+    return (
+      <form
+        action={formAction}
+        className="grid grid-cols-1 gap-3 border-b border-line px-6 py-3 last:border-0 sm:grid-cols-[1fr_auto] sm:items-end"
+      >
+        <input type="hidden" name="locationId" value={location.id} />
+        <div>
+          <Label htmlFor={`l-${location.id}-name`}>Location name</Label>
+          <Input id={`l-${location.id}-name`} name="name" required maxLength={40} defaultValue={location.name} />
+        </div>
+        <div className="flex gap-2">
+          <Button type="submit" disabled={pending}>
+            {pending ? "Saving…" : "Save"}
+          </Button>
+          <Button type="button" variant="secondary" onClick={() => setEditing(false)}>
+            Cancel
+          </Button>
+        </div>
+        {state.error && <p className="text-sm text-bad sm:col-span-2">{state.error}</p>}
+      </form>
+    );
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-3 border-b border-line px-6 py-2.5 last:border-0">
+      <div className="flex items-center gap-2.5">
+        <span className="font-medium text-ink">{location.name}</span>
+        {isShop && <span className="text-[13px] text-ink-muted">· default for bills and purchases</span>}
+      </div>
+      {owner && (
+        <div className="flex items-center gap-4">
+          <button
+            type="button"
+            onClick={() => setEditing(true)}
+            className="text-sm font-medium text-ink transition-colors duration-150 hover:underline"
+          >
+            Rename
+          </button>
+          {!isShop && !used && <DeleteButton action={deleteLocation} hidden={{ locationId: location.id }} />}
         </div>
       )}
     </div>

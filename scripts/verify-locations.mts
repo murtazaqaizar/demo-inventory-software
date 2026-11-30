@@ -17,6 +17,7 @@ const { getStockMap, getColorStockMap, getLocationStockMap, getStockAtLocation }
 const { SHOP_LOCATION_ID, locStockKey } = await import("../src/lib/locations.ts");
 const { stockKey } = await import("../src/lib/variants.ts");
 const { listLocations } = await import("../src/lib/products.ts");
+const { createTransfer } = await import("../src/lib/transfers.ts");
 
 let failures = 0;
 const check = (label: string, ok: boolean, detail?: unknown) => {
@@ -43,10 +44,15 @@ async function invariant(label: string) {
   check(`${label}: locations add up to every product+color total (${byColor.size} figures)`, diffC.length === 0, diffC.slice(0, 5));
 }
 
-const counts = async () => ({ location: await prisma.location.count(), stockMovement: await prisma.stockMovement.count() });
+const counts = async () => ({
+  location: await prisma.location.count(),
+  stockMovement: await prisma.stockMovement.count(),
+  stockTransfer: await prisma.stockTransfer.count(),
+});
 const before = await counts();
 let tempLocationId = "";
 let tempMovementId = "";
+const transferIds: string[] = [];
 
 try {
   // 1. Live data.
@@ -76,6 +82,34 @@ try {
   check(`${product.code}: per-location map has both places`, byLoc.get(locStockKey(product.id, null, temp.id)) === 7000 && (byLoc.get(locStockKey(product.id, null, SHOP_LOCATION_ID)) ?? 0) === shopBefore, [...byLoc]);
   await invariant("with a second location");
 
+  // 3. Transfers (step 3): move 3 of the 7 from the test location to Shop.
+  const allTotals = async () => JSON.stringify([[...(await getStockMap())].sort(), [...(await getColorStockMap())].sort()]);
+  const totalsBefore = await allTotals();
+  const moved = await createTransfer({ fromLocationId: temp.id, toLocationId: SHOP_LOCATION_ID, items: [{ productId: product.id, qty: 3 }] }, "verify");
+  check("transfer: saved", moved.ok, moved);
+  if (moved.ok) transferIds.push(moved.id);
+  check("transfer: NO product's total changed (all products, all colors)", (await allTotals()) === totalsBefore);
+  const shopNow = (await getStockAtLocation(SHOP_LOCATION_ID, [product.id])).byProduct.get(product.id) ?? 0;
+  const tempNow = (await getStockAtLocation(temp.id, [product.id])).byProduct.get(product.id) ?? 0;
+  check(`transfer: Shop +3, test location 7 → 4`, shopNow - shopBefore === 3000 && tempNow === 4000, { shopBefore, shopNow, tempNow });
+  if (moved.ok) {
+    const mvs = await prisma.stockMovement.findMany({ where: { transferId: moved.id }, select: { qtyMilli: true, locationId: true, type: true } });
+    check("transfer: two TRANSFER movements, −3 out and +3 in", mvs.length === 2 && mvs.every((m) => m.type === "TRANSFER") && mvs.reduce((s, m) => s + m.qtyMilli, 0) === 0, mvs);
+  }
+
+  const movementsBefore = await prisma.stockMovement.count();
+  const tooMuch = await createTransfer({ fromLocationId: temp.id, toLocationId: SHOP_LOCATION_ID, items: [{ productId: product.id, qty: 5 }] }, "verify");
+  check("refused: more than is there ('Only 4 … in ZZ Test Location')", !tooMuch.ok && tooMuch.error.startsWith("Only 4") && tooMuch.error.includes("ZZ Test Location"), tooMuch);
+  const split = await createTransfer(
+    { fromLocationId: temp.id, toLocationId: SHOP_LOCATION_ID, items: [{ productId: product.id, qty: 3 }, { productId: product.id, qty: 3 }] },
+    "verify"
+  );
+  check("refused: 3 + 3 on two lines is 6, not 'two lots of 3'", !split.ok && split.error.startsWith("Only 4"), split);
+  const same = await createTransfer({ fromLocationId: temp.id, toLocationId: temp.id, items: [{ productId: product.id, qty: 1 }] }, "verify");
+  check("refused: from and to are the same", !same.ok, same);
+  check("refused transfers wrote nothing", (await prisma.stockMovement.count()) === movementsBefore);
+  await invariant("after transfers");
+
   // The database refuses to delete a location that has stock history.
   const refused = await prisma.location.delete({ where: { id: temp.id } }).then(() => false, () => true);
   check("a location with stock history can't be deleted", refused);
@@ -83,6 +117,10 @@ try {
   failures++;
   console.error("ERROR", e);
 } finally {
+  if (transferIds.length) {
+    await prisma.stockMovement.deleteMany({ where: { transferId: { in: transferIds } } });
+    await prisma.stockTransfer.deleteMany({ where: { id: { in: transferIds } } });
+  }
   if (tempMovementId) await prisma.stockMovement.deleteMany({ where: { id: tempMovementId } });
   if (tempLocationId) await prisma.location.deleteMany({ where: { id: tempLocationId } });
   const after = await counts();
