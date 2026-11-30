@@ -1,10 +1,10 @@
 import { prisma } from "@/lib/prisma";
-import { PRODUCT_BRAND, PRODUCT_UNIT } from "@/lib/products";
+import { PRODUCT_BRAND, PRODUCT_UNIT, listLocations } from "@/lib/products";
 import { productLabel } from "@/lib/product-label";
 import { formatQty, formatQtyTotals, formatQtyUnit, lineAmount, unitOf } from "@/lib/qty";
 import { requireOwnerPage } from "@/lib/guards";
 import { getIncomeStatement, resolvePeriod } from "@/lib/reports";
-import { getStockMap } from "@/lib/stock";
+import { getLocationStockMap, getStockMap } from "@/lib/stock";
 import { formatPKR } from "@/lib/money";
 import { Badge, Panel, EmptyState, PageHeader } from "@/components/ui";
 
@@ -43,6 +43,28 @@ export default async function ReportsPage({
   );
   // Units never add across: "1,240 pcs + 16,000 m".
   const totalQty = formatQtyTotals(products.map((p) => ({ qtyMilli: stock.get(p.id) ?? 0, unit: unitOf(p) })));
+
+  // Stock value per location (client C) — only worth a table with two or more.
+  const locations = await listLocations();
+  const perLocation =
+    locations.length > 1
+      ? await (async () => {
+          const locStock = await getLocationStockMap(products.map((p) => p.id));
+          const byId = new Map(products.map((p) => [p.id, p]));
+          return locations.map((l) => {
+            const lines: { qtyMilli: number; unit: ReturnType<typeof unitOf> }[] = [];
+            let valuePaisa = 0;
+            for (const [k, q] of locStock) {
+              const [pid, , lid] = k.split("|");
+              const p = byId.get(pid);
+              if (lid !== l.id || !p || q === 0) continue;
+              lines.push({ qtyMilli: q, unit: unitOf(p) });
+              valuePaisa += lineAmount(q, p.latestCostPaisa);
+            }
+            return { name: l.name, qty: lines.length ? formatQtyTotals(lines) : "—", valuePaisa };
+          });
+        })()
+      : [];
 
   const defaultMonth = period.mode === "month" ? `${period.from.getFullYear()}-${String(period.from.getMonth() + 1).padStart(2, "0")}` : "";
 
@@ -143,6 +165,26 @@ export default async function ReportsPage({
               <p className="text-xs text-ink-muted">{totalQty} at latest cost</p>
             </div>
           </div>
+          {perLocation.length > 0 && (
+            <table className="mb-4 w-full text-sm">
+              <thead>
+                <tr className="border-b border-line text-left text-ink-muted">
+                  <th className="py-1.5 font-medium">Location</th>
+                  <th className="py-1.5 font-medium">In stock</th>
+                  <th className="py-1.5 text-right font-medium">Value</th>
+                </tr>
+              </thead>
+              <tbody>
+                {perLocation.map((l) => (
+                  <tr key={l.name} className="border-b border-line last:border-0">
+                    <td className="py-1.5 text-ink">{l.name}</td>
+                    <td className="py-1.5 text-ink-muted">{l.qty}</td>
+                    <td className="py-1.5 text-right font-mono text-ink">{formatPKR(l.valuePaisa)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
           {lowStock.length === 0 ? (
             <p className="text-sm text-ink-muted">All items above their minimum.</p>
           ) : (

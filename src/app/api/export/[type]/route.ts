@@ -2,8 +2,9 @@ import { prisma } from "@/lib/prisma";
 import { fromMilli, lineAmount, unitOf, unitShort } from "@/lib/qty";
 import { requireOwnerApi, ForbiddenError } from "@/lib/guards";
 import { getAging, sumLines, getCustomerLedgers, getLaterPaidByInvoice } from "@/lib/receivables";
-import { getColorStockMap, getStockMap } from "@/lib/stock";
-import { COLOR_FIELDS, PRODUCT_BRAND } from "@/lib/products";
+import { getColorStockMap, getLocationStockMap, getStockMap } from "@/lib/stock";
+import { locStockKey } from "@/lib/locations";
+import { COLOR_FIELDS, PRODUCT_BRAND, listLocations } from "@/lib/products";
 import { colorsOf, stockKey } from "@/lib/variants";
 import { getIncomeStatement, resolvePeriod } from "@/lib/reports";
 
@@ -48,21 +49,39 @@ export async function GET(
         orderBy: { code: "asc" },
       });
       const ids = products.map((p) => p.id);
-      const [stock, colorStock] = await Promise.all([getStockMap(ids), getColorStockMap(ids)]);
+      // Several locations (client C): a quantity column per location, and a value
+      // line per location under the total. One location = the sheet as before.
+      const locations = await listLocations();
+      const multi = locations.length > 1;
+      const [stock, colorStock, locStock] = await Promise.all([
+        getStockMap(ids),
+        getColorStockMap(ids),
+        multi ? getLocationStockMap(ids) : Promise.resolve(new Map<string, number>()),
+      ]);
       // Separate columns (not productLabel) so the owner can sort/filter in Excel.
-      const header = ["Code", "Product", "Category", "Brand", "Model", "Color", "Size", "Variant", "Specification", "In stock", "Unit", "Cost/unit (Rs)", "Stock value (Rs)"];
+      const header = [
+        "Code", "Product", "Category", "Brand", "Model", "Color", "Size", "Variant", "Specification",
+        "In stock",
+        ...(multi ? locations.map((l) => `Qty in ${l.name}`) : []),
+        "Unit", "Cost/unit (Rs)", "Stock value (Rs)",
+      ];
       rows = [header];
       let totalValue = 0;
+      const valueAt = new Map<string, number>(); // location id → paisa
       for (const p of products) {
         // A product with color variants gets one row per color (client B: "how much
         // pipe do I have in each color"); the rest get a single row.
         const colors = colorsOf(p);
         const parts = colors.length
-          ? colors.map((c) => ({ color: c.name, qty: colorStock.get(stockKey(p.id, c.id)) ?? 0 }))
-          : [{ color: "", qty: stock.get(p.id) ?? 0 }];
+          ? colors.map((c) => ({ color: c.name, colorId: c.id as string | null, qty: colorStock.get(stockKey(p.id, c.id)) ?? 0 }))
+          : [{ color: "", colorId: null as string | null, qty: stock.get(p.id) ?? 0 }];
         for (const part of parts) {
           const value = lineAmount(part.qty, p.latestCostPaisa);
           totalValue += value;
+          const perLoc = locations.map((l) => locStock.get(locStockKey(p.id, part.colorId, l.id)) ?? 0);
+          if (multi) {
+            locations.forEach((l, i) => valueAt.set(l.id, (valueAt.get(l.id) ?? 0) + lineAmount(perLoc[i], p.latestCostPaisa)));
+          }
           rows.push([
             p.code,
             p.name,
@@ -74,6 +93,7 @@ export async function GET(
             p.variant ?? "",
             p.specification ?? "",
             fromMilli(part.qty),
+            ...(multi ? perLoc.map(fromMilli) : []),
             unitShort(unitOf(p)),
             rs(p.latestCostPaisa),
             rs(value),
@@ -81,8 +101,10 @@ export async function GET(
         }
       }
       rows.push([]);
-      // Total sits under the last two columns, however many columns there are.
-      rows.push([...Array(header.length - 2).fill(""), "TOTAL STOCK VALUE", rs(totalValue)]);
+      // Totals sit under the last two columns, however many columns there are.
+      const pad = Array(header.length - 2).fill("");
+      rows.push([...pad, "TOTAL STOCK VALUE", rs(totalValue)]);
+      if (multi) for (const l of locations) rows.push([...pad, `— in ${l.name}`, rs(valueAt.get(l.id) ?? 0)]);
       break;
     }
 

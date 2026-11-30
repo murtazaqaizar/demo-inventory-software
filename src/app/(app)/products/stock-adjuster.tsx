@@ -14,11 +14,14 @@ export function StockAdjuster({
   colorId,
   unit,
   locations = [],
+  defaultLocationId,
 }: {
   productId: string;
   colorId?: string;
   unit: Unit;
   locations?: LocationRef[];
+  /** Pre-picked location — the products page passes its location filter. */
+  defaultLocationId?: string;
 }) {
   const [state, formAction, pending] = useActionState(
     async (_prev: ActionResult, fd: FormData) => recordMovement(fd),
@@ -35,7 +38,7 @@ export function StockAdjuster({
         <option value="ADJUST">Adjust ±</option>
       </Select>
       {locations.length > 1 && (
-        <Select name="locationId" defaultValue={SHOP_LOCATION_ID} className="w-28" aria-label="Location">
+        <Select name="locationId" defaultValue={defaultLocationId ?? SHOP_LOCATION_ID} className="w-28" aria-label="Location">
           {locations.map((l) => (
             <option key={l.id} value={l.id}>
               {l.name}
