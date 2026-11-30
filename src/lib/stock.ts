@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { num } from "@/lib/sql";
 import { stockKey } from "@/lib/variants";
 import { locStockKey } from "@/lib/locations";
+import { listLocations } from "@/lib/products";
 
 // Current stock (in thousandths of the product unit — see src/lib/qty.ts) is the sum of all movement deltas — never a mutable
 // counter, so the count can always be reconciled against its history.
@@ -68,6 +69,17 @@ export async function getStockAtLocation(
     byProduct.set(g.productId, (byProduct.get(g.productId) ?? 0) + q);
   }
   return { byProduct, byColor };
+}
+
+/**
+ * What a bill form needs to offer "Sell from": the locations, and stock per
+ * product + color + location. With a single location there is no choice to make,
+ * so the per-location query is skipped.
+ */
+export async function locationChoice(productIds: string[]) {
+  const locations = await listLocations();
+  const locStock = locations.length > 1 ? Object.fromEntries(await getLocationStockMap(productIds)) : {};
+  return { locations, locStock };
 }
 
 export type LowStockProduct = {

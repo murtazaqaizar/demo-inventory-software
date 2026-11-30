@@ -17,6 +17,7 @@ import { ProductPicker, type PickerProduct } from "@/components/product-picker";
 import { LineColorSelect } from "@/components/line-color";
 import { formatPKR } from "@/lib/money";
 import { productLabel } from "@/lib/product-label";
+import { SHOP_LOCATION_ID, locStockKey, type LocationRef } from "@/lib/locations";
 import { PIECE, PIECE_UNIT_ID, formatQtyUnit, fromMilli, lineAmount, qtyStep, toMilli, type Unit, type UnitOption } from "@/lib/qty";
 
 type CustomerOpt = { id: string; name: string; isCash: boolean };
@@ -46,6 +47,7 @@ const emptyPay: Pay = { method: "CASH", amountRs: "", chequeNumber: "", chequeBa
 export type BillSeed = {
   customerId: string;
   date: string; // YYYY-MM-DD
+  locationId?: string; // where an edited bill sold from (client C); blank = Shop
   lines: {
     productId: string | null;
     colorId: string | null;
@@ -77,8 +79,14 @@ export function BillingBuilder({
   seed,
   quote,
   fromQuote,
+  locations = [],
+  locStock = {},
 }: {
   products: PickerProduct[];
+  /** Stock locations (client C). With fewer than two, no "Sell from" choice is shown. */
+  locations?: LocationRef[];
+  /** locStockKey(product, color, location) → thousandths, so stock shown follows "Sell from". */
+  locStock?: Record<string, number>;
   customers: CustomerOpt[];
   units: UnitOption[]; // for custom lines
   // Today comes from the server rather than the browser: it is the server's
@@ -107,6 +115,26 @@ export function BillingBuilder({
   // Goods often go out before the bill is written up, so the date is editable
   // rather than fixed to the moment you press save.
   const [date, setDate] = useState(init?.date ?? today);
+  // Where the stock comes out of. Quotations move no stock, so they don't choose.
+  const [locationId, setLocationId] = useState(init?.locationId ?? SHOP_LOCATION_ID);
+  const chooseLocation = !isQuote && locations.length > 1;
+  const locationName = locations.find((l) => l.id === locationId)?.name ?? "Shop";
+  // The products, with stock figures for the chosen location (totals when there's
+  // only one location — the same numbers, as all stock is there).
+  const productsAt: PickerProduct[] = useMemo(
+    () =>
+      !chooseLocation
+        ? products
+        : products.map((p) => {
+            const colors = p.colors ?? [];
+            const colorStock = Object.fromEntries(colors.map((c) => [c.id, locStock[locStockKey(p.id, c.id, locationId)] ?? 0]));
+            const stock = colors.length
+              ? Object.values(colorStock).reduce((s, q) => s + q, 0)
+              : (locStock[locStockKey(p.id, null, locationId)] ?? 0);
+            return { ...p, stock, colorStock };
+          }),
+    [products, locStock, locationId, chooseLocation]
+  );
   const [lines, setLines] = useState<Line[]>(
     init
       ? init.lines.map((l) => ({
@@ -284,6 +312,7 @@ export function BillingBuilder({
       const payload = {
         customerId,
         date,
+        locationId,
         payments: pays,
         items,
         confirmBelowCost: !!ack.belowCost,
@@ -318,7 +347,7 @@ export function BillingBuilder({
   return (
     <div className="space-y-6">
       <Panel pad>
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+        <div className={`grid grid-cols-1 gap-5 ${chooseLocation ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
           <div>
             <Label htmlFor="customer">Customer</Label>
             <Select id="customer" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
@@ -346,6 +375,19 @@ export function BillingBuilder({
                   : "This bill, and the cash taken on it, will be recorded on this date."}
             </p>
           </div>
+          {chooseLocation && (
+            <div>
+              <Label htmlFor="sell-from">Sell from</Label>
+              <Select id="sell-from" value={locationId} onChange={(e) => setLocationId(e.target.value)}>
+                {locations.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+              </Select>
+              <p className="mt-1.5 text-[13px] text-ink-muted">Stock shown below is what&apos;s in {locationName}.</p>
+            </div>
+          )}
         </div>
       </Panel>
 
@@ -466,12 +508,12 @@ export function BillingBuilder({
               );
             }
 
-            const product = products.find((p) => p.id === l.productId);
+            const product = productsAt.find((p) => p.id === l.productId);
             return (
               <div key={i} className="rounded-control border border-line p-3">
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_110px_120px_auto] sm:items-center">
                   <ProductPicker
-                    products={products}
+                    products={productsAt}
                     value={l.productId}
                     onChange={(id) => onProductChange(i, id)}
                   />
@@ -493,7 +535,7 @@ export function BillingBuilder({
                   )}
                   {product && typeof product.stock === "number" && (
                     <span className="text-ink-muted">
-                      In stock:{" "}
+                      {chooseLocation ? `In ${locationName}:` : "In stock:"}{" "}
                       {l.colorId
                         ? formatQtyUnit(product.colorStock?.[l.colorId] ?? 0, product.unit)
                         : formatQtyUnit(product.stock, product.unit)}
@@ -596,7 +638,14 @@ export function BillingBuilder({
             {shortStock.map((s) => (
               <li key={s.name}>
                 {s.name}: asking for {formatQtyUnit(s.requested, s.unit)}, only{" "}
-                <strong>{formatQtyUnit(s.available, s.unit)}</strong> in stock
+                <strong>{formatQtyUnit(s.available, s.unit)}</strong> {chooseLocation ? `in ${s.location}` : "in stock"}
+                {s.elsewhere.length > 0 && (
+                  <span className="text-ink">
+                    {" "}
+                    — {s.elsewhere.map((e) => `${e.location} has ${formatQtyUnit(e.available, s.unit)}`).join(", ")}: transfer it
+                    first, or sell from there
+                  </span>
+                )}
               </li>
             ))}
           </ul>

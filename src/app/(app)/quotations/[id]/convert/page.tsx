@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/guards";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
 import { todayInputValue } from "@/lib/dates";
+import { locationChoice } from "@/lib/stock";
 import { quotationSeed } from "@/lib/quotations";
 import { PageHeader } from "@/components/ui";
 import { BillingBuilder } from "../../../billing/new/billing-builder";
@@ -37,6 +38,7 @@ export default async function ConvertQuotationPage({ params }: { params: Promise
         customers={customers.map((c) => ({ id: c.id, name: c.name, isCash: c.isCashCustomer }))}
         units={await listUnits()}
         today={today}
+        {...await locationChoice(products.map((p) => p.id))}
         seed={quotationSeed(q, today)}
         fromQuote={{ quotationId: q.id, number: q.number }}
       />

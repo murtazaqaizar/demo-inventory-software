@@ -37,12 +37,26 @@ prisma.$on("query", () => {
 });
 
 const {
-  writeSaleStock,
+  writeSaleStock: writeSaleStockAt,
   writeLastPrices,
   writeInvoicePayments,
   reverseInvoiceMoney,
-  writeVoidRestock,
+  writeVoidRestock: writeVoidRestockAt,
 } = await import("../src/lib/billing-effects.js");
+
+// Stock locations (client C) added a location to both helpers. The checks written
+// before locations run against Shop, exactly as before; section 1d tests locations.
+const SHOP = "loc_shop";
+type SaleLines = Parameters<typeof writeSaleStockAt>[2];
+type VoidItems = Parameters<typeof writeVoidRestockAt>[3];
+const writeSaleStock = (tx: Prisma.TransactionClient, invoiceId: string, lines: SaleLines) =>
+  writeSaleStockAt(tx, invoiceId, lines, SHOP);
+const writeVoidRestock = (
+  tx: Prisma.TransactionClient,
+  invoiceId: string,
+  number: number,
+  items: (Omit<VoidItems[number], "locationId"> & { locationId?: string })[]
+) => writeVoidRestockAt(tx, invoiceId, number, items.map((it) => ({ locationId: SHOP, ...it })));
 
 let failures = 0;
 function check(label: string, actual: unknown, expected: unknown) {
@@ -152,6 +166,32 @@ try {
         "voiding puts it back into Blue",
         (await movementsFor(tx, invP.id)).filter((m) => m.type === "ADJUST").map((m) => [m.colorId, m.qtyMilli]),
         [["color_blue", 20_000]]
+      );
+
+      // --- 1d. stock locations (client C) -----------------------------------
+      console.log("\n1d. Selling from a location other than Shop");
+      const wh = await tx.location.create({ data: { name: `${TAG} Warehouse` } });
+      const pW = await tx.product.create({ data: { code: `${TAG}-LW`, name: `${TAG} loc product` } });
+      const invL = await tx.invoice.create({ data: { customerId: customer.id } });
+      await writeSaleStockAt(tx, invL.id, [line(pW.id, { qtyMilli: 6_000 })], wh.id);
+      check(
+        "sale leaves the chosen location, not Shop",
+        (await movementsFor(tx, invL.id)).map((m) => [m.locationId === wh.id, m.qtyMilli]),
+        [[true, -6_000]]
+      );
+      await writeVoidRestockAt(tx, invL.id, invL.number, [
+        { productId: pW.id, colorId: null, locationId: wh.id, qtyMilli: 6_000, unitCostPaisa: 0 },
+      ]);
+      check(
+        "voiding puts it back into that same location",
+        (await movementsFor(tx, invL.id)).filter((m) => m.type === "ADJUST").map((m) => [m.locationId === wh.id, m.qtyMilli]),
+        [[true, 6_000]]
+      );
+      const net = await tx.stockMovement.groupBy({ by: ["locationId"], _sum: { qtyMilli: true }, where: { productId: pW.id } });
+      check(
+        "after sale + void: nothing moved in Shop, Warehouse nets to zero",
+        net.map((g) => [g.locationId === SHOP ? "shop" : "warehouse", g._sum.qtyMilli]),
+        [["warehouse", 0]]
       );
 
       // --- 2. last-price memory --------------------------------------------

@@ -8,8 +8,9 @@ import { TX_OPTIONS } from "@/lib/tx";
 import { requireUserApi, requireOwnerApi } from "@/lib/guards";
 import { rupeesToPaisa, formatPKR } from "@/lib/money";
 import { dateFromInput } from "@/lib/dates";
-import { getColorStockMap } from "@/lib/stock";
+import { getLocationStockMap, getStockAtLocation } from "@/lib/stock";
 import { stockKey } from "@/lib/variants";
+import { SHOP_LOCATION_ID, locStockKey } from "@/lib/locations";
 import { belowCostNames, billTotal, buildLines, itemRows, itemSchema, type BuiltLine } from "@/lib/bill-lines";
 import { getCustomerBalance } from "@/lib/receivables";
 import { audit } from "@/lib/audit";
@@ -52,8 +53,10 @@ export type ShortStock = {
   colorId: string | null;
   name: string;
   unit: string;
-  available: number;
+  available: number; // in the bill's location
   requested: number;
+  location: string; // the bill's location, e.g. "Shop"
+  elsewhere: { location: string; available: number }[]; // other locations that have some
 };
 
 const paymentSchema = z.object({
@@ -72,6 +75,8 @@ const invoiceSchema = z.object({
   notes: z.string().optional(),
   // Set when this bill is made from an accepted quotation (createInvoice only).
   quotationId: z.string().optional(),
+  // Where the stock comes out of (client C). Blank = Shop.
+  locationId: z.string().optional(),
   // acknowledgements
   confirmBelowCost: z.boolean().default(false),
   confirmShortStock: z.boolean().default(false),
@@ -94,9 +99,20 @@ export async function getLastPrice(
   return { rateRs: row.lastRatePaisa / 100 };
 }
 
-// Stock lines asking for more than is on the shelf, per color variant. `returning`
-// = quantity the old version of an edited bill is about to put back (stockKey).
-async function findShortStock(lines: BuiltLine[], returning = new Map<string, number>()): Promise<ShortStock[]> {
+// The bill's location: the one asked for, or Shop. Null when it doesn't exist.
+async function resolveLocation(locationId: string | undefined) {
+  return prisma.location.findUnique({ where: { id: locationId || SHOP_LOCATION_ID }, select: { id: true, name: true } });
+}
+
+// Stock lines asking for more than is on the shelf IN THE BILL'S LOCATION, per
+// color variant. `returning` = what the old version of an edited bill (sold from
+// this same location) is about to put back (stockKey). Each short line also lists
+// the other locations that have some, so the counter knows to transfer it first.
+async function findShortStock(
+  lines: BuiltLine[],
+  location: { id: string; name: string },
+  returning = new Map<string, number>()
+): Promise<ShortStock[]> {
   const needed = new Map<string, { productId: string; colorId: string | null; name: string; unit: string; total: number }>();
   const productIds = new Set<string>();
   for (const l of lines) {
@@ -106,12 +122,24 @@ async function findShortStock(lines: BuiltLine[], returning = new Map<string, nu
     const prev = needed.get(k);
     needed.set(k, { productId: l.productId, colorId: l.colorId, name: l.name, unit: l.unit, total: (prev?.total ?? 0) + l.qtyMilli });
   }
-  const stock = await getColorStockMap([...productIds]);
+  const here = await getStockAtLocation(location.id, [...productIds]);
   const short: ShortStock[] = [];
   for (const [key, l] of needed) {
-    const available = (stock.get(key) ?? 0) + (returning.get(key) ?? 0);
+    const available = (here.byColor.get(key) ?? 0) + (returning.get(key) ?? 0);
     if (l.total > available)
-      short.push({ productId: l.productId, colorId: l.colorId, name: l.name, unit: l.unit, available, requested: l.total });
+      short.push({ productId: l.productId, colorId: l.colorId, name: l.name, unit: l.unit, available, requested: l.total, location: location.name, elsewhere: [] });
+  }
+  if (short.length) {
+    // Only worked out when something is short — the normal save path stays one query.
+    const [everywhere, locations] = await Promise.all([
+      getLocationStockMap(short.map((s) => s.productId)),
+      prisma.location.findMany({ where: { id: { not: location.id } }, select: { id: true, name: true } }),
+    ]);
+    for (const s of short) {
+      s.elsewhere = locations
+        .map((loc) => ({ location: loc.name, available: everywhere.get(locStockKey(s.productId, s.colorId, loc.id)) ?? 0 }))
+        .filter((x) => x.available > 0);
+    }
   }
   return short;
 }
@@ -128,10 +156,12 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
     const built = await buildLines(d.items);
     if ("error" in built) return { ok: false, error: built.error };
     const { lines } = built;
+    const location = await resolveLocation(d.locationId);
+    if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
 
     // --- Improvement 1: don't let stock go negative silently ------------------
     if (!d.confirmShortStock) {
-      const shortStock = await findShortStock(lines);
+      const shortStock = await findShortStock(lines, location);
       if (shortStock.length > 0) return { ok: false, shortStock };
     }
 
@@ -190,11 +220,11 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
           notes: d.notes || null,
           createdById: user.id,
           ...(billDate ? { date: billDate } : {}),
-          items: { create: itemRows(lines) },
+          items: { create: itemRows(lines).map((r) => ({ ...r, locationId: location.id })) },
         },
       });
 
-      await writeSaleStock(tx, invoice.id, lines);
+      await writeSaleStock(tx, invoice.id, lines, location.id);
       if (!customer.isCashCustomer) await writeLastPrices(tx, d.customerId, lines);
 
       // Record each payment taken at billing time (split supported).
@@ -230,7 +260,9 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
       result.id,
       `Bill #${result.number} for ${customer.name} — ${formatPKR(total)}${
         udhaarPaisa > 0 ? ` (${formatPKR(udhaarPaisa)} on udhaar)` : ""
-      }${quotation ? ` — from quotation Q-${quotation.number}` : ""}`
+      }${quotation ? ` — from quotation Q-${quotation.number}` : ""}${
+        location.id !== SHOP_LOCATION_ID ? ` — sold from ${location.name}` : ""
+      }`
     );
 
     revalidatePath("/billing");
@@ -264,16 +296,19 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     const built = await buildLines(d.items);
     if ("error" in built) return { ok: false, error: built.error };
     const { lines } = built;
+    const location = await resolveLocation(d.locationId);
+    if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
 
-    // Stock check: the old bill's quantities are about to return, so credit them back.
+    // Stock check: the old bill's quantities are about to return — but only
+    // count them if they were sold from the location this bill now uses.
     if (!d.confirmShortStock) {
       const returning = new Map<string, number>();
       for (const it of old.items) {
-        if (!it.productId) continue;
+        if (!it.productId || it.locationId !== location.id) continue;
         const k = stockKey(it.productId, it.colorId);
         returning.set(k, (returning.get(k) ?? 0) + it.qtyMilli);
       }
-      const shortStock = await findShortStock(lines, returning);
+      const shortStock = await findShortStock(lines, location, returning);
       if (shortStock.length > 0) return { ok: false, shortStock };
     }
 
@@ -336,11 +371,11 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
           method: primaryMethod,
           notes: d.notes || null,
           date: newDate,
-          items: { create: itemRows(lines) },
+          items: { create: itemRows(lines).map((r) => ({ ...r, locationId: location.id })) },
         },
       });
 
-      await writeSaleStock(tx, old.id, lines);
+      await writeSaleStock(tx, old.id, lines, location.id);
       if (!customer.isCashCustomer) await writeLastPrices(tx, d.customerId, lines);
 
       await writeInvoicePayments(

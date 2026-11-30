@@ -3,6 +3,7 @@ import { requireUser } from "@/lib/guards";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
 import { todayInputValue } from "@/lib/dates";
+import { locationChoice } from "@/lib/stock";
 import { PageHeader } from "@/components/ui";
 import { BillingBuilder } from "./billing-builder";
 
@@ -25,6 +26,7 @@ export default async function NewBillPage() {
         customers={customers.map((c) => ({ id: c.id, name: c.name, isCash: c.isCashCustomer }))}
         units={await listUnits()}
         today={todayInputValue()}
+        {...await locationChoice(products.map((p) => p.id))}
       />
     </div>
   );

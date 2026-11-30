@@ -5,6 +5,7 @@ import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
 import { fromMilli } from "@/lib/qty";
 import { dateInputValue, todayInputValue } from "@/lib/dates";
+import { locationChoice } from "@/lib/stock";
 import { PageHeader } from "@/components/ui";
 import { BillingBuilder } from "../../new/billing-builder";
 
@@ -39,11 +40,14 @@ export default async function EditBillPage({
         customers={customers.map((c) => ({ id: c.id, name: c.name, isCash: c.isCashCustomer }))}
         units={await listUnits()}
         today={todayInputValue()}
+        {...await locationChoice(products.map((p) => p.id))}
         edit={{
           invoiceId: invoice.id,
           number: invoice.number,
           customerId: invoice.customerId,
           date: dateInputValue(invoice.date),
+          // A bill sells from one location; its stock lines all carry it.
+          locationId: invoice.items.find((it) => it.productId)?.locationId,
           lines: invoice.items.map((it) => ({
             productId: it.productId,
             colorId: it.colorId,

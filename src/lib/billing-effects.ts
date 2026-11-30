@@ -62,7 +62,10 @@ const accountKindFor = (method: PaymentMethod) => (method === "CASH" ? "CASH" : 
 // delta, and the cost side of a sale is read from the invoice line, dated by the
 // bill. So a backdated bill needs nothing here — `createdAt` stays honest about
 // when the row was written.
-export async function writeSaleStock(tx: Tx, invoiceId: string, lines: SaleLine[]) {
+//
+// `locationId`: where the stock leaves from (client C — Shop, Warehouse…). The
+// bill's lines are stored with the same location, so a void puts it back there.
+export async function writeSaleStock(tx: Tx, invoiceId: string, lines: SaleLine[], locationId: string) {
   const stocked = stockLines(lines);
   if (stocked.length === 0) return;
   await tx.stockMovement.createMany({
@@ -71,6 +74,7 @@ export async function writeSaleStock(tx: Tx, invoiceId: string, lines: SaleLine[
       type: l.isSample ? ("SAMPLE_OUT" as const) : ("SALE_OUT" as const),
       qtyMilli: -l.qtyMilli,
       colorId: l.colorId,
+      locationId,
       unitCostPaisa: l.unitCostPaisa,
       reason: l.isSample ? "Free sample / bonus" : "Sale",
       invoiceId,
@@ -218,12 +222,13 @@ export async function reverseInvoiceMoney(
 }
 
 // Stock coming back in when a bill is voided — reversing rows rather than
-// deletions, so the history stays traceable.
+// deletions, so the history stays traceable. Each line goes back to the location
+// it was sold from.
 export async function writeVoidRestock(
   tx: Tx,
   invoiceId: string,
   invoiceNumber: number,
-  items: { productId: string | null; colorId: string | null; qtyMilli: number; unitCostPaisa: number }[]
+  items: { productId: string | null; colorId: string | null; locationId: string; qtyMilli: number; unitCostPaisa: number }[]
 ) {
   // Custom lines were never in stock, so nothing comes back for them.
   const stocked = items.filter((it): it is typeof it & { productId: string } => it.productId !== null);
@@ -234,6 +239,7 @@ export async function writeVoidRestock(
       type: "ADJUST" as const,
       qtyMilli: it.qtyMilli, // positive = back into stock
       colorId: it.colorId,
+      locationId: it.locationId,
       unitCostPaisa: it.unitCostPaisa,
       reason: `Bill #${invoiceNumber} voided`,
       invoiceId,
