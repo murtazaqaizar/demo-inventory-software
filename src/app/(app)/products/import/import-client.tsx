@@ -13,7 +13,7 @@
 import { useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { Badge, Button, Panel, PanelHeader, tableClass, tdClass, thClass, rowClass } from "@/components/ui";
-import { fieldOf, type Field, type ImportPlan, type RowStatus, type Sheet } from "@/lib/product-import";
+import { fieldOf, locationStockColumn, type Field, type ImportPlan, type RowStatus, type Sheet } from "@/lib/product-import";
 import { parseCsv, problemRowsSheet, templateSheets, toSheet, type OutSheet, type ShopLists } from "@/lib/sheet-file";
 import type { ImportResult } from "@/lib/product-import-db";
 import { previewImport, runImport } from "./actions";
@@ -229,6 +229,19 @@ export function ImportClient({
   // --- 2/3. Preview -----------------------------------------------------------
   const col = Object.fromEntries(sheet.headers.map((h, i) => [fieldOf(h), i])) as Partial<Record<Field, number>>;
   const get = (cells: string[], f: Field) => (col[f] === undefined ? "" : (cells[col[f]!] ?? "").trim());
+  // Per-location stock columns ("Shop stock", "Warehouse stock"), recognised the
+  // same way the rules recognise them.
+  const locCols = sheet.headers
+    .map((h, i) => ({ i, name: locationStockColumn(h, lists.locations) }))
+    .filter((x): x is { i: number; name: string } => x.name !== null);
+  const stockText = (cells: string[]) =>
+    locCols.length
+      ? locCols
+          .map(({ i, name }) => ({ name, v: (cells[i] ?? "").trim() }))
+          .filter((x) => x.v)
+          .map((x) => `${x.name} ${x.v}`)
+          .join(" · ")
+      : [get(cells, "opening_stock"), get(cells, "location")].filter(Boolean).join(" · ");
   const cellsByLine = new Map(sheet.rows.map((r) => [r.line, r.cells]));
   const shown = plan.rows.filter((r) => filter === "all" || r.status === filter);
   const counts: Record<Filter, number> = { all: plan.rows.length, new: plan.rows.length - s.skippedRows - s.errorRows, skip: s.skippedRows, error: s.errorRows };
@@ -371,10 +384,7 @@ export function ImportClient({
                         {get(cells, "color")}
                       </td>
                       <td className={`${tdClass} font-mono`} data-label="Stock">
-                        {get(cells, "opening_stock")}
-                        {get(cells, "location") && (
-                          <span className="font-sans text-[13px] text-ink-muted"> · {get(cells, "location")}</span>
-                        )}
+                        {stockText(cells)}
                       </td>
                       <td className={`${tdClass} font-mono`} data-label="Cost">
                         {get(cells, "cost_rs")}

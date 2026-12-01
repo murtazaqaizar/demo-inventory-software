@@ -7,7 +7,18 @@
  * (catalog) and fake sheets and checks what it decides. Exits non-zero on any
  * failure.
  */
-import { planImport, normalizeHeader, swatchFor, EXCEL_DATE_MARK, type Catalog, type Sheet, type ImportPlan } from "../src/lib/product-import.ts";
+import {
+  planImport,
+  normalizeHeader,
+  swatchFor,
+  templateHeaders,
+  locationStockColumn,
+  EXCEL_DATE_MARK,
+  type Catalog,
+  type Sheet,
+  type ImportPlan,
+} from "../src/lib/product-import.ts";
+import { openingField, readOpenings } from "../src/lib/opening-stock.ts";
 
 let failures = 0;
 let checks = 0;
@@ -247,6 +258,72 @@ const msgs = (plan: ImportPlan, line: number) => (row(plan, line)?.messages ?? [
   check("loc: locations are never in 'create'", JSON.stringify(Object.keys(p.create)) === JSON.stringify(["categories", "brands", "colors"]), p.create);
   const g = planImport(sheet([{ Category: "Grinder", Godown: "Warehouse", Stock: "4", Model: "L6" }], ["Category", "Godown", "Stock", "Model"]), catalog);
   check("loc: 'Godown' header understood", g.canImport && g.products[0].stock[0].locationId === "loc_wh", g.rows);
+}
+
+// --- 13. A stock column per location (client C, 2026-12-01) ---------------------
+{
+  const H = ["category", "model", "color", "Shop stock", "Warehouse Stock", "cost_rs"];
+  const p = planImport(
+    sheet(
+      [
+        { category: "Grinder", model: "C1", "Shop stock": "50", "Warehouse Stock": "500", cost_rs: "8500" }, // row 2
+        { category: "Grinder", model: "C2", "Shop stock": "7" }, // row 3: Shop only
+        { category: "Grinder", model: "C3" }, // row 4: no stock anywhere
+        { category: "Wire", model: "C4", color: "Red", "Shop stock": "100", "Warehouse Stock": "2.5" }, // row 5
+        { category: "Wire", model: "C4", color: "Blue", "Warehouse Stock": "400" }, // row 6
+        { category: "Grinder", model: "C5", "Shop stock": "2.5" }, // row 7: half a piece
+        { category: "Grinder", model: "C6", "Shop stock": "1" }, // row 8
+        { category: "Grinder", model: "C6", "Shop stock": "1" }, // row 9: repeat
+      ],
+      H
+    ),
+    catalog
+  );
+  const c1 = p.products.find((x) => x.model === "C1");
+  check(
+    "cols: one row → Shop 50 + Warehouse 500",
+    JSON.stringify(c1?.stock.map((s) => [s.locationId, s.openingMilli])) === JSON.stringify([["loc_shop", 50000], ["loc_wh", 500000]]),
+    c1?.stock
+  );
+  check("cols: blank column = nothing there", p.products.find((x) => x.model === "C2")?.stock.length === 1);
+  const c3 = p.products.find((x) => x.model === "C3");
+  check("cols: no stock at all still makes the product", c3?.stock.length === 1 && c3.stock[0].openingMilli === 0, c3?.stock);
+  const c4 = p.products.find((x) => x.model === "C4");
+  check(
+    "cols: Red in both, Blue in Warehouse only — 3 entries",
+    JSON.stringify(c4?.stock.map((s) => [s.locationId, s.openingMilli])) === JSON.stringify([["loc_shop", 100000], ["loc_wh", 2500], ["loc_wh", 400000]]),
+    c4?.stock
+  );
+  check("cols: unit rules per column ('Shop stock: … whole number')", msgs(p, 7).includes("Shop stock: Piece must be a whole number"), msgs(p, 7));
+  check("cols: same product twice is a repeat (no 'in Shop')", msgs(p, 8).includes("appears twice (rows 8 and 9)"), msgs(p, 8));
+  check("cols: location columns aren't 'ignored'", p.ignoredColumns.length === 0, p.ignoredColumns);
+
+  const typo = planImport(sheet([{ category: "Grinder", "Warehous stock": "5" }], ["category", "Warehous stock"]), catalog);
+  check("cols: a typo'd location column blocks the file", typo.fileErrors.some((e) => e.includes('"Warehous stock" looks like stock for a location')), typo.fileErrors);
+  const both = planImport(sheet([{ category: "Grinder", "Shop stock": "5", opening_stock: "5" }], ["category", "Shop stock", "opening_stock"]), catalog);
+  check("cols: per-location columns + opening_stock in one file is refused", both.fileErrors.some((e) => e.includes("not both")), both.fileErrors);
+  const alt = planImport(sheet([{ category: "Grinder", model: "C7", "Stock - Warehouse": "3", "WAREHOUSE QTY": "" }], ["category", "model", "Stock - Warehouse"]), catalog);
+  check("cols: 'Stock - Warehouse' is understood too", alt.canImport && alt.products[0].stock[0].locationId === "loc_wh", alt);
+  check("cols: templateHeaders gives a column per location", templateHeaders(["Shop", "Warehouse"]).join() === "category,unit,brand,model,size,variant,color,specification,Shop stock,Warehouse stock,cost_rs,low_stock");
+  check("cols: locationStockColumn ignores real fields", locationStockColumn("Opening Stock", ["Shop"]) === null && locationStockColumn("low stock", ["Low"]) === null);
+}
+
+// --- 14. The New product form's opening-stock boxes (src/lib/opening-stock.ts) --
+{
+  const form = new Map([
+    [openingField(null, "loc_shop"), "50"],
+    [openingField(null, "loc_wh"), " 500 "],
+    [openingField(null, "loc_gone"), "9"], // a location that no longer exists
+  ]);
+  const got = readOpenings((n) => form.get(n), [], ["loc_shop", "loc_wh"]);
+  check("form: Shop 50 + Warehouse 500 read back by the names the form writes", JSON.stringify(got.map((o) => [o.locationId, o.text])) === JSON.stringify([["loc_shop", "50"], ["loc_wh", "500"]]), got);
+  const colors = new Map([
+    [openingField("red", "loc_wh"), "300"],
+    [openingField("blue", "loc_shop"), "20"],
+    [openingField("blue", "loc_wh"), ""],
+  ]);
+  const gc = readOpenings((n) => colors.get(n), ["red", "blue"], ["loc_shop", "loc_wh"]);
+  check("form: per color per location, blanks skipped", JSON.stringify(gc.map((o) => [o.colorId, o.locationId, o.text])) === JSON.stringify([["red", "loc_wh", "300"], ["blue", "loc_shop", "20"]]), gc);
 }
 
 // --- 11. Only-skips file has nothing to import ---------------------------------

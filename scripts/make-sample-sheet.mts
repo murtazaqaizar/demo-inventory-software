@@ -16,7 +16,7 @@ import writeExcelFile from "write-excel-file/node";
 
 const { prisma } = await import("../src/lib/prisma.ts");
 const { templateSheets } = await import("../src/lib/sheet-file.ts");
-const { planImport, TEMPLATE_FIELDS } = await import("../src/lib/product-import.ts");
+const { planImport, templateHeaders } = await import("../src/lib/product-import.ts");
 const { loadCatalog } = await import("../src/lib/product-import-db.ts");
 
 type Row = (string | number)[];
@@ -83,6 +83,10 @@ const products: Row[] = [
 
 try {
   const catalog = await loadCatalog();
+  // Shop first (as the app lists them): the sample's stock goes under Shop.
+  const locNames = [...catalog.locations]
+    .sort((a, b) => Number(b.id === "loc_shop") - Number(a.id === "loc_shop") || a.name.localeCompare(b.name))
+    .map((l) => l.name);
   const [cats, units] = await Promise.all([
     prisma.category.findMany({ orderBy: { name: "asc" }, select: { name: true, unit: { select: { short: true } } } }),
     prisma.unit.findMany({ orderBy: { name: "asc" }, select: { name: true, short: true, decimals: true } }),
@@ -92,17 +96,19 @@ try {
     categories: cats.map((c) => ({ name: c.name, unit: c.unit.short })),
     brands: catalog.brands.map((b) => b.name).sort(),
     colors: catalog.colors.map((c) => c.name).sort(),
-    locations: catalog.locations.map((l) => l.name),
+    locations: locNames,
   });
-  // The rows above are written without the location column (blank = Shop). Insert
-  // it where the template has it, so the client's sample matches the template.
-  const at = TEMPLATE_FIELDS.indexOf("location");
-  const withLocation = products.map((r) => [...r.slice(0, at), "", ...r.slice(at)]);
-  sheets[0].data = [[...TEMPLATE_FIELDS], ...withLocation];
+  // The rows above hold one opening-stock figure (position 8). The template has a
+  // stock column per location: that figure goes under the first one (Shop), the
+  // others are left blank — so the sample matches the template the app offers.
+  const headers = templateHeaders(locNames);
+  const nLoc = Math.max(1, locNames.length);
+  const perLocation = products.map((r) => [...r.slice(0, 8), r[8], ...Array(nLoc - 1).fill(""), ...r.slice(9)]);
+  sheets[0].data = [headers, ...perLocation];
 
   // Check it with the real rules against this database before handing it out.
   const plan = planImport(
-    { headers: [...TEMPLATE_FIELDS], rows: withLocation.map((cells, i) => ({ line: i + 2, cells: cells.map(String) })) },
+    { headers, rows: perLocation.map((cells, i) => ({ line: i + 2, cells: cells.map(String) })) },
     catalog
   );
   console.log(`Check: ${JSON.stringify(plan.summary)}  canImport=${plan.canImport}`);

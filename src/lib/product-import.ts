@@ -122,24 +122,48 @@ export type Field =
   | "low_stock";
 
 /**
- * Column order of the downloadable template (step 6). Scripts that write sheets
- * cell-by-position keep their OWN header list — adding a field here would shift
- * their data a column.
+ * The downloadable template's columns (client C, 2026-12-01): one row per product,
+ * with a stock column for EACH of the shop's locations ("Shop stock", "Warehouse
+ * stock") instead of one opening_stock column. Files using the older `location` +
+ * `opening_stock` columns are still accepted.
  */
-export const TEMPLATE_FIELDS: Field[] = [
-  "category",
-  "unit",
-  "brand",
-  "model",
-  "size",
-  "variant",
-  "color",
-  "specification",
-  "location", // where the opening stock is (client C); blank = Shop
-  "opening_stock",
-  "cost_rs",
-  "low_stock",
-];
+export function templateHeaders(locationNames: string[]): string[] {
+  const locs = locationNames.length ? locationNames : ["Shop"];
+  return [
+    "category",
+    "unit",
+    "brand",
+    "model",
+    "size",
+    "variant",
+    "color",
+    "specification",
+    ...locs.map((n) => `${n} stock`),
+    "cost_rs",
+    "low_stock",
+  ];
+}
+
+/**
+ * If a header is a per-location stock column, the location it names. Accepts
+ * "Warehouse stock", "Stock Warehouse", "Warehouse qty", "Warehouse opening stock"
+ * — capitals and spacing don't matter.
+ */
+export function locationStockColumn(header: string, locationNames: string[]): string | null {
+  const h = normalizeHeader(header);
+  if (!h || fieldOf(header)) return null; // "stock", "opening_stock", "low_stock"… are other fields
+  for (const name of locationNames) {
+    const n = normalizeHeader(name);
+    if ([`${n}_stock`, `stock_${n}`, `${n}_qty`, `${n}_opening_stock`, `opening_stock_${n}`].includes(h)) return name;
+  }
+  return null;
+}
+
+/** A header that looks like a stock column ("… stock", "stock …", "… qty") but isn't a known field. */
+const looksLikeStockColumn = (header: string) => {
+  const h = normalizeHeader(header);
+  return !fieldOf(header) && (h.endsWith("_stock") || h.startsWith("stock_") || h.endsWith("_qty"));
+};
 
 // Header text is normalised first ("Cost (Rs)" → "cost_rs", "Opening Stock" →
 // "opening_stock"), then looked up here, so people's own spellings still work.
@@ -253,8 +277,11 @@ type ParsedRow = {
   variant: string | null;
   color: string | null;
   specification: string | null;
-  locationId: string; // resolved; blank cell = Shop
-  openingMilli: number; // 0 when blank
+  // Opening stock per location. Row mode (location + opening_stock columns): one
+  // entry, locKey = that location. Column mode (a stock column per location):
+  // every location with stock, locKey = "*" — the row covers all locations.
+  stocks: { locationId: string; milli: number }[];
+  locKey: string;
   costPaisa: number | null; // null = not given
   minStockMilli: number | null; // null = not given
 };
@@ -271,7 +298,23 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
 
   // --- Columns -------------------------------------------------------------
   const fieldAt: (Field | null)[] = sheet.headers.map(fieldOf);
-  const ignoredColumns = sheet.headers.filter((h, i) => tidy(h) && fieldAt[i] === null).map(tidy);
+  // Per-location stock columns (client C): column index → location id.
+  const locNames = catalog.locations.map((l) => l.name);
+  const locIdByName = new Map(catalog.locations.map((l) => [l.name, l.id]));
+  const locColumns = new Map<number, string>();
+  sheet.headers.forEach((h, i) => {
+    if (fieldAt[i]) return;
+    const name = locationStockColumn(h, locNames);
+    if (name) {
+      const id = locIdByName.get(name)!;
+      if ([...locColumns.values()].includes(id)) fileErrors.push(`Two columns are stock for ${name} ("${tidy(h)}" is the second). Remove one.`);
+      locColumns.set(i, id);
+    } else if (looksLikeStockColumn(h)) {
+      // Ignoring it would silently lose that stock — a typo like "Warehous stock".
+      fileErrors.push(`Column "${tidy(h)}" looks like stock for a location, but there is no such location. Locations: ${locNames.join(", ")} — rename the column, or add the location on Categories first.`);
+    }
+  });
+  const ignoredColumns = sheet.headers.filter((h, i) => tidy(h) && fieldAt[i] === null && !locColumns.has(i) && !looksLikeStockColumn(h)).map(tidy);
   const seenFields = new Set<Field>();
   sheet.headers.forEach((h, i) => {
     const f = fieldAt[i];
@@ -280,6 +323,12 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
     seenFields.add(f);
   });
   if (!seenFields.has("category")) fileErrors.push('The sheet needs a "category" column — it is the product\'s name.');
+  const columnMode = locColumns.size > 0;
+  if (columnMode && (seenFields.has("opening_stock") || seenFields.has("location"))) {
+    fileErrors.push(
+      'Use either a stock column per location ("Shop stock", "Warehouse stock") or the "location" + "opening_stock" columns — not both in one file.'
+    );
+  }
 
   // Rows with every cell blank are ignored (Excel often keeps empty rows).
   const dataRows = sheet.rows.filter((r) => r.cells.some((c) => tidy(c)));
@@ -411,6 +460,20 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
     };
     openingMilli = qtyCheck("Opening stock", opening) ?? 0;
     minStockMilli = qtyCheck("Low-stock level", low);
+
+    // Opening stock per location.
+    let stocks: { locationId: string; milli: number }[] = [{ locationId, milli: openingMilli }];
+    if (columnMode) {
+      stocks = [];
+      for (const [i, locId] of locColumns) {
+        const raw = r.cells[i] ?? "";
+        const n = parseNumber(raw.startsWith(EXCEL_DATE_MARK) ? "x" : tidy(raw));
+        const milli = qtyCheck(`${locationName.get(locId) ?? "Location"} stock`, n);
+        if (milli) stocks.push({ locationId: locId, milli });
+      }
+      // No stock anywhere still needs one entry: it carries the color link.
+      if (stocks.length === 0) stocks.push({ locationId: SHOP_LOCATION_ID, milli: 0 });
+    }
     if (cost !== null) {
       if (!Number.isFinite(cost)) errs.push("Cost is not a number.");
       else if (cost < 0) errs.push("Cost can't be negative.");
@@ -429,8 +492,8 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
         variant: orNull(cell(r, "variant")),
         color: orNull(color),
         specification: orNull(specification),
-        locationId,
-        openingMilli,
+        stocks,
+        locKey: columnMode ? "*" : locationId,
         costPaisa,
         minStockMilli,
       });
@@ -480,21 +543,23 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
     if (withColor.length && withColor.length !== rows.length) {
       errs.push("Some rows of this product have a color and some don't. Give every row a color, or none.");
     }
-    // Each row is one (color, location) of the product — the same pair twice is a
-    // repeat. Different locations are fine (client C): Shop row + Warehouse row.
+    // Row mode: each row is one (color, location) of the product — the same pair
+    // twice is a repeat; different locations are fine (Shop row + Warehouse row).
+    // Column mode: a row already covers every location, so the same color twice
+    // is a repeat.
     const seen = new Map<string, number>();
     for (const r of rows) {
-      const k = `${lower(r.color)}\u0001${r.locationId}`;
+      const k = `${lower(r.color)}\u0001${r.locKey}`;
       const before = seen.get(k);
       if (before === undefined) {
         seen.set(k, r.line);
         continue;
       }
-      const where = locationName.get(r.locationId) ?? "Shop";
+      const where = r.locKey === "*" ? "" : ` in ${locationName.get(r.locKey) ?? "Shop"}`;
       errs.push(
         r.color
-          ? `Color ${r.color} appears twice for this product in ${where} (rows ${before} and ${r.line}).`
-          : `The same product appears twice in ${where} (rows ${before} and ${r.line}). Give each row a different color or location, or remove the repeat.`
+          ? `Color ${r.color} appears twice for this product${where} (rows ${before} and ${r.line}).`
+          : `The same product appears twice${where} (rows ${before} and ${r.line}). Give each row a different color${columnMode ? "" : " or location"}, or remove the repeat.`
       );
     }
     // Product-wide values may be left blank on extra rows, but must not disagree.
@@ -543,11 +608,10 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
       specification,
       costPaisa,
       minStockMilli,
-      stock: rows.map((r) => ({
-        color: r.color ? colorRef(r.color) : null,
-        locationId: r.locationId,
-        openingMilli: r.openingMilli,
-      })),
+      stock: rows.flatMap((r) => {
+        const color = r.color ? colorRef(r.color) : null;
+        return r.stocks.map((s) => ({ color, locationId: s.locationId, openingMilli: s.milli }));
+      }),
     });
     for (const r of rows) results.set(r.line, { line: r.line, status: "new", messages: [] });
   }

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import writeExcelFile from "write-excel-file/node";
 import { readSheet } from "read-excel-file/node";
 import { toSheet, parseCsv, templateSheets, problemRowsSheet, cellText } from "../src/lib/sheet-file.ts";
-import { planImport, EXCEL_DATE_MARK, TEMPLATE_FIELDS, type Catalog } from "../src/lib/product-import.ts";
+import { planImport, EXCEL_DATE_MARK, templateHeaders, type Catalog } from "../src/lib/product-import.ts";
 
 let failures = 0;
 let checks = 0;
@@ -36,7 +36,7 @@ const catalog: Catalog = {
   categories: [{ id: "c_wire", name: "Wire", unitId: "u_m" }],
   brands: [],
   colors: [],
-  locations: [{ id: "loc_shop", name: "Shop" }],
+  locations: [{ id: "loc_shop", name: "Shop" }, { id: "loc_wh", name: "Warehouse" }],
   products: [],
 };
 
@@ -114,7 +114,8 @@ try {
     });
     await writeExcelFile(sheets).toFile(path);
     const first = toSheet(await read(path)); // the page reads the FIRST sheet
-    check("template: first sheet has exactly the template columns", first.headers.join() === TEMPLATE_FIELDS.join(), first.headers);
+    check("template: first sheet has exactly the template columns", first.headers.join() === templateHeaders(["Shop", "Warehouse"]).join() && first.headers.includes("Warehouse stock"), first.headers);
+    check("template: only complaint is 'no product rows' (Warehouse stock column recognised)", planImport(first, catalog).fileErrors.length === 1, planImport(first, catalog).fileErrors);
     check("template: no example rows on the Products sheet", first.rows.every((r) => r.cells.every((c) => !c.trim())), first.rows);
     const plan = planImport(first, catalog);
     check("template: every column recognised", plan.ignoredColumns.length === 0, plan.ignoredColumns);

@@ -125,7 +125,8 @@ To add a single product instead, go to **Products / Stock** → **+ New product*
 - **Specification** — e.g. `670W, 11000 rpm`. Shown on the products list and searchable; not
   printed on bills, to keep bill lines short.
 - **Low-stock alert level** — when stock falls to this number, the system warns you
-- **Opening stock** — how many you have **right now** on the shelf (per color, if it has colors)
+- **Opening stock** — how many you have **right now** (per color, if it has colors). With more
+  than one stock location there's a box for each place — e.g. **Shop 50**, **Warehouse 500**.
 - **Cost (Rs)** — what one unit costs you *(Owner only; you can leave it 0 and it will be set
   automatically the first time you record a purchase)*
 
@@ -197,9 +198,12 @@ Tap **+ New product** — see [Step 3 above](#step-3--enter-your-products).
    - **Your lists** — the units, categories, brands, colors and locations you already have, so
      you spell them the same way.
 2. Fill the **Products** sheet. Only **category** is required. **unit** is only needed for a
-   category you don't have yet. **location** says where the opening stock is — leave it blank
-   for Shop. Stock in two places = two rows (one with *Shop*, one with *Warehouse*). A location
-   that doesn't exist yet is a Problem — add it under Categories first.
+   category you don't have yet. Opening stock goes in a **column per location** — *Shop stock*,
+   *Warehouse stock* … — on the same row: e.g. 50 under *Shop stock* and 500 under *Warehouse
+   stock*. Leave a column blank if there's none there. A column for a location that doesn't
+   exist (or a typo like *Warehous stock*) stops the upload — add the location under Categories
+   first, or fix the column name. *(Older files with one `location` column and an
+   `opening_stock` column, one row per place, still work.)*
 3. Tap **Upload .xlsx or .csv** and choose your file. **Nothing is saved yet.** Every row is
    checked and shown as:
    - **New** — will be added
@@ -255,7 +259,8 @@ Once you add a second location (Categories → Stock locations), these choices a
 | **Purchases** | **Receive into** — where the goods arrive | Shop |
 | **Returns** | **Goods go back into** | Shop |
 | **Changing stock by hand** | which location the change is in | the Location chip you're viewing |
-| **Excel import** | the **location** column | Shop (blank) |
+| **New product** | an opening-stock box per location (per color, if it has colors) | — |
+| **Excel import** | a stock column per location (*Shop stock*, *Warehouse stock*) | — |
 
 **Moving stock — Transfers.** Go to **Transfers** → **+ New transfer**, pick **Move from** and
 **To**, and add the products. The stock shown is what's in the "from" place — you can't move

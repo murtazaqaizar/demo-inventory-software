@@ -4,7 +4,8 @@ import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
-import { PRODUCT_BRAND, PRODUCT_INCLUDE, UNIT_FIELDS, nextProductCode } from "@/lib/products";
+import { PRODUCT_BRAND, PRODUCT_INCLUDE, UNIT_FIELDS, listLocations, nextProductCode } from "@/lib/products";
+import { readOpenings } from "@/lib/opening-stock";
 import { productLabel } from "@/lib/product-label";
 import { requireUserApi, requireOwnerApi } from "@/lib/guards";
 import { rupeesToPaisa } from "@/lib/money";
@@ -31,7 +32,6 @@ const productFields = {
 
 const productSchema = z.object({
   ...productFields,
-  initialStock: qtyText,
   initialCostRs: z.coerce.number().min(0).default(0),
 });
 
@@ -119,18 +119,17 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
     const unit = await unitForCategory(categoryId);
     const colorIds = await chosenColorIds(formData);
 
-    // With colors, opening stock is entered per color ("opening_<colorId>");
-    // without, it's the single opening-stock field.
-    const openings: { colorId: string | null; qtyMilli: number }[] = colorIds.length
-      ? colorIds.map((id) => {
-          const v = String(formData.get(`opening_${id}`) ?? "").trim();
-          return { colorId: id, qtyMilli: v ? toMilli(v) : 0 };
-        })
-      : [{ colorId: null, qtyMilli: d.initialStock }];
+    // Opening stock: one box per color (or one, without colors) per location
+    // (client C: "50 in the shop, 500 in the warehouse"). See src/lib/opening-stock.ts.
+    const locations = await listLocations();
+    const locationName = new Map(locations.map((l) => [l.id, l.name]));
+    const openings = readOpenings((n) => formData.get(n) as string | null, colorIds, locations.map((l) => l.id)).map((o) => ({
+      ...o,
+      qtyMilli: toMilli(o.text),
+    }));
     for (const o of openings) {
-      if (!o.qtyMilli) continue;
-      const e = qtyError(o.qtyMilli, unit);
-      if (e) return { ok: false, error: `Opening stock: ${e}` };
+      const e = qtyError(o.qtyMilli, unit, { allowZero: true });
+      if (e) return { ok: false, error: `Opening stock${locations.length > 1 ? ` in ${locationName.get(o.locationId)}` : ""}: ${e}` };
     }
     const minErr = qtyError(d.minStock, unit, { allowZero: true });
     if (minErr) return { ok: false, error: `Low-stock level: ${minErr}` };
@@ -164,6 +163,7 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
                   type: "ADJUST" as const,
                   qtyMilli: o.qtyMilli,
                   colorId: o.colorId,
+                  locationId: o.locationId,
                   unitCostPaisa: rupeesToPaisa(d.initialCostRs),
                   reason: "Opening stock count",
                 })),

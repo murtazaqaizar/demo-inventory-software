@@ -4,7 +4,7 @@
 // Node build. The page (products/import/import-client.tsx) does the one
 // browser-only step — calling read-excel-file/browser — and hands the cells here.
 
-import { EXCEL_DATE_MARK, TEMPLATE_FIELDS, type RowResult, type Sheet } from "@/lib/product-import";
+import { EXCEL_DATE_MARK, templateHeaders, type RowResult, type Sheet } from "@/lib/product-import";
 
 /** A cell as read-excel-file returns it (numbers kept as their exact text). */
 export type RawCell = string | number | boolean | Date | null | undefined;
@@ -95,25 +95,33 @@ const widths = (...w: number[]) => w.map((width) => ({ width }));
  * mistake would be imported as real products.
  */
 export function templateSheets(lists: ShopLists): OutSheet[] {
+  const locs = lists.locations.length ? lists.locations : ["Shop"];
+  const headers = templateHeaders(locs);
+  // Example rows by column name, so they line up whatever the shop's locations are:
+  // the first location gets one figure, the second (if any) another.
+  const example = (v: Record<string, string>, stock: [string, string?]) =>
+    headers.map((h) => {
+      const i = locs.findIndex((l) => `${l} stock` === h);
+      return i === 0 ? stock[0] : i === 1 ? (stock[1] ?? "") : i > 1 ? "" : (v[h] ?? "");
+    });
+  const stockCols = locs.map((l) => `"${l} stock"`).join(", ");
   const howTo: (string | null)[][] = [
     ["How to fill the Products sheet"],
     [],
-    ["• One row per product. A product that comes in several colors gets ONE ROW PER COLOR, each with that color's stock."],
+    ["• One row per product. A product that comes in several colors gets ONE ROW PER COLOR."],
     ["• category is required — it is the product's name (Grinder, Cutting Disc, Wire…)."],
     ["• unit is only needed for a NEW category. Use a unit from the 'Your lists' sheet."],
+    [`• Opening stock goes in the column for where it is: ${stockCols}. Leave a column blank if there's none there.`],
     ["• New categories, brands and colors are created for you. New units and locations are not — add them in the app first."],
-    ["• location is where the opening stock is (Shop, Warehouse…). Blank = Shop. Stock in two places = one row per place."],
     ["• Products that already exist are skipped, never changed."],
     ["• Sizes like 7/29 or 4/1: format the size column as Text first, or Excel turns them into dates."],
     ["• Leave the first row (the column names) as it is."],
     [],
     ["Example rows (copy the pattern to the Products sheet — these are not imported):"],
-    [...TEMPLATE_FIELDS],
-    // Same order as TEMPLATE_FIELDS: … specification, location, opening_stock, cost_rs, low_stock
-    ["Grinder", "Piece", "Bosch", "GWS 600", "4 inch", "", "", "670W, 11000 rpm", "", "12", "8500", "2"],
-    ["Grinder", "Piece", "Bosch", "GWS 600", "4 inch", "", "", "670W, 11000 rpm", "Warehouse", "30", "8500", "2"],
-    ["Pipe", "Meter", "Dadex", "", "1 inch", "Class B", "Red", "", "", "120", "90", "20"],
-    ["Pipe", "Meter", "Dadex", "", "1 inch", "Class B", "Blue", "", "", "60", "90", "20"],
+    headers,
+    example({ category: "Grinder", unit: "Piece", brand: "Bosch", model: "GWS 600", size: "4 inch", specification: "670W, 11000 rpm", cost_rs: "8500", low_stock: "2" }, ["50", "500"]),
+    example({ category: "Pipe", unit: "Meter", brand: "Dadex", size: "1 inch", variant: "Class B", color: "Red", cost_rs: "90", low_stock: "20" }, ["120", "900"]),
+    example({ category: "Pipe", unit: "Meter", brand: "Dadex", size: "1 inch", variant: "Class B", color: "Blue", cost_rs: "90", low_stock: "20" }, ["60"]),
   ];
   const longest = Math.max(
     lists.units.length,
@@ -143,8 +151,13 @@ export function templateSheets(lists: ShopLists): OutSheet[] {
     ]);
   }
   return [
-    { sheet: "Products", data: [[...TEMPLATE_FIELDS]], columns: widths(18, 10, 16, 14, 12, 14, 12, 30, 14, 14, 10, 10), stickyRowsCount: 1 },
-    { sheet: "How to fill", data: howTo, columns: widths(18, 10, 12, 12, 10, 10, 8, 18, 12, 14, 10, 10) },
+    {
+      sheet: "Products",
+      data: [headers],
+      columns: widths(18, 10, 16, 14, 12, 14, 12, 30, ...locs.map(() => 16), 10, 10),
+      stickyRowsCount: 1,
+    },
+    { sheet: "How to fill", data: howTo, columns: widths(18, 10, 12, 12, 10, 10, 8, 18, ...locs.map(() => 16), 10, 10) },
     { sheet: "Your lists", data: yourLists, columns: widths(20, 12, 3, 20, 14, 3, 20, 3, 16, 3, 16), stickyRowsCount: 1 },
   ];
 }

@@ -3,6 +3,14 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Opening stock per location (2026-12-01)
+
+- **New product**: with more than one stock location, opening stock has a box per place —
+  e.g. Shop 50 and Warehouse 500 — saved together as the opening count.
+- **Excel import**: the template now has a stock column per location (*Shop stock*,
+  *Warehouse stock*), so one row holds the stock for every place. Older files using a
+  `location` column still work.
+
 ## Stock in more than one place: Shop, Warehouse… (2026-11-30)
 
 - **Stock locations** (Owner): add your warehouse — or any other place you keep stock — under

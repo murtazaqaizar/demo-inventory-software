@@ -7,6 +7,8 @@ import { createProduct, updateProduct, type ActionResult } from "../actions";
 import { Button, FieldError, Input, Label, Panel, Select, numInputClass } from "@/components/ui";
 import { PIECE, qtyStep, unitShort, type Unit } from "@/lib/qty";
 import { Swatch, type ColorOption } from "@/components/color-select";
+import { SHOP_LOCATION_ID, type LocationRef } from "@/lib/locations";
+import { openingField } from "@/lib/opening-stock";
 
 export type CategoryOption = { id: string; name: string; unit: Unit };
 export type BrandOption = { id: string; name: string };
@@ -31,12 +33,15 @@ export function ProductForm({
   brands,
   colors,
   initial,
+  locations = [],
 }: {
   canSeeCost: boolean;
   categories: CategoryOption[];
   brands: BrandOption[];
   colors: ColorOption[];
   initial?: ProductInitial;
+  /** Stock locations (client C). Opening stock gets a box per location. */
+  locations?: LocationRef[];
 }) {
   const router = useRouter();
   const editing = !!initial;
@@ -53,6 +58,8 @@ export function ProductForm({
   const toggleColor = (id: string) =>
     setColorIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   const short = unitShort(unit);
+  const locs: LocationRef[] = locations.length ? locations : [{ id: SHOP_LOCATION_ID, name: "Shop" }];
+  const multiLoc = locs.length > 1;
 
   useEffect(() => {
     if (state.ok) router.push("/products");
@@ -207,44 +214,48 @@ export function ProductForm({
             controls on the Products page, not here. */}
         {!editing ? (
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-            <div>
-              {picked.length === 0 ? (
-                <>
-                  <Label htmlFor="initialStock">Opening stock ({short})</Label>
-                  <Input
-                    id="initialStock"
-                    name="initialStock"
-                    type="number"
-                    min={0}
-                    step={qtyStep(unit)}
-                    defaultValue={0}
-                    className={numInputClass}
-                  />
-                </>
-              ) : (
-                <fieldset className="space-y-2">
-                  <legend className="mb-1.5 block text-[13px] font-medium text-ink-muted">
-                    Opening stock per color ({short})
-                  </legend>
-                  {picked.map((c) => (
-                    <div key={c.id} className="flex items-center gap-2">
-                      <label htmlFor={`opening_${c.id}`} className="flex w-28 items-center gap-1.5 text-[15px] text-ink">
+            {/* Opening stock: a row per color (one row without colors) × a box per
+                location (client C). With only Shop it's one box per color, as before.
+                Field names come from openingField() so the server reads the same ones. */}
+            <div className={multiLoc ? "sm:col-span-2" : ""}>
+              <fieldset className="space-y-2">
+                <legend className="mb-1.5 block text-[13px] font-medium text-ink-muted">
+                  {picked.length ? "Opening stock per color" : "Opening stock"} ({short})
+                  {multiLoc && " — in each location"}
+                </legend>
+                {multiLoc && (
+                  <div className="flex items-center gap-2 text-[13px] text-ink-muted">
+                    {picked.length > 0 && <span className="w-28" />}
+                    {locs.map((l) => (
+                      <span key={l.id} className="w-[120px]">
+                        {l.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {(picked.length ? picked : [null]).map((c) => (
+                  <div key={c?.id ?? "none"} className="flex flex-wrap items-center gap-2">
+                    {c && (
+                      <span className="flex w-28 items-center gap-1.5 text-[15px] text-ink">
                         <Swatch hex={c.hex} size={12} />
                         {c.name}
-                      </label>
+                      </span>
+                    )}
+                    {locs.map((l) => (
                       <Input
-                        id={`opening_${c.id}`}
-                        name={`opening_${c.id}`}
+                        key={l.id}
+                        name={openingField(c?.id ?? null, l.id)}
+                        aria-label={`Opening stock${c ? ` of ${c.name}` : ""} in ${l.name}`}
                         type="number"
                         min={0}
                         step={qtyStep(unit)}
                         defaultValue={0}
-                        className={numInputClass}
+                        className={`${numInputClass} ${multiLoc ? "w-[120px]" : ""}`}
                       />
-                    </div>
-                  ))}
-                </fieldset>
-              )}
+                    ))}
+                  </div>
+                ))}
+              </fieldset>
               {unit.decimals && (
                 <p className="mt-1.5 text-[13px] text-ink-muted">
                   Total length, e.g. 200 rolls × 80 m = 16000.
