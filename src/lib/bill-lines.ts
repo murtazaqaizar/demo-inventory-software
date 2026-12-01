@@ -7,6 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { rupeesToPaisa } from "@/lib/money";
 import { PRODUCT_INCLUDE, unitsById } from "@/lib/products";
 import { colorsOf, lineColorError } from "@/lib/variants";
+import { productLabel } from "@/lib/product-label";
 import { PIECE, lineAmount, qtyError, toMilli, unitOf } from "@/lib/qty";
 import type { SaleLine } from "@/lib/billing-effects";
 
@@ -46,11 +47,12 @@ export async function buildLines(
       const product = byId.get(it.productId);
       if (!product) return { error: "Unknown product on a line." };
       const unit = unitOf(product);
+      const label = productLabel(product);
       const e = qtyError(qtyMilli, unit);
-      if (e) return { error: `${product.name}: ${e}` };
+      if (e) return { error: `${label}: ${e}` };
       const colors = colorsOf(product);
       const colorId = it.colorId || null;
-      const ce = lineColorError(product.name, colors.map((c) => c.id), colorId);
+      const ce = lineColorError(label, colors.map((c) => c.id), colorId);
       if (ce) return { error: ce };
       const colorName = colors.find((c) => c.id === colorId)?.name;
       lines.push({
@@ -62,7 +64,7 @@ export async function buildLines(
         ratePaisa,
         unitCostPaisa: product.latestCostPaisa,
         isSample: it.isSample,
-        name: colorName ? `${product.name} (${colorName})` : product.name,
+        name: productLabel(product, colorName),
       });
     } else {
       if (!it.description) return { error: "A custom item needs a name." };

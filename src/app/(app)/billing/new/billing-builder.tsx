@@ -636,7 +636,7 @@ export function BillingBuilder({
           <p className="text-[15px] font-semibold text-bad">Not enough stock</p>
           <ul className="mt-1 list-disc pl-5 text-[15px] text-bad">
             {shortStock.map((s) => (
-              <li key={s.name}>
+              <li key={`${s.productId}:${s.colorId ?? ""}`}>
                 {s.name}: asking for {formatQtyUnit(s.requested, s.unit)}, only{" "}
                 <strong>{formatQtyUnit(s.available, s.unit)}</strong> {chooseLocation ? `in ${s.location}` : "in stock"}
                 {s.elsewhere.length > 0 && (

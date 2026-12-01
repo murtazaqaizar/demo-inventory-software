@@ -41,7 +41,8 @@ export default async function EditProductPage({
           colorIds: product.colors.map((c) => c.colorId),
           categoryId: product.categoryId,
           minStock: fromMilli(product.minStockMilli),
-          latestCostRs: product.latestCostPaisa / 100,
+          // Staff never see cost, so it isn't sent to their browser at all.
+          latestCostRs: user.role === "OWNER" ? product.latestCostPaisa / 100 : 0,
         }}
       />
     </div>

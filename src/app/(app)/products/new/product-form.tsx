@@ -241,18 +241,30 @@ export function ProductForm({
                         {c.name}
                       </span>
                     )}
-                    {locs.map((l) => (
-                      <Input
-                        key={l.id}
-                        name={openingField(c?.id ?? null, l.id)}
-                        aria-label={`Opening stock${c ? ` of ${c.name}` : ""} in ${l.name}`}
-                        type="number"
-                        min={0}
-                        step={qtyStep(unit)}
-                        defaultValue={0}
-                        className={`${numInputClass} ${multiLoc ? "w-[120px]" : ""}`}
-                      />
-                    ))}
+                    {locs.map((l) => {
+                      const box = (
+                        <Input
+                          key={l.id}
+                          name={openingField(c?.id ?? null, l.id)}
+                          aria-label={`Opening stock${c ? ` of ${c.name}` : ""} in ${l.name}`}
+                          type="number"
+                          min={0}
+                          step={qtyStep(unit)}
+                          defaultValue={0}
+                          className={numInputClass}
+                        />
+                      );
+                      // Input always carries w-full, so a width class on it can lose to
+                      // that. A fixed-width wrapper sizes each box to sit under its
+                      // location name in the header row above.
+                      return multiLoc ? (
+                        <div key={l.id} className="w-[120px] shrink-0">
+                          {box}
+                        </div>
+                      ) : (
+                        box
+                      );
+                    })}
                   </div>
                 ))}
               </fieldset>

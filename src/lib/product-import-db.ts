@@ -12,6 +12,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { TX_OPTIONS } from "@/lib/tx";
+import { formatProductCode, lastProductNumber } from "@/lib/products";
 import type { Catalog, ImportPlan, Ref } from "@/lib/product-import";
 import type { Prisma } from "@/generated/prisma/client";
 
@@ -253,18 +254,13 @@ function writePlan(plan: ImportPlan, meta: ImportMeta, rehearse: boolean): Promi
       // 2. Product codes: read the last PRD-number once, then count up. (Same scheme
       //    as nextProductCode; a code taken meanwhile fails the unique index and
       //    rolls everything back rather than skipping a number silently.)
-      const last = await tx.product.findFirst({
-        where: { code: { startsWith: "PRD-" } },
-        orderBy: { code: "desc" },
-        select: { code: true },
-      });
-      let n = last ? parseInt(last.code.replace("PRD-", ""), 10) || 0 : 0;
+      let n = await lastProductNumber(tx);
       const rows = plan.products.map((p) => {
         const categoryId = idOf(p.category, "category");
         return {
           plan: p,
           data: {
-            code: `PRD-${String(++n).padStart(4, "0")}`,
+            code: formatProductCode(++n),
             name: catName.get(categoryId)!,
             categoryId,
             brandId: p.brand ? idOf(p.brand, "brand") : null,

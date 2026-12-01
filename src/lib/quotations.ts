@@ -37,7 +37,9 @@ export function quotationSeed(q: QuoteForSeed, date?: string): BillSeed {
       unit: it.unit,
       qty: fromMilli(it.qtyMilli),
       rateRs: it.ratePaisa / 100,
-      costRs: it.unitCostPaisa / 100,
+      // Cost goes to the browser only for custom lines (typed in by the user).
+      // A stock line's cost is the owner's, and staff open these pages.
+      costRs: it.productId ? 0 : it.unitCostPaisa / 100,
       isSample: it.isSample,
     })),
     payments: q.payments.map((p) => ({

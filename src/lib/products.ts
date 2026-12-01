@@ -1,16 +1,26 @@
 import { prisma } from "@/lib/prisma";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
+import type { Prisma } from "@/generated/prisma/client";
 
 // Auto product code (spec feature 2): PRD-0001, PRD-0002, ... No barcode hardware;
 // codes are generated and picked on screen.
+//
+// The highest number is found numerically in SQL. Sorting the code text instead
+// breaks at PRD-10000: as text "PRD-9999" > "PRD-10000", so the next code would
+// be PRD-10000 again and every new product would fail the unique index.
+export async function lastProductNumber(
+  db: Pick<Prisma.TransactionClient, "$queryRaw"> = prisma
+): Promise<number> {
+  const rows = await db.$queryRaw<{ n: number | null }[]>`
+    SELECT MAX(CAST(SUBSTRING("code" FROM 5) AS BIGINT))::int AS n
+    FROM "Product" WHERE "code" ~ '^PRD-[0-9]{1,9}$'`;
+  return rows[0]?.n ?? 0;
+}
+
+export const formatProductCode = (n: number) => `PRD-${String(n).padStart(4, "0")}`;
+
 export async function nextProductCode(): Promise<string> {
-  const last = await prisma.product.findFirst({
-    where: { code: { startsWith: "PRD-" } },
-    orderBy: { code: "desc" },
-    select: { code: true },
-  });
-  const lastNum = last ? parseInt(last.code.replace("PRD-", ""), 10) || 0 : 0;
-  return `PRD-${String(lastNum + 1).padStart(4, "0")}`;
+  return formatProductCode((await lastProductNumber()) + 1);
 }
 
 // Categories are their own records (client B feedback, 2026-10-06): each one sets

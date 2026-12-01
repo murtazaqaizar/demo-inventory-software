@@ -55,7 +55,9 @@ export default async function EditBillPage({
             unit: it.unit,
             qty: fromMilli(it.qtyMilli),
             rateRs: it.ratePaisa / 100,
-            costRs: it.unitCostPaisa / 100,
+            // Cost goes to the browser only for custom lines (typed in by the
+            // user). A stock line's cost is the owner's, and staff open this page.
+            costRs: it.productId ? 0 : it.unitCostPaisa / 100,
             isSample: it.isSample,
           })),
           payments: invoice.payments.map((p) => ({ method: p.method as "CASH" | "CHEQUE" | "ONLINE", amountRs: p.amountPaisa / 100 })),

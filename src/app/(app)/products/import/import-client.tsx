@@ -13,7 +13,7 @@
 import { useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { Badge, Button, Panel, PanelHeader, tableClass, tdClass, thClass, rowClass } from "@/components/ui";
-import { fieldOf, locationStockColumn, type Field, type ImportPlan, type RowStatus, type Sheet } from "@/lib/product-import";
+import { EXCEL_DATE_MARK, fieldOf, locationStockColumn, type Field, type ImportPlan, type RowStatus, type Sheet } from "@/lib/product-import";
 import { parseCsv, problemRowsSheet, templateSheets, toSheet, type OutSheet, type ShopLists } from "@/lib/sheet-file";
 import type { ImportResult } from "@/lib/product-import-db";
 import { previewImport, runImport } from "./actions";
@@ -228,7 +228,10 @@ export function ImportClient({
 
   // --- 2/3. Preview -----------------------------------------------------------
   const col = Object.fromEntries(sheet.headers.map((h, i) => [fieldOf(h), i])) as Partial<Record<Field, number>>;
-  const get = (cells: string[], f: Field) => (col[f] === undefined ? "" : (cells[col[f]!] ?? "").trim());
+  // A date cell carries an internal marker (EXCEL_DATE_MARK) for the checker; show
+  // just the date Excel made of it, the way the problem-rows download already does.
+  const get = (cells: string[], f: Field) =>
+    col[f] === undefined ? "" : (cells[col[f]!] ?? "").replace(EXCEL_DATE_MARK, "").trim();
   // Per-location stock columns ("Shop stock", "Warehouse stock"), recognised the
   // same way the rules recognise them.
   const locCols = sheet.headers
