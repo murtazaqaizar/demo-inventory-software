@@ -270,7 +270,13 @@ export default async function ProductsPage({
                       </td>
                       <td className={tdClass} data-label="Product">
                         <div className="text-right sm:text-left">
-                          <div className="font-medium text-ink">{p.name}</div>
+                          <Link
+                            href={`/products/${p.id}/ledger${picked ? `?location=${picked.id}` : ""}`}
+                            className="block font-medium text-ink hover:underline"
+                            title="Stock ledger"
+                          >
+                            {p.name}
+                          </Link>
                           <div className="text-[13px] text-ink-muted">{productDetails(p)}</div>
                           {p.specification && (
                             <div className="text-[13px] text-ink-faint">{p.specification}</div>
@@ -308,6 +314,7 @@ export default async function ProductsPage({
                       </td>
                       <td className={`${tdClass} text-right`} data-label="Actions">
                         <RowMenu>
+                          <Link href={`/products/${p.id}/ledger${picked ? `?location=${picked.id}` : ""}`}>Stock ledger</Link>
                           <Link href={`/products/${p.id}/edit`}>Edit product</Link>
                           {owner && (
                             <DeleteButton action={deleteProduct} hidden={{ productId: p.id }} />
