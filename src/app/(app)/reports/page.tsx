@@ -2,7 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { PRODUCT_BRAND, PRODUCT_UNIT, listLocations } from "@/lib/products";
 import { productLabel } from "@/lib/product-label";
 import { formatQty, formatQtyTotals, formatQtyUnit, lineAmount, unitOf } from "@/lib/qty";
-import { requireOwnerPage } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { getIncomeStatement, resolvePeriod } from "@/lib/reports";
 import { getLocationStockMap, getStockMap } from "@/lib/stock";
 import { formatPKR } from "@/lib/money";
@@ -24,7 +24,7 @@ export default async function ReportsPage({
 }: {
   searchParams: Promise<{ month?: string; year?: string }>;
 }) {
-  await requireOwnerPage();
+  await requirePage("reports");
   const sp = await searchParams;
   const period = resolvePeriod(sp);
   const { statement, perProduct } = await getIncomeStatement(period.from, period.to);

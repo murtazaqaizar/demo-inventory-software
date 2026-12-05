@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
-import { requireOwnerApi } from "@/lib/guards";
+import { requirePermApi } from "@/lib/guards";
 import { rupeesToPaisa } from "@/lib/money";
 
 export type ActionResult = { ok: boolean; error?: string };
@@ -21,7 +21,7 @@ const chequeSchema = z.object({
 
 export async function createCheque(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requireOwnerApi();
+    await requirePermApi("cheques");
     const parsed = chequeSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const d = parsed.data;
@@ -53,7 +53,7 @@ const statusSchema = z.object({
 // bank account (received = inflow, issued = outflow). BOUNCE moves nothing.
 export async function setChequeStatus(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requireOwnerApi();
+    await requirePermApi("cheques");
     const parsed = statusSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: "Invalid input" };
     const { chequeId, status, destination } = parsed.data;

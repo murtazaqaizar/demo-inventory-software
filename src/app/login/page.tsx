@@ -42,7 +42,9 @@ export default async function LoginPage({
 
         {error && (
           <p className="rounded-control border border-bad/30 bg-bad-soft px-3.5 py-2.5 text-[15px] text-bad">
-            Invalid username or password.
+            {error === "inactive"
+              ? "This login has been switched off. Ask the owner, or sign in with another login."
+              : "Invalid username or password."}
           </p>
         )}
 

@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
-import { requireUserApi } from "@/lib/guards";
+import { requirePermApi } from "@/lib/guards";
 import { rupeesToPaisa, formatPKR } from "@/lib/money";
 import { PRODUCT_INCLUDE, unitsById } from "@/lib/products";
 import { colorsOf, lineColorError } from "@/lib/variants";
@@ -44,7 +44,7 @@ const schema = z.object({
 // ledger was left wrong.
 export async function createReturn(input: unknown): Promise<ReturnResult> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("returns");
     const parsed = schema.safeParse(input);
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
     const d = parsed.data;

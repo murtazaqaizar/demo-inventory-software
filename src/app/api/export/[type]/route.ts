@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { fromMilli, lineAmount, unitOf, unitShort } from "@/lib/qty";
-import { requireOwnerApi, ForbiddenError } from "@/lib/guards";
+import { requirePermApi, ForbiddenError } from "@/lib/guards";
 import { getAging, sumLines, getCustomerLedgers, getLaterPaidByInvoice } from "@/lib/receivables";
 import { getColorStockMap, getLocationStockMap, getStockMap } from "@/lib/stock";
 import { locStockKey } from "@/lib/locations";
@@ -30,7 +30,7 @@ export async function GET(
   ctx: { params: Promise<{ type: string }> }
 ) {
   try {
-    await requireOwnerApi();
+    await requirePermApi("reports");
   } catch (e) {
     if (e instanceof ForbiddenError) return Response.json({ error: e.message }, { status: 403 });
     throw e;
@@ -142,13 +142,13 @@ export async function GET(
         include: { customer: true, items: true, payments: true },
       });
       const laterPaid = await getLaterPaidByInvoice();
-      rows = [["Bill #", "Date", "Customer", "Status", "Total (Rs)", "Paid (Rs)", "Owing (Rs)"]];
+      rows = [["Bill #", "Old bill #", "Date", "Customer", "Status", "Total (Rs)", "Paid (Rs)", "Owing (Rs)"]];
       for (const i of invoices) {
         const total = sumLines(i.items);
         const paid = i.payments.reduce((s, p) => s + p.amountPaisa, 0) + (laterPaid.get(i.id) ?? 0);
         rows.push([
-          i.number, i.date.toISOString().slice(0, 10), i.customer.name, i.status,
-          rs(total), rs(paid), rs(i.status === "VOIDED" ? 0 : total - paid),
+          i.number, i.oldBillNo ?? "", i.date.toISOString().slice(0, 10), i.customer.name, i.status,
+          rs(total), rs(paid), rs(i.status !== "ACTIVE" ? 0 : total - paid), // VOIDED and RECORD charge nobody
         ]);
       }
       break;

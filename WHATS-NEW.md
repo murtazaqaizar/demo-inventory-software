@@ -3,6 +3,24 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Staff permissions, old bills, stock ledger by brand (2026-12-05)
+
+- **Staff permissions** (Owner): on **Users**, tick which pages each staff login can open —
+  Billing, Purchases, Reports, Cash & Bank and the rest — plus **See cost prices & profit**.
+  Unticked pages leave the menu and are refused by the system. Existing staff keep exactly what
+  they had. Changes (and switching a login off) apply on the person's next click.
+- **Old bills**: Billing → **+ Old bill** types in a paper bill from before the system. It takes
+  nothing out of stock. Choose **Counts in accounts** (customer balance and reports, like a
+  normal bill) or **Record only** (kept for reference, counts nowhere). The paper's bill number
+  is saved, shown as **OLD** in the list, and searchable.
+- **Import old bills from Excel**: Billing → **Import old bills**. One row per item, rows with the
+  same old bill number make one bill. New customers are added for you, unmatched product codes
+  become free-text lines, and bills already entered are skipped. Check the preview, then Import;
+  **Undo** removes a wrong file.
+- **Stock ledger by brand and model**: Stock → **Stock ledger**. Pick a brand, then a model or
+  product, location and dates: a summary per product, then each product's in/out history with a
+  running balance. Prints on the letterhead.
+
 ## Opening stock per location (2026-12-01)
 
 - **New product**: with more than one stock location, opening stock has a box per place —

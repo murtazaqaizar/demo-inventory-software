@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { PRODUCT_BRAND } from "@/lib/products";
 import { productDetails } from "@/lib/product-label";
 import { docTitle } from "@/lib/doc-title";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { formatPKR } from "@/lib/money";
 import { formatQtyUnit } from "@/lib/qty";
 import { getLaterPaidByInvoice, lineTotal, sumLines } from "@/lib/receivables";
@@ -24,7 +24,7 @@ export default async function InvoicePrintPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requireUser();
+  await requirePage("billing");
   const { id } = await params;
 
   const settings = await getBusinessSettings();
@@ -44,7 +44,9 @@ export default async function InvoicePrintPage({
     invoice.status === "ACTIVE"
       ? ((await getLaterPaidByInvoice([invoice.customerId])).get(invoice.id) ?? 0)
       : 0;
-  const owing = total - paid - paidLater;
+  // A record-only old bill charges nobody, so it shows no balance.
+  const record = invoice.status === "RECORD";
+  const owing = record ? 0 : total - paid - paidLater;
 
   const waText = `Assalam-o-Alaikum ${invoice.customer.name}, here is your invoice #${invoice.number} from ${settings.name} for ${formatPKR(total)}${
     owing > 0 ? ` (balance ${formatPKR(owing)})` : ""
@@ -81,6 +83,9 @@ export default async function InvoicePrintPage({
           <div className="text-right">
             <p className="text-lg font-semibold">INVOICE</p>
             <p className="text-sm">#{invoice.number}</p>
+            {invoice.isOld && invoice.oldBillNo && (
+              <p className="text-xs text-ink-muted">Old bill no. {invoice.oldBillNo}</p>
+            )}
             {/* The letterhead has its own Date rule; printing a second date
                 here would just contradict it. */}
             {!dateFieldOf(settings) && (
@@ -106,7 +111,9 @@ export default async function InvoicePrintPage({
           </div>
           <div className="text-right">
             <p className="text-ink-muted">Payment</p>
-            {invoice.payments.length === 0 ? (
+            {record ? (
+              <p className="font-medium">—</p>
+            ) : invoice.payments.length === 0 ? (
               <p className="font-medium">UDHAAR</p>
             ) : (
               invoice.payments.map((p) => (

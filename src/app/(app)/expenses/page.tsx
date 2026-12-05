@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { requireOwnerPage } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { formatPKR } from "@/lib/money";
 import {
   EmptyState,
@@ -22,7 +22,7 @@ export default async function ExpensesPage({
 }: {
   searchParams: Promise<{ group?: string }>;
 }) {
-  await requireOwnerPage();
+  await requirePage("expenses");
 
   const sp = await searchParams;
   const group = sp.group === "cat" ? "cat" : "month";

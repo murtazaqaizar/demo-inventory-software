@@ -7,7 +7,8 @@ import { safeAction } from "@/lib/action-errors";
 import { PRODUCT_BRAND, PRODUCT_INCLUDE, UNIT_FIELDS, listLocations, nextProductCode } from "@/lib/products";
 import { readOpenings } from "@/lib/opening-stock";
 import { productLabel } from "@/lib/product-label";
-import { requireUserApi, requireOwnerApi } from "@/lib/guards";
+import { requireOwnerApi, requirePermApi } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
 import { PIECE, formatQtyUnit, qtyError, toMilli, unitOf, type Unit } from "@/lib/qty";
@@ -109,7 +110,7 @@ function clean(s: string | undefined) {
 
 export async function createProduct(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requireUserApi(); // staff may add products/stock
+    await requirePermApi("products"); // staff may add products/stock
     const parsed = productSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) {
       return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
@@ -192,7 +193,7 @@ const movementSchema = z.object({
 //  - ADJUST: manual correction → signed qty
 export async function recordMovement(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("products");
     const parsed = movementSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: "Invalid input" };
     const { productId, colorId: rawColorId, kind, qty, reason, locationId } = parsed.data;
@@ -261,7 +262,7 @@ const editSchema = z.object({
 
 export async function updateProduct(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("products");
     const parsed = editSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
     const d = parsed.data;
@@ -335,8 +336,8 @@ export async function updateProduct(formData: FormData): Promise<ActionResult> {
           deleteMany: removed.length ? { colorId: { in: removed.map((c) => c.id) } } : undefined,
           create: added.length ? added.map((colorId) => ({ colorId })) : undefined,
         },
-        // Only the owner may change cost; staff edits leave it untouched.
-        ...(user.role === "OWNER" && d.latestCostRs !== undefined
+        // Only someone allowed to see cost may change it; other edits leave it untouched.
+        ...(can(user.access, "costs") && d.latestCostRs !== undefined
           ? { latestCostPaisa: rupeesToPaisa(d.latestCostRs) }
           : {}),
       },

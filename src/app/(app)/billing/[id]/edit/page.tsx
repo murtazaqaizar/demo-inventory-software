@@ -1,6 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
 import { fromMilli } from "@/lib/qty";
@@ -14,7 +15,8 @@ export default async function EditBillPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requireUser();
+  const user = await requirePage("billing");
+  const canOldBill = can(user.access, "oldBills");
   const { id } = await params;
 
   const invoice = await prisma.invoice.findUnique({
@@ -23,6 +25,8 @@ export default async function EditBillPage({
   });
   if (!invoice) notFound();
   if (invoice.status === "VOIDED") redirect("/billing");
+  // Changing an old bill needs the old-bills switch as well as Billing.
+  if (invoice.isOld && !canOldBill) redirect(`/billing/${invoice.id}/print`);
 
   const [products, customers] = await Promise.all([
     prisma.product.findMany({ where: { active: true }, include: PRODUCT_INCLUDE, orderBy: { code: "asc" } }),
@@ -32,7 +36,7 @@ export default async function EditBillPage({
   return (
     <div>
       <PageHeader
-        title={`Edit bill #${invoice.number}`}
+        title={`Edit ${invoice.isOld ? "old bill" : "bill"} #${invoice.number}`}
         description="Change the date, the items or the payment. Stock and the customer's balance are corrected automatically."
       />
       <BillingBuilder
@@ -41,6 +45,7 @@ export default async function EditBillPage({
         units={await listUnits()}
         today={todayInputValue()}
         {...await locationChoice(products.map((p) => p.id))}
+        canOldBill={canOldBill}
         edit={{
           invoiceId: invoice.id,
           number: invoice.number,
@@ -61,6 +66,9 @@ export default async function EditBillPage({
             isSample: it.isSample,
           })),
           payments: invoice.payments.map((p) => ({ method: p.method as "CASH" | "CHEQUE" | "ONLINE", amountRs: p.amountPaisa / 100 })),
+          isOld: invoice.isOld,
+          oldBillNo: invoice.oldBillNo ?? undefined,
+          recordOnly: invoice.status === "RECORD",
         }}
       />
     </div>

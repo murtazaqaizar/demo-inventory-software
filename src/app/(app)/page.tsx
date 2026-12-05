@@ -2,6 +2,7 @@ import Link from "next/link";
 import { formatQty, formatQtyUnit } from "@/lib/qty";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { getLowStock } from "@/lib/stock";
 import { getAging } from "@/lib/receivables";
 import { getSalesTotals, } from "@/lib/reports";
@@ -32,7 +33,12 @@ import {
 
 export default async function DashboardPage() {
   const user = await requireUser();
-  const owner = user.role === "OWNER";
+  // Each panel follows the page it comes from: staff see "Owed to you" only
+  // if they may open Who owes me, Cash + Bank only with Cash & Bank, and so on.
+  const seeBills = can(user.access, "billing");
+  const seeAging = can(user.access, "aging");
+  const seeCash = can(user.access, "cashBank");
+  const seeCheques = can(user.access, "cheques");
 
   const now = new Date();
   const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -62,12 +68,12 @@ export default async function DashboardPage() {
       orderBy: { chequeDate: "asc" },
       take: 5,
     }),
-    owner ? getAccountBalances() : Promise.resolve([]),
-    owner ? getAging() : Promise.resolve([]),
+    seeCash ? getAccountBalances() : Promise.resolve([]),
+    seeAging ? getAging() : Promise.resolve([]),
     // The working list — this is the hero of the page, not the totals.
     prisma.invoice.findMany({
       orderBy: { date: "desc" },
-      take: 12,
+      take: seeBills ? 12 : 0,
       include: { customer: true, items: true, payments: true },
     }),
   ]);
@@ -94,7 +100,8 @@ export default async function DashboardPage() {
     return {
       inv,
       totalPaisa,
-      owing: voided ? 0 : totalPaisa - paid,
+      // A record-only old bill charges nobody.
+      owing: voided || inv.status === "RECORD" ? 0 : totalPaisa - paid,
       voided,
       key: inv.date.toLocaleDateString("en-PK", {
         day: "2-digit",
@@ -116,9 +123,11 @@ export default async function DashboardPage() {
         title="Today at the counter"
         description={`Welcome, ${user.name}. Signed in as ${user.role}.`}
         action={
-          <Link href="/billing/new">
-            <Button>+ New bill</Button>
-          </Link>
+          seeBills ? (
+            <Link href="/billing/new">
+              <Button>+ New bill</Button>
+            </Link>
+          ) : undefined
         }
       />
 
@@ -129,15 +138,19 @@ export default async function DashboardPage() {
             <PanelHeader
               title="Recent bills"
               action={
-                <Link
-                  href="/billing"
-                  className="text-[15px] font-medium text-accent hover:underline"
-                >
-                  All bills →
-                </Link>
+                seeBills ? (
+                  <Link
+                    href="/billing"
+                    className="text-[15px] font-medium text-accent hover:underline"
+                  >
+                    All bills →
+                  </Link>
+                ) : undefined
               }
             />
-            {rows.length === 0 ? (
+            {!seeBills ? (
+              <EmptyState>Billing is not switched on for your login.</EmptyState>
+            ) : rows.length === 0 ? (
               <EmptyState>
                 No bills yet. Raise your first bill to get started.
               </EmptyState>
@@ -155,7 +168,7 @@ export default async function DashboardPage() {
                   <tbody>
                     {groups.map((g) => {
                       const sum = g.items.reduce(
-                        (s, r) => s + (r.voided ? 0 : r.totalPaisa),
+                        (s, r) => s + (r.voided || r.inv.status === "RECORD" ? 0 : r.totalPaisa),
                         0,
                       );
                       const owed = g.items.reduce((s, r) => s + r.owing, 0);
@@ -189,6 +202,8 @@ export default async function DashboardPage() {
                               <td className={tdClass} data-label="Status">
                                 {voided ? (
                                   <Badge tone="red">Voided</Badge>
+                                ) : inv.status === "RECORD" ? (
+                                  <Badge tone="neutral">Record only</Badge>
                                 ) : owing > 0 ? (
                                   <Badge tone="amber">{formatPKR(owing)} owing</Badge>
                                 ) : (
@@ -232,23 +247,24 @@ export default async function DashboardPage() {
               }
               tone={delta === null ? "ink" : delta >= 0 ? "good" : "warn"}
             />
-            {owner ? (
-              <>
-                <RailStat
-                  label="Owed to you"
-                  value={formatPKR(totalOwed)}
-                  note={`${formatPKR(overdue)} over 30 days`}
-                  tone={overdue > 0 ? "warn" : "ink"}
-                />
-                <RailStat
-                  label="Cash + Bank"
-                  value={formatPKR(accounts.reduce((s, a) => s + a.balancePaisa, 0))}
-                  note={accounts
-                    .map((a) => `${a.name}: ${formatPKR(a.balancePaisa)}`)
-                    .join(" · ")}
-                />
-              </>
-            ) : (
+            {seeAging && (
+              <RailStat
+                label="Owed to you"
+                value={formatPKR(totalOwed)}
+                note={`${formatPKR(overdue)} over 30 days`}
+                tone={overdue > 0 ? "warn" : "ink"}
+              />
+            )}
+            {seeCash && (
+              <RailStat
+                label="Cash + Bank"
+                value={formatPKR(accounts.reduce((s, a) => s + a.balancePaisa, 0))}
+                note={accounts
+                  .map((a) => `${a.name}: ${formatPKR(a.balancePaisa)}`)
+                  .join(" · ")}
+              />
+            )}
+            {!seeAging && !seeCash && (
               <>
                 <RailStat label="Active products" value={productCount} />
                 <RailStat label="Customers" value={customerCount} />
@@ -284,7 +300,7 @@ export default async function DashboardPage() {
             </Link>
           </RailBlock>
 
-          {owner && (
+          {seeAging && (
             <RailBlock title="Top debtors">
               {topDebtors.length === 0 ? (
                 <p className="text-[15px] text-ink-muted">Nobody owes you anything.</p>
@@ -319,7 +335,7 @@ export default async function DashboardPage() {
             </RailBlock>
           )}
 
-          {owner && (
+          {seeCheques && (
             <RailBlock title="Cheques due soon">
               {pendingCheques.length === 0 ? (
                 <p className="text-[15px] text-ink-muted">
@@ -358,10 +374,9 @@ export default async function DashboardPage() {
             </RailBlock>
           )}
 
-          {!owner && (
+          {user.role !== "OWNER" && (
             <p className="text-[13px] text-ink-muted">
-              Cost, profit and the income statement are visible to the owner only. You can
-              manage billing, returns, stock and customer accounts.
+              The owner decides which pages your login can open, on the Users page.
             </p>
           )}
         </Rail>

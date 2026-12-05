@@ -4,7 +4,7 @@ import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
-import { requireUserApi, requireOwnerApi } from "@/lib/guards";
+import { requireOwnerApi, requirePermApi } from "@/lib/guards";
 import { audit } from "@/lib/audit";
 import { PIECE_UNIT_ID } from "@/lib/qty";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
@@ -44,7 +44,7 @@ async function categoryNameTaken(name: string, exceptId?: string) {
 // and deleting are owner-only because they change how existing stock reads.
 export async function createCategory(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("categories");
     const parsed = z.object({ name: nameField, unitId: unitIdField }).safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
     const { name, unitId } = parsed.data;
@@ -242,7 +242,7 @@ async function colorNameTaken(name: string, exceptId?: string) {
 // Staff may add colors (they add products too); edit and delete are owner-only.
 export async function createColor(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("categories");
     const parsed = colorSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
     const { name, hex } = parsed.data;
@@ -387,7 +387,7 @@ async function brandNameTaken(name: string, exceptId?: string) {
 // Staff may add brands (they add products too); rename and delete are owner-only.
 export async function createBrand(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("categories");
     const parsed = brandSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
     const { name } = parsed.data;

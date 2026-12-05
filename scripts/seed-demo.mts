@@ -17,6 +17,7 @@ import "dotenv/config";
 import bcrypt from "bcryptjs";
 import { PrismaClient } from "../src/generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { DEFAULT_STAFF_PERMISSIONS } from "../src/lib/permissions.ts";
 
 const url = process.env.DATABASE_URL;
 if (!url) {
@@ -120,8 +121,8 @@ async function main() {
   });
   await prisma.user.upsert({
     where: { username: "staff" },
-    update: { passwordHash: staffPass, role: "STAFF", name: "Counter Staff" },
-    create: { name: "Counter Staff", username: "staff", passwordHash: staffPass, role: "STAFF" },
+    update: { passwordHash: staffPass, role: "STAFF", name: "Counter Staff", permissions: DEFAULT_STAFF_PERMISSIONS },
+    create: { name: "Counter Staff", username: "staff", passwordHash: staffPass, role: "STAFF", permissions: DEFAULT_STAFF_PERMISSIONS },
   });
 
   // --- Money accounts ------------------------------------------------------

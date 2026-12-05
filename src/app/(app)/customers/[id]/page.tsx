@@ -3,7 +3,7 @@ import { getLaterPaidByInvoice, sumLines } from "@/lib/receivables";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { docTitle } from "@/lib/doc-title";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { formatPKR } from "@/lib/money";
 import { getBusinessSettings } from "@/lib/settings";
 import { drawsTextHeader } from "@/lib/letterhead";
@@ -44,7 +44,7 @@ export default async function CustomerStatementPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ from?: string; to?: string }>;
 }) {
-  await requireUser();
+  await requirePage("customers");
   const { id } = await params;
   const { from, to } = await searchParams;
 

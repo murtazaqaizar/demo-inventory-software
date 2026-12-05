@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { listBrands, listCategories, listColors } from "@/lib/products";
 import { fromMilli } from "@/lib/qty";
 import { PageHeader } from "@/components/ui";
@@ -11,7 +12,8 @@ export default async function EditProductPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const user = await requireUser();
+  const user = await requirePage("products");
+  const canSeeCost = can(user.access, "costs");
   const { id } = await params;
 
   const [product, categories, brands, colors] = await Promise.all([
@@ -26,7 +28,7 @@ export default async function EditProductPage({
     <div>
       <PageHeader title={`Edit ${product.code}`} description="Change this product's details." />
       <ProductForm
-        canSeeCost={user.role === "OWNER"}
+        canSeeCost={canSeeCost}
         categories={categories}
         brands={brands}
         colors={colors}
@@ -41,8 +43,8 @@ export default async function EditProductPage({
           colorIds: product.colors.map((c) => c.colorId),
           categoryId: product.categoryId,
           minStock: fromMilli(product.minStockMilli),
-          // Staff never see cost, so it isn't sent to their browser at all.
-          latestCostRs: user.role === "OWNER" ? product.latestCostPaisa / 100 : 0,
+          // Without the cost permission, cost isn't sent to the browser at all.
+          latestCostRs: canSeeCost ? product.latestCostPaisa / 100 : 0,
         }}
       />
     </div>

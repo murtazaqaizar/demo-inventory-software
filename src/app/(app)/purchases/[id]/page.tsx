@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { requireOwnerPage } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { PRODUCT_BRAND, PRODUCT_UNIT } from "@/lib/products";
 import { productDetails } from "@/lib/product-label";
 import { formatQtyTotals, formatQtyUnit, lineAmount, unitOf } from "@/lib/qty";
@@ -25,7 +25,7 @@ export default async function PurchaseDetailPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requireOwnerPage(); // purchases carry cost — OWNER only
+  await requirePage("purchases"); // money side: owner, or staff ticked for it
   const { id } = await params;
 
   const purchase = await prisma.purchase.findUnique({

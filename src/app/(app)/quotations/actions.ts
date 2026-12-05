@@ -10,7 +10,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
-import { requireUserApi } from "@/lib/guards";
+import { requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { dateFromInput } from "@/lib/dates";
 import { audit } from "@/lib/audit";
@@ -43,7 +43,7 @@ const editQuotationSchema = quotationSchema.extend({ quotationId: z.string().min
 
 export async function saveQuotation(input: unknown): Promise<QuotationResult> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("quotations");
     const editing = typeof input === "object" && input !== null && "quotationId" in input;
     const parsed = (editing ? editQuotationSchema : quotationSchema).safeParse(input);
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
@@ -124,7 +124,7 @@ export async function setQuotationRejected(
   rejected: boolean
 ): Promise<{ ok: boolean; error?: string }> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("quotations");
     const q = await prisma.quotation.findUnique({ where: { id: quotationId }, include: { customer: true } });
     if (!q) return { ok: false, error: "Quotation not found." };
     const from = rejected ? "OPEN" : "REJECTED";

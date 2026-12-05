@@ -1,11 +1,11 @@
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { listUnits } from "@/lib/products";
 import { todayInputValue } from "@/lib/dates";
 import { PageHeader } from "@/components/ui";
 import { PurchaseOrderForm } from "../po-form";
 
 export default async function NewPurchaseOrderPage() {
-  await requireUser();
+  await requirePage("purchaseOrders");
   const units = await listUnits();
 
   return (

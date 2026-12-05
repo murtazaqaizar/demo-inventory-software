@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { formatPKR } from "@/lib/money";
 import { getLaterPaidByInvoice, sumLines } from "@/lib/receivables";
 import {
@@ -22,6 +22,7 @@ import {
 import { SearchBar, Pagination } from "@/components/list-controls";
 import { VoidButton } from "./void-button";
 import type { Prisma } from "@/generated/prisma/client";
+import { can } from "@/lib/permissions";
 
 const PAGE_SIZE = 25;
 
@@ -36,7 +37,7 @@ export default async function BillingPage({
     group?: string;
   }>;
 }) {
-  const user = await requireUser();
+  const user = await requirePage("billing");
   const sp = await searchParams;
   const page = Math.max(1, parseInt(sp.page ?? "1", 10) || 1);
   // Group-by is a user control; date is the default and matches the sort order.
@@ -47,6 +48,8 @@ export default async function BillingPage({
     const asNumber = parseInt(sp.q, 10);
     where.OR = [
       { customer: { name: { contains: sp.q, mode: "insensitive" } } },
+      // An old bill can be found by the number on its paper copy.
+      { oldBillNo: { contains: sp.q.trim(), mode: "insensitive" } },
       ...(isNaN(asNumber) ? [] : [{ number: asNumber }]),
     ];
   }
@@ -85,11 +88,14 @@ export default async function BillingPage({
     const totalPaisa = sumLines(inv.items);
     const paid = inv.payments.reduce((s, p) => s + p.amountPaisa, 0) + (laterPaid.get(inv.id) ?? 0);
     const voided = inv.status === "VOIDED";
+    // A record-only old bill is a copy for reference: it charges nobody.
+    const record = inv.status === "RECORD";
     return {
       inv,
       totalPaisa,
-      owing: voided ? 0 : totalPaisa - paid,
+      owing: voided || record ? 0 : totalPaisa - paid,
       voided,
+      record,
       key: group === "cust" ? inv.customer.name : inv.date.toLocaleDateString("en-PK"),
     };
   });
@@ -106,11 +112,23 @@ export default async function BillingPage({
     <div>
       <PageHeader
         title="Billing"
-        description="Every bill is saved here. Search by customer or bill number."
+        description="Every bill is saved here. Search by customer, bill number or old bill number."
         action={
-          <Link href="/billing/new">
-            <Button>+ New bill</Button>
-          </Link>
+          <div className="flex flex-wrap gap-2.5">
+            {can(user.access, "oldBills") && (
+              <>
+                <Link href="/billing/import">
+                  <Button variant="secondary">Import old bills</Button>
+                </Link>
+                <Link href="/billing/new?old=1">
+                  <Button variant="secondary">+ Old bill</Button>
+                </Link>
+              </>
+            )}
+            <Link href="/billing/new">
+              <Button>+ New bill</Button>
+            </Link>
+          </div>
         }
       />
 
@@ -122,7 +140,7 @@ export default async function BillingPage({
             from={sp.from}
             to={sp.to}
             withDates
-            placeholder="Customer name or bill #"
+            placeholder="Customer name, bill # or old bill #"
           />
           <EmptyState>No bills match. Try clearing the search.</EmptyState>
         </Panel>
@@ -135,7 +153,7 @@ export default async function BillingPage({
               from={sp.from}
               to={sp.to}
               withDates
-              placeholder="Customer name or bill #"
+              placeholder="Customer name, bill # or old bill #"
             >
               <GroupBySwitch
                 basePath="/billing"
@@ -162,7 +180,7 @@ export default async function BillingPage({
                 <tbody>
                   {groups.map((g) => {
                     const sum = g.items.reduce(
-                      (s, r) => s + (r.voided ? 0 : r.totalPaisa),
+                      (s, r) => s + (r.voided || r.record ? 0 : r.totalPaisa),
                       0,
                     );
                     const owed = g.items.reduce((s, r) => s + r.owing, 0);
@@ -182,10 +200,15 @@ export default async function BillingPage({
                           </>
                         }
                       >
-                        {g.items.map(({ inv, totalPaisa, owing, voided }) => (
+                        {g.items.map(({ inv, totalPaisa, owing, voided, record }) => (
                           <tr key={inv.id} className={`${rowClass} ${voided ? "opacity-55" : ""}`}>
                             <td className={`${tdClass} font-mono`} data-label="Bill">
                               #{inv.number}
+                              {inv.isOld && (
+                                <span className="ml-2 font-sans">
+                                  <Badge tone="neutral">OLD{inv.oldBillNo ? ` ${inv.oldBillNo}` : ""}</Badge>
+                                </span>
+                              )}
                             </td>
                             <td className={tdClass} data-label={group === "cust" ? "Date" : "Customer"}>
                               {group === "cust" ? (
@@ -201,6 +224,8 @@ export default async function BillingPage({
                                 <Badge tone="red">
                                   Voided{inv.voidReason ? ` — ${inv.voidReason}` : ""}
                                 </Badge>
+                              ) : record ? (
+                                <Badge tone="neutral">Record only</Badge>
                               ) : owing > 0 ? (
                                 <Badge tone="amber">{formatPKR(owing)} owing</Badge>
                               ) : (

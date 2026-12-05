@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { formatQtyUnit, unitOf } from "@/lib/qty";
 import { PRODUCT_BRAND, PRODUCT_UNIT } from "@/lib/products";
 import { productLabel } from "@/lib/product-label";
@@ -20,7 +20,7 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 // The transfer slip — printed to travel with the goods. Lines come from the
 // transfer's "into" movements (each line is one out + one in).
 export default async function TransferSlipPage({ params }: { params: Promise<{ id: string }> }) {
-  await requireUser();
+  await requirePage("transfers");
   const { id } = await params;
   const settings = await getBusinessSettings();
 

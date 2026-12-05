@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { requireOwnerPage } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { getSupplierBalances } from "@/lib/suppliers";
 import { formatPKR } from "@/lib/money";
 import {
@@ -25,7 +25,7 @@ export default async function SuppliersPage({
 }: {
   searchParams: Promise<{ show?: string }>;
 }) {
-  await requireOwnerPage(); // money side — OWNER only
+  await requirePage("suppliers"); // money side: owner, or staff ticked for it
 
   const sp = await searchParams;
   const showHidden = sp.show === "hidden";

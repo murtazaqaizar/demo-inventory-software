@@ -29,23 +29,32 @@ export type ProductLedgerRow = {
 const dayStart = (v: string) => new Date(`${v}T00:00:00`);
 const dayEnd = (v: string) => new Date(`${v}T23:59:59.999`);
 
-export async function buildProductLedger(
-  productId: string,
-  range: { from?: string; to?: string; colorId?: string; locationId?: string } = {}
-) {
-  const product = await prisma.product.findUnique({
-    where: { id: productId },
+export type LedgerRange = { from?: string; to?: string; colorId?: string; locationId?: string };
+
+export async function buildProductLedger(productId: string, range: LedgerRange = {}) {
+  const [ledger] = await buildLedgers([productId], range);
+  return ledger ?? null;
+}
+
+/**
+ * Ledgers for several products at once (the brand / model ledger, client
+ * request 2026-12-05): two queries however many products, then one ledger per
+ * product, in the order of `productIds`. Unknown ids are skipped.
+ */
+export async function buildLedgers(productIds: string[], range: LedgerRange = {}) {
+  if (productIds.length === 0) return [];
+  const products = await prisma.product.findMany({
+    where: { id: { in: productIds } },
     include: {
       ...PRODUCT_BRAND,
       category: { select: { name: true, unit: true } },
       colors: { select: { color: { select: { id: true, name: true, hex: true } } } },
     },
   });
-  if (!product) return null;
 
   const movements = await prisma.stockMovement.findMany({
     where: {
-      productId,
+      productId: { in: productIds },
       ...(range.colorId ? { colorId: range.colorId } : {}),
       ...(range.locationId ? { locationId: range.locationId } : {}),
     },
@@ -60,8 +69,8 @@ export async function buildProductLedger(
           voidedAt: true,
           customer: { select: { name: true, isCashCustomer: true } },
           items: {
-            where: { productId },
-            select: { colorId: true, locationId: true, qtyMilli: true, ratePaisa: true, isSample: true },
+            where: { productId: { in: productIds } },
+            select: { productId: true, colorId: true, locationId: true, qtyMilli: true, ratePaisa: true, isSample: true },
           },
         },
       },
@@ -72,26 +81,43 @@ export async function buildProductLedger(
           number: true,
           date: true,
           customer: { select: { name: true } },
-          items: { where: { productId }, select: { colorId: true, locationId: true, qtyMilli: true, ratePaisa: true } },
+          items: {
+            where: { productId: { in: productIds } },
+            select: { productId: true, colorId: true, locationId: true, qtyMilli: true, ratePaisa: true },
+          },
         },
       },
       transfer: { select: { id: true, number: true, createdAt: true } },
     },
   });
 
-  type Line = { colorId: string | null; locationId: string; qtyMilli: number; ratePaisa: number; isSample?: boolean };
+  type Line = {
+    productId: string | null;
+    colorId: string | null;
+    locationId: string;
+    qtyMilli: number;
+    ratePaisa: number;
+    isSample?: boolean;
+  };
   // The document line this movement came from: same color, location and
   // quantity first, then same color, then any line of this product.
-  const lineFor = (lines: Line[], m: { colorId: string | null; locationId: string }, qtyMilli: number, sample?: boolean) =>
-    lines.find(
+  const lineFor = (
+    all: Line[],
+    m: { productId: string; colorId: string | null; locationId: string },
+    qtyMilli: number,
+    sample?: boolean
+  ) => {
+    const lines = all.filter((l) => l.productId === m.productId);
+    return lines.find(
       (l) =>
         l.colorId === m.colorId &&
         l.locationId === m.locationId &&
         l.qtyMilli === qtyMilli &&
         (sample === undefined || !!l.isSample === sample)
     ) ??
-    lines.find((l) => l.colorId === m.colorId) ??
-    lines[0];
+      lines.find((l) => l.colorId === m.colorId) ??
+      lines[0];
+  };
 
   const all = movements.map((m) => {
     const qty = Math.abs(m.qtyMilli);
@@ -146,6 +172,7 @@ export async function buildProductLedger(
 
     return {
       id: m.id,
+      productId: m.productId,
       date,
       createdAt: m.createdAt,
       voucher,
@@ -163,6 +190,29 @@ export async function buildProductLedger(
   const fromDate = range.from ? dayStart(range.from) : null;
   const toDate = range.to ? dayEnd(range.to) : null;
 
+  const byId = new Map(products.map((p) => [p.id, p]));
+  return productIds.flatMap((id) => {
+    const product = byId.get(id);
+    if (!product) return [];
+    return [ledgerOf(product, all.filter((r) => r.productId === id), fromDate, toDate)];
+  });
+}
+
+type LedgerMovement = {
+  id: string;
+  date: Date;
+  voucher: string;
+  href: string | null;
+  party: string;
+  location: string;
+  color: string | null;
+  delta: number;
+  costPaisa: number;
+  ratePaisa: number | null;
+};
+
+// One product's rows (already in date order) folded into the ledger.
+function ledgerOf<P>(product: P, all: LedgerMovement[], fromDate: Date | null, toDate: Date | null) {
   // Balance brought forward = everything before `from`.
   let opening = 0;
   let totalIn = 0;

@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
-import { requireOwnerApi } from "@/lib/guards";
+import { requirePermApi } from "@/lib/guards";
 import { rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
 import { supplierHasHistory } from "@/lib/suppliers";
@@ -20,7 +20,7 @@ const supplierSchema = z.object({
 
 export async function createSupplier(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireOwnerApi(); // payables are money-side — OWNER only
+    const user = await requirePermApi("suppliers"); // money side: owner, or staff ticked for it
     const parsed = supplierSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const supplier = await prisma.supplier.create({
@@ -47,7 +47,7 @@ const editSchema = supplierSchema.extend({ supplierId: z.string().min(1) });
 
 export async function updateSupplier(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireOwnerApi();
+    const user = await requirePermApi("suppliers");
     const parsed = editSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const d = parsed.data;
@@ -82,7 +82,7 @@ export async function updateSupplier(formData: FormData): Promise<ActionResult> 
 // purchases, payables and landed-cost history stay intact.
 export async function deleteSupplier(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireOwnerApi();
+    const user = await requirePermApi("suppliers");
     const supplierId = String(formData.get("supplierId") ?? "");
     if (!supplierId) return { ok: false, error: "Missing supplier" };
 
@@ -121,7 +121,7 @@ export async function deleteSupplier(formData: FormData): Promise<ActionResult> 
 // Bring a hidden supplier back.
 export async function restoreSupplier(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requireOwnerApi();
+    await requirePermApi("suppliers");
     const supplierId = String(formData.get("supplierId") ?? "");
     if (!supplierId) return { ok: false, error: "Missing supplier" };
     await prisma.supplier.update({ where: { id: supplierId }, data: { active: true } });
@@ -139,7 +139,7 @@ const paymentSchema = z.object({
 // Payment to a supplier reduces the payable (spec feature 10).
 export async function recordSupplierPayment(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requireOwnerApi();
+    await requirePermApi("suppliers");
     const parsed = paymentSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const amountPaisa = rupeesToPaisa(parsed.data.amountRs);

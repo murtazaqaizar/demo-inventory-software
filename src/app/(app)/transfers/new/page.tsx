@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listLocations } from "@/lib/products";
 import { getLocationStockMap } from "@/lib/stock";
@@ -8,7 +8,7 @@ import { EmptyState, PageHeader, Panel } from "@/components/ui";
 import { TransferBuilder } from "../transfer-builder";
 
 export default async function NewTransferPage() {
-  const user = await requireUser();
+  const user = await requirePage("transfers");
   const [products, locations] = await Promise.all([
     prisma.product.findMany({ where: { active: true }, include: PRODUCT_INCLUDE, orderBy: { code: "asc" } }),
     listLocations(),

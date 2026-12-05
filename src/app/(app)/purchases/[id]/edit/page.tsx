@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { requireOwnerPage } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listLocations } from "@/lib/products";
 import { fromMilli } from "@/lib/qty";
@@ -14,7 +14,7 @@ export default async function EditPurchasePage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requireOwnerPage();
+  await requirePage("purchases");
   const { id } = await params;
 
   const purchase = await prisma.purchase.findUnique({

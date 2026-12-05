@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { EmptyState, Panel, PanelHeader, PageHeader } from "@/components/ui";
 import { UNIT_FIELDS } from "@/lib/products";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
@@ -17,7 +17,7 @@ import {
 } from "./category-forms";
 
 export default async function CategoriesPage() {
-  const user = await requireUser();
+  const user = await requirePage("categories");
   const owner = user.role === "OWNER";
 
   const [categories, units, colors, brands, locations, withStock] = await Promise.all([

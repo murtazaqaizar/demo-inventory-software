@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { Fragment } from "react";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { getColorStockMap, getLocationStockMap, getStockMap } from "@/lib/stock";
 import { locStockKey } from "@/lib/locations";
 import { colorsOf, stockKey } from "@/lib/variants";
@@ -46,7 +47,11 @@ export default async function ProductsPage({
     location?: string;
   }>;
 }) {
-  const user = await requireUser();
+  const user = await requirePage("products");
+  // Cost columns: the owner, or staff with "See cost prices & profit".
+  const seeCost = can(user.access, "costs");
+  const seeLedger = can(user.access, "stockLedger");
+  // Import and delete stay owner-only.
   const owner = user.role === "OWNER";
   const sp = await searchParams;
   const page = Math.max(1, parseInt(sp.page ?? "1", 10) || 1);
@@ -245,7 +250,7 @@ export default async function ProductsPage({
                   <th className={thClass}>Code</th>
                   <th className={thClass}>Product</th>
                   <th className={thNumClass}>{picked ? `In ${picked.name}` : "Stock"}</th>
-                  {owner && <th className={thNumClass}>Latest cost</th>}
+                  {seeCost && <th className={thNumClass}>Latest cost</th>}
                   <th className={thClass}>Adjust</th>
                   <th className={thClass} />
                 </tr>
@@ -270,13 +275,17 @@ export default async function ProductsPage({
                       </td>
                       <td className={tdClass} data-label="Product">
                         <div className="text-right sm:text-left">
-                          <Link
-                            href={`/products/${p.id}/ledger${picked ? `?location=${picked.id}` : ""}`}
-                            className="block font-medium text-ink hover:underline"
-                            title="Stock ledger"
-                          >
-                            {p.name}
-                          </Link>
+                          {seeLedger ? (
+                            <Link
+                              href={`/products/${p.id}/ledger${picked ? `?location=${picked.id}` : ""}`}
+                              className="block font-medium text-ink hover:underline"
+                              title="Stock ledger"
+                            >
+                              {p.name}
+                            </Link>
+                          ) : (
+                            <span className="block font-medium text-ink">{p.name}</span>
+                          )}
                           <div className="text-[13px] text-ink-muted">{productDetails(p)}</div>
                           {p.specification && (
                             <div className="text-[13px] text-ink-faint">{p.specification}</div>
@@ -300,7 +309,7 @@ export default async function ProductsPage({
                           </div>
                         )}
                       </td>
-                      {owner && (
+                      {seeCost && (
                         <td className={tdNumClass} data-label="Latest cost">
                           {formatPKR(p.latestCostPaisa)}
                         </td>
@@ -314,7 +323,9 @@ export default async function ProductsPage({
                       </td>
                       <td className={`${tdClass} text-right`} data-label="Actions">
                         <RowMenu>
-                          <Link href={`/products/${p.id}/ledger${picked ? `?location=${picked.id}` : ""}`}>Stock ledger</Link>
+                          {seeLedger && (
+                            <Link href={`/products/${p.id}/ledger${picked ? `?location=${picked.id}` : ""}`}>Stock ledger</Link>
+                          )}
                           <Link href={`/products/${p.id}/edit`}>Edit product</Link>
                           {owner && (
                             <DeleteButton action={deleteProduct} hidden={{ productId: p.id }} />
@@ -340,7 +351,7 @@ export default async function ProductsPage({
                             <div className="font-sans text-[13px] text-ink-muted">{breakdown(p.id, c.id, unit)}</div>
                           )}
                         </td>
-                        {owner && <td className={tdClass} />}
+                        {seeCost && <td className={tdClass} />}
                         <td className={tdClass} data-label="Adjust">
                           <StockAdjuster productId={p.id} colorId={c.id} unit={unit} locations={locations} defaultLocationId={picked?.id} />
                         </td>

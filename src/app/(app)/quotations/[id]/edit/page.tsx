@@ -1,6 +1,6 @@
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
 import { todayInputValue } from "@/lib/dates";
@@ -9,7 +9,7 @@ import { PageHeader } from "@/components/ui";
 import { BillingBuilder } from "../../../billing/new/billing-builder";
 
 export default async function EditQuotationPage({ params }: { params: Promise<{ id: string }> }) {
-  await requireUser();
+  await requirePage("quotations");
   const { id } = await params;
 
   const q = await prisma.quotation.findUnique({ where: { id }, include: { items: true, payments: true } });

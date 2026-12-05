@@ -7,7 +7,7 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { safeAction } from "@/lib/action-errors";
-import { requireUserApi } from "@/lib/guards";
+import { requirePermApi } from "@/lib/guards";
 import { audit } from "@/lib/audit";
 import { createTransfer } from "@/lib/transfers";
 
@@ -31,7 +31,7 @@ export type TransferActionResult = { ok: true; id: string } | { ok: false; error
 
 export async function saveTransfer(input: unknown): Promise<TransferActionResult> {
   return safeAction(async (): Promise<TransferActionResult> => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("transfers");
     const parsed = schema.safeParse(input);
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
 

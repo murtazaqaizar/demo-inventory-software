@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { sumLines } from "@/lib/receivables";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { formatPKR } from "@/lib/money";
 import {
   Badge,
@@ -24,7 +24,7 @@ export default async function ReturnsPage({
 }: {
   searchParams: Promise<{ group?: string }>;
 }) {
-  await requireUser();
+  await requirePage("returns");
 
   const sp = await searchParams;
   const group = sp.group === "cust" ? "cust" : "date";

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { getCustomerBalances, getTotalReceivable } from "@/lib/customers";
 import { formatPKR } from "@/lib/money";
 import {
@@ -30,7 +30,7 @@ export default async function CustomersPage({
 }: {
   searchParams: Promise<{ q?: string; page?: string; show?: string }>;
 }) {
-  const user = await requireUser();
+  const user = await requirePage("customers");
   const sp = await searchParams;
   const page = Math.max(1, parseInt(sp.page ?? "1", 10) || 1);
   const showHidden = sp.show === "hidden";

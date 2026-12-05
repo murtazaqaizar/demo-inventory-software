@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
-import { requireUserApi, requireOwnerApi } from "@/lib/guards";
+import { requireOwnerApi, requirePermApi } from "@/lib/guards";
 import { rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
 
@@ -20,7 +20,7 @@ const customerSchema = z.object({
 
 export async function createCustomer(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireUserApi(); // staff can add customers
+    const user = await requirePermApi("customers"); // staff can add customers
     const parsed = customerSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
 
@@ -51,7 +51,7 @@ const editSchema = z.object({
 
 export async function updateCustomer(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("customers");
     const parsed = editSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const d = parsed.data;
@@ -201,7 +201,7 @@ const paymentSchema = z.object({
 // Lump-sum payment against the customer's balance (spec feature 21). No bill matching.
 export async function recordCustomerPayment(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requireUserApi();
+    await requirePermApi("customers");
     const parsed = paymentSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const { customerId, amountRs, method, note } = parsed.data;

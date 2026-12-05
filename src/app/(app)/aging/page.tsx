@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { requireOwnerPage } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { getAging } from "@/lib/receivables";
 import { formatPKR } from "@/lib/money";
 import {
@@ -19,7 +19,7 @@ import {
 } from "@/components/ui";
 
 export default async function AgingPage() {
-  await requireOwnerPage();
+  await requirePage("aging");
   const rows = await getAging();
 
   const totals = rows.reduce(

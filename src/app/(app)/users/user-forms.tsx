@@ -1,7 +1,8 @@
 "use client";
 
 import { useActionState } from "react";
-import { changePassword, createUser, toggleUserActive, type ActionResult } from "./actions";
+import { changePassword, createUser, setPermissions, toggleUserActive, type ActionResult } from "./actions";
+import { PERMISSIONS } from "@/lib/permissions";
 import { Button, Panel, Input, Label, Select } from "@/components/ui";
 import { PasswordInput } from "@/components/password-input";
 
@@ -87,6 +88,69 @@ export function ToggleActive({ userId, active }: { userId: string; active: boole
         {pending ? "…" : active ? "Deactivate" : "Reactivate"}
       </Button>
       {state.error && <span className="text-[13px] text-bad">{state.error}</span>}
+    </form>
+  );
+}
+
+// The owner's tick list for one staff login (client request 2026-12-05).
+// Grouped like the top menu, so each box sits under the tab it opens.
+const GROUPS = ["Sell", "Stock", "Money"] as const;
+
+export function PermissionsForm({
+  userId,
+  username,
+  permissions,
+}: {
+  userId: string;
+  username: string;
+  permissions: string[];
+}) {
+  const [state, formAction, pending] = useActionState(
+    async (_p: ActionResult, fd: FormData) => setPermissions(fd),
+    { ok: false }
+  );
+  return (
+    <form action={formAction} className="mb-5 rounded-control border border-line bg-surface-alt px-4 py-4">
+      <input type="hidden" name="userId" value={userId} />
+      <p className="mb-3 text-[13px] font-medium text-ink-muted">
+        Pages {username} can open. Unticked pages are hidden from the menu and refused by the server.
+      </p>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        {GROUPS.map((g) => (
+          <fieldset key={g}>
+            <legend className="mb-1.5 text-[13px] font-semibold uppercase tracking-wide text-ink-muted">{g}</legend>
+            <div className="flex flex-col gap-1.5">
+              {PERMISSIONS.filter((p) => p.group === g).map((p) => (
+                <label key={p.key} className="flex cursor-pointer items-start gap-2 text-[15px] text-ink">
+                  <input
+                    type="checkbox"
+                    name="perm"
+                    value={p.key}
+                    defaultChecked={permissions.includes(p.key)}
+                    className="mt-1 h-4 w-4 accent-[var(--color-accent)]"
+                  />
+                  <span>
+                    {p.label}
+                    {"hint" in p && p.hint && (
+                      <span className="block text-[13px] text-ink-muted">{p.hint}</span>
+                    )}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        ))}
+      </div>
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <Button type="submit" variant="secondary" disabled={pending}>
+          {pending ? "Saving…" : "Save permissions"}
+        </Button>
+        <span className="text-[13px] text-ink-muted">
+          Users, Shop details and the Activity log are always owner-only.
+        </span>
+        {state.error && <span className="text-sm text-bad">{state.error}</span>}
+        {state.ok && state.message && <span className="text-sm text-ok">{state.message}</span>}
+      </div>
     </form>
   );
 }

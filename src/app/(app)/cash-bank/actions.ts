@@ -4,7 +4,7 @@ import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
-import { requireOwnerApi } from "@/lib/guards";
+import { requirePermApi } from "@/lib/guards";
 import { rupeesToPaisa } from "@/lib/money";
 
 export type ActionResult = { ok: boolean; error?: string };
@@ -18,7 +18,7 @@ const drawingSchema = z.object({
 // Owner withdrawal (spec feature 25): reduces money, excluded from expenses/profit.
 export async function recordDrawing(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requireOwnerApi();
+    await requirePermApi("cashBank");
     const parsed = drawingSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     await prisma.moneyMovement.create({
@@ -42,7 +42,7 @@ const transferSchema = z.object({
 
 export async function recordTransfer(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requireOwnerApi();
+    await requirePermApi("cashBank");
     const parsed = transferSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const { fromAccountId, toAccountId, amountRs } = parsed.data;
@@ -70,7 +70,7 @@ const adjustSchema = z.object({
 // Opening balance / manual correction for an account (signed).
 export async function adjustAccount(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requireOwnerApi();
+    await requirePermApi("cashBank");
     const parsed = adjustSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: "Invalid input" };
     if (parsed.data.amountRs === 0) return { ok: false, error: "Enter a non-zero amount" };

@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
 import { todayInputValue } from "@/lib/dates";
@@ -7,7 +7,7 @@ import { PageHeader } from "@/components/ui";
 import { BillingBuilder } from "../../billing/new/billing-builder";
 
 export default async function NewQuotationPage() {
-  await requireUser();
+  await requirePage("quotations");
 
   const [products, customers] = await Promise.all([
     prisma.product.findMany({ where: { active: true }, include: PRODUCT_INCLUDE, orderBy: { code: "asc" } }),

@@ -1,12 +1,12 @@
 import { prisma } from "@/lib/prisma";
-import { requireOwnerPage } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listLocations } from "@/lib/products";
 import { PageHeader } from "@/components/ui";
 import { PurchaseBuilder } from "./purchase-builder";
 
 export default async function NewPurchasePage() {
-  await requireOwnerPage();
+  await requirePage("purchases");
 
   const [products, suppliers] = await Promise.all([
     prisma.product.findMany({ where: { active: true }, include: PRODUCT_INCLUDE, orderBy: { code: "asc" } }),

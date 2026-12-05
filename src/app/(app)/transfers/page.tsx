@@ -1,11 +1,11 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { Button, EmptyState, PageHeader, Panel, rowClass, tableClass, tdClass, thClass } from "@/components/ui";
 
 // Stock transfers between locations (client C, 2026-11-30), newest first.
 export default async function TransfersPage() {
-  await requireUser();
+  await requirePage("transfers");
   const transfers = await prisma.stockTransfer.findMany({
     orderBy: { createdAt: "desc" },
     take: 50,

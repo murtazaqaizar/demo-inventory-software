@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { requireOwnerPage } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { PageHeader } from "@/components/ui";
 import { SupplierEditForm } from "./edit-form";
 
@@ -9,7 +9,7 @@ export default async function EditSupplierPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requireOwnerPage(); // money side — OWNER only
+  await requirePage("suppliers"); // money side: owner, or staff ticked for it
   const { id } = await params;
 
   const supplier = await prisma.supplier.findUnique({ where: { id } });

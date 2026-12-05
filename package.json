@@ -20,6 +20,7 @@
     "verify:import": "tsx scripts/verify-product-import.mts",
     "verify:import-write": "tsx scripts/verify-import-write.mts",
     "verify:sheet-file": "tsx scripts/verify-sheet-file.mts",
+    "verify:old-bill-import": "tsx scripts/verify-old-bill-import.mts",
     "verify:import-undo": "tsx scripts/verify-import-undo.mts",
     "verify:locations": "tsx scripts/verify-locations.mts",
     "verify:stock-flow": "tsx scripts/verify-stock-flow.mts",

@@ -81,6 +81,20 @@ There are two accounts, and they see **different things**:
 This means your staff can run the counter all day without ever seeing what you paid for
 goods or how much profit you make. The menu simply shows fewer items when staff log in.
 
+### Choosing what each staff login can open
+The table above is what a **new** staff login gets. You can change it for each person: go to
+**Users**, and under each staff login tick the pages they may open — Billing, Old bills,
+Quotations, Returns, Purchase Orders, Products / Stock, Stock ledger, Transfers, Categories,
+Purchases, Customer Credit, Who owes me, Suppliers, Cheques, Cash & Bank, Expenses, Reports —
+and **See cost prices & profit**. Press **Save permissions**.
+
+- An unticked page disappears from that person's menu, and the system refuses it even if they
+  type its address.
+- It takes effect on their next click; they don't need to log out.
+- **Users**, **Shop details** and the **Activity log** are always owner-only.
+- Giving a money page (Purchases, Reports…) shows that page's money to that person.
+- Switching a login off (**Deactivate**) stops it on its next click too.
+
 ---
 
 ## 4. Using it on a phone
@@ -273,6 +287,15 @@ more than is there. Saving gives a numbered **transfer slip** to print and send 
 A location can be renamed any time. It can only be deleted if nothing was ever stocked there;
 Shop can never be deleted.
 
+### Stock ledger by brand and model
+**Stock → Stock ledger.** Choose a **Brand** and press **Show**; then narrow it by **Model**,
+one **Product**, a **Location** or dates if you like. You get a summary line per product
+(brought forward, in, out, closing) and then each product's full ledger: every purchase, sale,
+return, adjustment and transfer by date, with a running balance. **Print / PDF** prints it on
+your letterhead. Products with no movement in the period are left out unless you tick
+*Include products with no movement*. One product's ledger is also under its name on the
+products list.
+
 ---
 
 ## 8. Making a bill (the daily job)
@@ -322,6 +345,41 @@ profit stays honest.
 ### e) Save
 Check the **Bill total** at the bottom, then tap **Save & print**. The invoice opens ready
 to print.
+
+### f) Old bills (paper bills from before the system)
+**Billing → + Old bill** (or tick **Old bill — don't change stock** on a new bill). Fill it in
+like a normal bill, with the date on the paper and, if you want, the **old bill number** from
+the paper. The goods already left long ago, so **no stock is taken out**. Then choose:
+
+- **Counts in accounts** — adds to the customer's balance (and any cash, cheque or bank you
+  enter on that date) and shows in sales reports, like a normal bill.
+- **Record only** — saved and printable for reference, but counts nowhere: no balance, no
+  payment, not in reports.
+
+Old bills get the next bill number and show **OLD** (with the paper number) in the bill list;
+you can search by the paper number. Voiding or editing an old bill never touches stock.
+Only the owner, and staff given the **Old bills** permission, can enter them.
+
+**Many old bills at once, from Excel:** Billing → **Import old bills**.
+
+1. **Download template** and fill the **Old bills** sheet: one row per item. Rows with the same
+   **old_bill_no** make one bill. Each bill needs a **date** (like 15/03/2026), a **customer**,
+   and per item a **qty**, a **rate_rs**, and either a **product_code** (PRD-0001) or the item's
+   name in **item**.
+2. Optional per bill: **paid_rs** and **paid_by** (cash or online — cheques must be added by hand),
+   **record_only** (yes = counts nowhere), **notes**, and **phone** (to tell apart two customers
+   with the same name).
+3. Upload it. Every row is checked first and nothing is saved until you press **Import**.
+
+What the import does for you: a customer not in the system yet is **added** (the preview lists
+them by name, so check the spelling); a product code that matches makes a stock line, anything
+else is saved as a **free-text line**; an old bill number that is already entered is **skipped**,
+so you can fix problems and upload the same file again. Stock never changes.
+
+Uploaded the wrong file? **Undo this import** (right after importing, or under *Recent imports*)
+deletes its bills, their payments and the customers it added. It is refused once one of its bills
+has been edited, voided or had a return — fix those bills one by one instead. The owner, or the
+person who made the import, can undo it.
 
 ---
 

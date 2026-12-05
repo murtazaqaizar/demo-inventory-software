@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { requireOwnerPage } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { PRODUCT_UNIT } from "@/lib/products";
 import { formatQtyTotals, lineAmount, unitOf } from "@/lib/qty";
 import { formatPKR } from "@/lib/money";
@@ -28,7 +28,7 @@ export default async function PurchasesPage({
 }: {
   searchParams: Promise<{ group?: string }>;
 }) {
-  await requireOwnerPage();
+  await requirePage("purchases");
 
   const sp = await searchParams;
   const group = sp.group === "sup" ? "sup" : "date";

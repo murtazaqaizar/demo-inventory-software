@@ -65,6 +65,10 @@ export type BillSeed = {
     chequeBank?: string;
     chequeDate?: string;
   }[];
+  // Old paper bill (client request 2026-12-05): no stock moves.
+  isOld?: boolean;
+  oldBillNo?: string;
+  recordOnly?: boolean; // counts in no balance or report
 };
 
 export type BillEdit = BillSeed & { invoiceId: string; number: number };
@@ -81,6 +85,8 @@ export function BillingBuilder({
   fromQuote,
   locations = [],
   locStock = {},
+  canOldBill = false,
+  startOld = false,
 }: {
   products: PickerProduct[];
   /** Stock locations (client C). With fewer than two, no "Sell from" choice is shown. */
@@ -99,6 +105,10 @@ export function BillingBuilder({
   seed?: BillSeed;
   quote?: { quotationId: string; number: number }; // editing this quotation
   fromQuote?: { quotationId: string; number: number }; // this bill accepts it
+  /** May tick "Old bill" (owner, or staff with the Old bills switch). */
+  canOldBill?: boolean;
+  /** Open with "Old bill" already ticked (the Billing page's "+ Old bill"). */
+  startOld?: boolean;
 }) {
   const isQuote = mode === "quote";
   const init = edit ?? seed;
@@ -117,7 +127,13 @@ export function BillingBuilder({
   const [date, setDate] = useState(init?.date ?? today);
   // Where the stock comes out of. Quotations move no stock, so they don't choose.
   const [locationId, setLocationId] = useState(init?.locationId ?? SHOP_LOCATION_ID);
-  const chooseLocation = !isQuote && locations.length > 1;
+  // Old paper bill: typed in after the fact, takes nothing from stock. Its money
+  // either counts like a normal bill, or (record only) nowhere at all.
+  const [isOld, setIsOld] = useState(!!init?.isOld || (startOld && canOldBill));
+  const [oldBillNo, setOldBillNo] = useState(init?.oldBillNo ?? "");
+  const [recordOnly, setRecordOnly] = useState(!!init?.recordOnly);
+  const offerOld = !isQuote && !fromQuote && (canOldBill || !!init?.isOld);
+  const chooseLocation = !isQuote && !isOld && locations.length > 1;
   const locationName = locations.find((l) => l.id === locationId)?.name ?? "Shop";
   // The products, with stock figures for the chosen location (totals when there's
   // only one location — the same numbers, as all stock is there).
@@ -287,7 +303,7 @@ export function BillingBuilder({
       setError("Select a customer (or Cash Sale).");
       return;
     }
-    const pays = payments
+    const pays = (isOld && recordOnly ? [] : payments)
       .filter((p) => Number(p.amountRs) > 0)
       .map((p) => ({
         method: p.method,
@@ -318,6 +334,9 @@ export function BillingBuilder({
         confirmBelowCost: !!ack.belowCost,
         confirmShortStock: !!ack.shortStock,
         confirmOverLimit: !!ack.overLimit,
+        isOld,
+        oldBillNo: isOld ? oldBillNo.trim() || undefined : undefined,
+        recordOnly: isOld && recordOnly,
       };
       const res = edit
         ? await editInvoice({ ...payload, invoiceId: edit.invoiceId })
@@ -370,7 +389,9 @@ export function BillingBuilder({
             <p className="mt-1.5 text-[13px] text-ink-muted">
               {isQuote
                 ? "A quotation moves no stock and adds nothing to the customer's balance."
-                : date === today
+                : isOld
+                  ? "The date on the old paper bill."
+                  : date === today
                   ? "Today. Change it to bill for a day the goods actually went out."
                   : "This bill, and the cash taken on it, will be recorded on this date."}
             </p>
@@ -389,6 +410,74 @@ export function BillingBuilder({
             </div>
           )}
         </div>
+
+        {offerOld && (
+          <div className={`mt-5 rounded-control border px-4 py-3 ${isOld ? "border-warn/40 bg-warn-soft" : "border-line"}`}>
+            <label className="flex cursor-pointer items-start gap-2.5 text-[15px] font-medium text-ink">
+              <input
+                type="checkbox"
+                checked={isOld}
+                onChange={(e) => setIsOld(e.target.checked)}
+                className="mt-1 h-4 w-4 accent-[var(--color-accent)]"
+              />
+              <span>
+                Old bill — don&apos;t change stock
+                <span className="block text-[13px] font-normal text-ink-muted">
+                  For a paper bill from before this system. The goods already left, so no stock is taken out.
+                </span>
+              </span>
+            </label>
+            {isOld && (
+              <div className="mt-3 grid grid-cols-1 gap-4 pl-6 sm:grid-cols-[220px_1fr]">
+                <div>
+                  <Label htmlFor="old-bill-no">Old bill number</Label>
+                  <Input
+                    id="old-bill-no"
+                    value={oldBillNo}
+                    onChange={(e) => setOldBillNo(e.target.value)}
+                    placeholder="e.g. 1452"
+                    maxLength={40}
+                    className="font-mono"
+                  />
+                  <p className="mt-1.5 text-[13px] text-ink-muted">The number on the paper. Optional.</p>
+                </div>
+                <fieldset>
+                  <legend className="mb-1.5 text-[13px] font-medium text-ink-muted">Money on this bill</legend>
+                  <label className="flex cursor-pointer items-start gap-2 text-[15px] text-ink">
+                    <input
+                      type="radio"
+                      name="old-money"
+                      checked={!recordOnly}
+                      onChange={() => setRecordOnly(false)}
+                      className="mt-1 accent-[var(--color-accent)]"
+                    />
+                    <span>
+                      Counts in accounts
+                      <span className="block text-[13px] text-ink-muted">
+                        Adds to the customer&apos;s balance and the sales reports, like a normal bill.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="mt-1.5 flex cursor-pointer items-start gap-2 text-[15px] text-ink">
+                    <input
+                      type="radio"
+                      name="old-money"
+                      checked={recordOnly}
+                      onChange={() => setRecordOnly(true)}
+                      className="mt-1 accent-[var(--color-accent)]"
+                    />
+                    <span>
+                      Record only
+                      <span className="block text-[13px] text-ink-muted">
+                        Saved and printable, but counts nowhere: no balance, no cash, not in reports.
+                      </span>
+                    </span>
+                  </label>
+                </fieldset>
+              </div>
+            )}
+          </div>
+        )}
       </Panel>
 
       {/* Items */}
@@ -555,80 +644,83 @@ export function BillingBuilder({
       </Panel>
 
       {/* Payments — split supported. On a quotation these are the terms only:
-          nothing is recorded until it becomes a bill. */}
-      <Panel pad>
-        <div className="mb-1 flex items-center justify-between">
-          <h2 className="font-semibold text-ink">Payment</h2>
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => setPayments((p) => [...p, { ...emptyPay }])}
-            className="px-3 py-1.5"
-          >
-            + Split payment
-          </Button>
-        </div>
-        <p className="mb-3 text-[13px] text-ink-muted">
-          {isQuote
-            ? "What the customer will pay when they order, and how. The rest is shown as going on udhaar. Nothing is recorded until the quotation becomes a bill."
-            : "Enter what the customer pays now. Leave blank (or pay less than the total) and the rest goes on their udhaar account."}
-        </p>
+          nothing is recorded until it becomes a bill. A record-only old bill
+          takes no payment at all. */}
+      {!(isOld && recordOnly) && (
+        <Panel pad>
+          <div className="mb-1 flex items-center justify-between">
+            <h2 className="font-semibold text-ink">Payment</h2>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setPayments((p) => [...p, { ...emptyPay }])}
+              className="px-3 py-1.5"
+            >
+              + Split payment
+            </Button>
+          </div>
+          <p className="mb-3 text-[13px] text-ink-muted">
+            {isQuote
+              ? "What the customer will pay when they order, and how. The rest is shown as going on udhaar. Nothing is recorded until the quotation becomes a bill."
+              : "Enter what the customer pays now. Leave blank (or pay less than the total) and the rest goes on their udhaar account."}
+          </p>
 
-        <div className="space-y-3">
-          {payments.map((p, i) => (
-            <div key={i} className="rounded-control border border-line p-3">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[140px_1fr_auto] sm:items-center">
-                <Select
-                  value={p.method}
-                  onChange={(e) => updatePay(i, { method: e.target.value as Pay["method"] })}
-                  aria-label="Payment method"
-                >
-                  <option value="CASH">Cash</option>
-                  <option value="ONLINE">Online transfer</option>
-                  <option value="CHEQUE">Cheque</option>
-                </Select>
-                <Input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  placeholder="Amount Rs"
-                  value={p.amountRs}
-                  onChange={(e) => updatePay(i, { amountRs: e.target.value })}
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => setPayments((prev) => (prev.length === 1 ? prev : prev.filter((_, x) => x !== i)))}
-                  className="px-3 py-2"
-                  disabled={payments.length === 1}
-                >
-                  ✕
-                </Button>
-              </div>
-              {p.method === "CHEQUE" && (
-                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <Input placeholder="Cheque number" value={p.chequeNumber} onChange={(e) => updatePay(i, { chequeNumber: e.target.value })} />
-                  <Input placeholder="Bank" value={p.chequeBank} onChange={(e) => updatePay(i, { chequeBank: e.target.value })} />
-                  <Input type="date" value={p.chequeDate} onChange={(e) => updatePay(i, { chequeDate: e.target.value })} />
+          <div className="space-y-3">
+            {payments.map((p, i) => (
+              <div key={i} className="rounded-control border border-line p-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[140px_1fr_auto] sm:items-center">
+                  <Select
+                    value={p.method}
+                    onChange={(e) => updatePay(i, { method: e.target.value as Pay["method"] })}
+                    aria-label="Payment method"
+                  >
+                    <option value="CASH">Cash</option>
+                    <option value="ONLINE">Online transfer</option>
+                    <option value="CHEQUE">Cheque</option>
+                  </Select>
+                  <Input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    placeholder="Amount Rs"
+                    value={p.amountRs}
+                    onChange={(e) => updatePay(i, { amountRs: e.target.value })}
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setPayments((prev) => (prev.length === 1 ? prev : prev.filter((_, x) => x !== i)))}
+                    className="px-3 py-2"
+                    disabled={payments.length === 1}
+                  >
+                    ✕
+                  </Button>
                 </div>
-              )}
-            </div>
-          ))}
-        </div>
+                {p.method === "CHEQUE" && (
+                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <Input placeholder="Cheque number" value={p.chequeNumber} onChange={(e) => updatePay(i, { chequeNumber: e.target.value })} />
+                    <Input placeholder="Bank" value={p.chequeBank} onChange={(e) => updatePay(i, { chequeBank: e.target.value })} />
+                    <Input type="date" value={p.chequeDate} onChange={(e) => updatePay(i, { chequeDate: e.target.value })} />
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
 
-        <div className="mt-4 space-y-1 border-t border-line pt-4 text-sm">
-          <div className="flex justify-between">
-            <span className="text-ink-muted">{isQuote ? "Pays on order" : "Paying now"}</span>
-            <span className="font-medium">{formatPKR(paidPaisa)}</span>
+          <div className="mt-4 space-y-1 border-t border-line pt-4 text-sm">
+            <div className="flex justify-between">
+              <span className="text-ink-muted">{isQuote ? "Pays on order" : "Paying now"}</span>
+              <span className="font-medium">{formatPKR(paidPaisa)}</span>
+            </div>
+            <div className="flex justify-between text-base">
+              <span className="font-medium text-ink-muted">Goes on udhaar</span>
+              <span className={`font-semibold ${udhaarPaisa > 0 ? "text-warn" : "text-ink"}`}>
+                {formatPKR(udhaarPaisa)}
+              </span>
+            </div>
           </div>
-          <div className="flex justify-between text-base">
-            <span className="font-medium text-ink-muted">Goes on udhaar</span>
-            <span className={`font-semibold ${udhaarPaisa > 0 ? "text-warn" : "text-ink"}`}>
-              {formatPKR(udhaarPaisa)}
-            </span>
-          </div>
-        </div>
-      </Panel>
+        </Panel>
+      )}
 
       {/* Warnings */}
       {shortStock && (
@@ -702,11 +794,15 @@ export function BillingBuilder({
         <StickyActionBar>
           <div className="flex flex-wrap items-baseline gap-x-8 gap-y-2">
             <TotalReadout label={isQuote ? "Quotation total" : "Bill total"} value={formatPKR(totalPaisa)} />
-            <TotalReadout
-              label="On udhaar"
-              value={formatPKR(udhaarPaisa)}
-              tone={udhaarPaisa > 0 ? "warn" : "ink"}
-            />
+            {isOld && recordOnly ? (
+              <TotalReadout label="Record only" value="counts nowhere" />
+            ) : (
+              <TotalReadout
+                label="On udhaar"
+                value={formatPKR(udhaarPaisa)}
+                tone={udhaarPaisa > 0 ? "warn" : "ink"}
+              />
+            )}
           </div>
           <div className="flex gap-2.5">
             <Button type="button" variant="secondary" onClick={() => router.push(isQuote || fromQuote ? "/quotations" : "/billing")}>
@@ -723,7 +819,9 @@ export function BillingBuilder({
                     ? `Update bill #${edit.number}`
                     : fromQuote
                       ? `Make bill from Q-${fromQuote.number}`
-                      : "Save & print"}
+                      : isOld
+                        ? "Save old bill & print"
+                        : "Save & print"}
             </Button>
           </div>
         </StickyActionBar>

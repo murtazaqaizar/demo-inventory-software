@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { requireOwnerPage } from "@/lib/guards";
 import { Badge, EmptyState, Panel, PanelHeader, PageHeader } from "@/components/ui";
-import { AddUserForm, ChangePasswordForm, ToggleActive } from "./user-forms";
+import { AddUserForm, ChangePasswordForm, PermissionsForm, ToggleActive } from "./user-forms";
 
 export default async function UsersPage() {
   await requireOwnerPage(); // OWNER only (feature 30)
@@ -14,7 +14,7 @@ export default async function UsersPage() {
     <div>
       <PageHeader
         title="Users"
-        description="Logins and roles. Passwords are stored scrambled (hashed) — never in plain text."
+        description="Logins, roles and what each staff login can open. Passwords are stored scrambled (hashed) — never in plain text."
       />
 
       <div className="mb-6">
@@ -47,6 +47,9 @@ export default async function UsersPage() {
                 <ToggleActive userId={u.id} active={u.active} />
               </div>
             </div>
+            {u.active && u.role === "STAFF" && (
+              <PermissionsForm userId={u.id} username={u.username} permissions={u.permissions} />
+            )}
             {u.active && <ChangePasswordForm userId={u.id} username={u.username} />}
           </div>
         ))}

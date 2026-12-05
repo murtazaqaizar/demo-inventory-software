@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { requireOwnerPage } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { getAccountBalances } from "@/lib/money-accounts";
 import { formatPKR } from "@/lib/money";
 import {
@@ -31,7 +31,7 @@ const typeLabel: Record<string, string> = {
 };
 
 export default async function CashBankPage() {
-  await requireOwnerPage();
+  await requirePage("cashBank");
 
   const accounts = await getAccountBalances();
   const movements = await prisma.moneyMovement.findMany({

@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { requireOwnerPage } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { formatPKR } from "@/lib/money";
 import {
   Badge,
@@ -25,7 +25,7 @@ export default async function ChequesPage({
 }: {
   searchParams: Promise<{ group?: string }>;
 }) {
-  await requireOwnerPage();
+  await requirePage("cheques");
 
   const sp = await searchParams;
   const group = sp.group === "month" ? "month" : "status";

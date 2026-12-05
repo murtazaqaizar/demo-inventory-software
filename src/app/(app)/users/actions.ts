@@ -7,6 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { requireOwnerApi } from "@/lib/guards";
 import { audit } from "@/lib/audit";
+import { DEFAULT_STAFF_PERMISSIONS, PERMISSIONS, cleanPermissions } from "@/lib/permissions";
 
 export type ActionResult = { ok: boolean; error?: string; message?: string };
 
@@ -65,6 +66,9 @@ export async function createUser(formData: FormData): Promise<ActionResult> {
         username: d.username.toLowerCase(),
         passwordHash: await bcrypt.hash(d.password, 10),
         role: d.role,
+        // A new staff login starts with what staff could always open; the owner
+        // can change it straight away on this page.
+        permissions: d.role === "STAFF" ? DEFAULT_STAFF_PERMISSIONS : [],
       },
     });
 
@@ -103,4 +107,41 @@ export async function toggleUserActive(formData: FormData): Promise<ActionResult
     revalidatePath("/users");
     return { ok: true, message: `${user.username} ${user.active ? "deactivated" : "reactivated"}` };
 }, (error) => ({ ok: false, error }));
+}
+
+// --- Staff permissions (client request 2026-12-05) -------------------------
+// The owner ticks which pages a staff login may open. The form sends one
+// "perm" field per ticked box. Takes effect on that person's next click,
+// because every page reads permissions from the database (lib/guards).
+export async function setPermissions(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const actor = await requireOwnerApi();
+    const userId = String(formData.get("userId") ?? "");
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) return { ok: false, error: "User not found" };
+    if (user.role === "OWNER") return { ok: false, error: "An owner can always open every page." };
+
+    const before = cleanPermissions(user.permissions);
+    const after = cleanPermissions(formData.getAll("perm").map(String));
+    await prisma.user.update({ where: { id: user.id }, data: { permissions: after } });
+
+    const label = (k: string) => PERMISSIONS.find((p) => p.key === k)?.label ?? k;
+    const added = after.filter((k) => !before.includes(k)).map(label);
+    const removed = before.filter((k) => !after.includes(k)).map(label);
+    const change = [
+      added.length ? `allowed ${added.join(", ")}` : "",
+      removed.length ? `removed ${removed.join(", ")}` : "",
+    ]
+      .filter(Boolean)
+      .join("; ");
+    await audit(
+      { id: actor.id, username: actor.username },
+      "USER_PERMISSIONS",
+      "User",
+      user.id,
+      `Permissions for “${user.username}”: ${change || "no change"}`
+    );
+    revalidatePath("/users");
+    return { ok: true, message: change ? `Saved for ${user.username}` : "No change" };
+  }, (error) => ({ ok: false, error }));
 }

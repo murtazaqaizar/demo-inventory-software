@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
-import { requireOwnerApi } from "@/lib/guards";
+import { requirePermApi } from "@/lib/guards";
 import { rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
 import { isBuiltIn, isKnownHead } from "@/lib/expense-heads";
@@ -22,7 +22,7 @@ const expenseSchema = z.object({
 // Record a running expense (spec feature 26) and reduce cash so money stays accurate.
 export async function createExpense(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requireOwnerApi();
+    await requirePermApi("expenses");
     const parsed = expenseSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const d = parsed.data;
@@ -64,7 +64,7 @@ const headSchema = z.object({ name: z.string().min(1, "Type a name for the head"
 
 export async function addExpenseHead(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireOwnerApi();
+    const user = await requirePermApi("expenses");
     const parsed = headSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const name = parsed.data.name.trim();
@@ -92,7 +92,7 @@ export async function addExpenseHead(formData: FormData): Promise<ActionResult> 
 
 export async function removeExpenseHead(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireOwnerApi();
+    const user = await requirePermApi("expenses");
     const id = String(formData.get("id") ?? "");
     if (!id) return { ok: false, error: "Which head?" };
 

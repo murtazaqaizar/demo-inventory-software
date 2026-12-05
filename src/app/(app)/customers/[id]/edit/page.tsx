@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { Panel, PageHeader } from "@/components/ui";
 import { CustomerEditForm } from "./edit-form";
 import { PermanentDeleteCustomer } from "../../permanent-delete";
@@ -10,7 +10,7 @@ export default async function EditCustomerPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const user = await requireUser();
+  const user = await requirePage("customers");
   const { id } = await params;
 
   const customer = await prisma.customer.findUnique({ where: { id } });

@@ -10,7 +10,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
-import { requireUserApi } from "@/lib/guards";
+import { requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { toMilli } from "@/lib/qty";
 import { dateFromInput } from "@/lib/dates";
@@ -41,7 +41,7 @@ const editSchema = poSchema.extend({ id: z.string().min(1) });
 
 export async function savePurchaseOrder(input: unknown): Promise<PurchaseOrderResult> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("purchaseOrders");
     const editing = typeof input === "object" && input !== null && "id" in input;
     const parsed = (editing ? editSchema : poSchema).safeParse(input);
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
@@ -97,7 +97,7 @@ export async function setPurchaseOrderStatus(
   status: "OPEN" | "RECEIVED" | "CANCELLED"
 ): Promise<{ ok: boolean; error?: string }> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("purchaseOrders");
     const parsed = z.enum(["OPEN", "RECEIVED", "CANCELLED"]).safeParse(status);
     if (!parsed.success) return { ok: false, error: "Unknown status." };
     const po = await prisma.purchaseOrder.findUnique({ where: { id } });

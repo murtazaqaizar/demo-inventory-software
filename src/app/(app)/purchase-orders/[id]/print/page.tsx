@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { formatPKR } from "@/lib/money";
 import { formatQtyUnit } from "@/lib/qty";
 import { lineTotal, sumLines } from "@/lib/receivables";
@@ -19,7 +19,7 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 }
 
 export default async function PurchaseOrderPrintPage({ params }: { params: Promise<{ id: string }> }) {
-  await requireUser();
+  await requirePage("purchaseOrders");
   const { id } = await params;
 
   const settings = await getBusinessSettings();

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { formatPKR } from "@/lib/money";
 import { sumLines } from "@/lib/receivables";
 import {
@@ -28,7 +28,7 @@ export default async function QuotationsPage({
 }: {
   searchParams: Promise<{ q?: string; from?: string; to?: string; page?: string }>;
 }) {
-  await requireUser();
+  await requirePage("quotations");
   const sp = await searchParams;
   const page = Math.max(1, parseInt(sp.page ?? "1", 10) || 1);
 

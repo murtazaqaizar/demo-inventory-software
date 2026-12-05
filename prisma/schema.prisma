@@ -28,6 +28,9 @@ model User {
   passwordHash String
   role         Role     @default(STAFF)
   active       Boolean  @default(true) // deactivate instead of deleting (keeps audit history)
+  // Pages a STAFF login may open (client request 2026-12-05). Keys from
+  // src/lib/permissions.ts. Ignored for OWNER, who can open everything.
+  permissions  String[] @default([])
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -156,6 +159,26 @@ model Brand {
 // a wrong file. Its products point at it, and it lists the categories, brands and
 // colors it CREATED — undo removes exactly what the import added, and only when
 // nothing has used them since. The row stays after an undo, as history.
+// One Excel import of old paper bills (client request 2026-12-05), kept so it can
+// be undone: it remembers the customers it CREATED and the cash/bank rows its
+// payments wrote (MoneyMovement has no link to a bill), so undo removes exactly
+// what the import added.
+model BillImport {
+  id          String    @id @default(cuid())
+  fileName    String
+  username    String // who imported; text, like AuditLog
+  billCount   Int
+  customerIds String[] // created by this import
+  movementIds String[] // cash / bank rows written for its payments
+  createdAt   DateTime  @default(now())
+  undoneAt    DateTime?
+  undoneBy    String?
+
+  invoices Invoice[]
+
+  @@index([createdAt])
+}
+
 model ProductImport {
   id           String    @id @default(cuid())
   fileName     String
@@ -404,6 +427,10 @@ enum PaymentMethod {
 enum InvoiceStatus {
   ACTIVE
   VOIDED // corrected/cancelled (improvement 2) — number kept for audit
+  // An old paper bill kept for reference only (client request 2026-12-05): it
+  // is listed and printable, but counts nowhere. Every balance, sales and
+  // report query reads ACTIVE bills only, so RECORD bills drop out by design.
+  RECORD
 }
 
 model Invoice {
@@ -420,6 +447,15 @@ model Invoice {
   voidedById  String?
   voidReason  String?
   notes       String?
+  // An old paper bill typed in after the fact (client request 2026-12-05). The
+  // goods left before this system tracked stock, so an old bill never writes
+  // stock movements: not when saved, edited or voided. Whether its money counts
+  // is the status: ACTIVE counts in balances and reports, RECORD does not.
+  isOld       Boolean       @default(false)
+  oldBillNo   String? // the number on the old paper bill, for finding it later
+  // Which Excel import of old bills made this bill, so that import can be undone.
+  importId    String?
+  billImport  BillImport? @relation(fields: [importId], references: [id], onDelete: SetNull)
   createdById String?
   createdAt   DateTime      @default(now())
 
@@ -435,6 +471,7 @@ model Invoice {
   // The receivables/aging/reports queries always filter on both at once.
   @@index([status, date])
   @@index([customerId, status])
+  @@index([importId])
 }
 
 // Money actually received against a bill at billing time. Multiple rows = split payment

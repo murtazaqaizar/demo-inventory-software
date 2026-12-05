@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
 import { todayInputValue } from "@/lib/dates";
@@ -7,8 +8,14 @@ import { locationChoice } from "@/lib/stock";
 import { PageHeader } from "@/components/ui";
 import { BillingBuilder } from "./billing-builder";
 
-export default async function NewBillPage() {
-  await requireUser();
+export default async function NewBillPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ old?: string }>;
+}) {
+  const user = await requirePage("billing");
+  const canOldBill = can(user.access, "oldBills");
+  const startOld = canOldBill && (await searchParams).old === "1";
 
   const [products, customers] = await Promise.all([
     prisma.product.findMany({ where: { active: true }, include: PRODUCT_INCLUDE, orderBy: { code: "asc" } }),
@@ -18,8 +25,12 @@ export default async function NewBillPage() {
   return (
     <div>
       <PageHeader
-        title="New bill"
-        description="Search a product, set the negotiated rate, and record what the customer pays now — the rest goes on udhaar."
+        title={startOld ? "Old bill" : "New bill"}
+        description={
+          startOld
+            ? "Type in a bill from before this system. It takes nothing out of stock."
+            : "Search a product, set the negotiated rate, and record what the customer pays now — the rest goes on udhaar."
+        }
       />
       <BillingBuilder
         products={await toPickerProducts(products)}
@@ -27,6 +38,8 @@ export default async function NewBillPage() {
         units={await listUnits()}
         today={todayInputValue()}
         {...await locationChoice(products.map((p) => p.id))}
+        canOldBill={canOldBill}
+        startOld={startOld}
       />
     </div>
   );

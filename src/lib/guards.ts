@@ -1,6 +1,22 @@
 import { cache } from "react";
 import { auth } from "@/auth";
 import { redirect } from "next/navigation";
+import { prisma } from "@/lib/prisma";
+import { can, cleanPermissions, type Access, type Permission } from "@/lib/permissions";
+
+// Role, active flag and page permissions are read from the database on every
+// request, not from the login cookie. So when the owner unticks a page or
+// switches a login off, it takes effect on that person's next click, with no
+// need for them to sign out. One small query, shared by everything in the
+// request through React's `cache`.
+const loadAccess = cache(async (userId: string): Promise<Access | null> => {
+  const u = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { role: true, active: true, permissions: true },
+  });
+  if (!u || !u.active) return null;
+  return { role: u.role, permissions: cleanPermissions(u.permissions) };
+});
 
 // For SERVER COMPONENTS / pages: redirect to login or dashboard when not allowed.
 //
@@ -9,12 +25,21 @@ import { redirect } from "next/navigation";
 export const requireUser = cache(async () => {
   const session = await auth();
   if (!session?.user) redirect("/login");
-  return session.user;
+  const access = await loadAccess(session.user.id);
+  if (!access) redirect("/login?error=inactive");
+  return { ...session.user, role: access.role, access };
 });
 
 export async function requireOwnerPage() {
   const user = await requireUser();
-  if (user.role !== "OWNER") redirect("/"); // staff bounced from money-side pages
+  if (user.role !== "OWNER") redirect("/"); // staff bounced from owner-only pages
+  return user;
+}
+
+/** A page staff may open only when the owner has ticked it for them. */
+export async function requirePage(key: Permission) {
+  const user = await requireUser();
+  if (!can(user.access, key)) redirect("/");
   return user;
 }
 
@@ -34,7 +59,9 @@ export class ForbiddenError extends Error {
 export async function requireUserApi() {
   const session = await auth();
   if (!session?.user) throw new ForbiddenError("Not authenticated");
-  return session.user;
+  const access = await loadAccess(session.user.id);
+  if (!access) throw new ForbiddenError("This login has been switched off");
+  return { ...session.user, role: access.role, access };
 }
 
 export async function requireOwnerApi() {
@@ -43,13 +70,34 @@ export async function requireOwnerApi() {
   return user;
 }
 
+/** A server action or route allowed only when the owner has ticked `key`. */
+export async function requirePermApi(key: Permission) {
+  const user = await requireUserApi();
+  if (!can(user.access, key)) throw new ForbiddenError("You don't have access to this. Ask the owner.");
+  return user;
+}
+
 // Wrap a route handler so ForbiddenError becomes a 403 JSON response.
 export function withOwner(
   handler: () => Promise<Response> | Response
 ): () => Promise<Response> {
+  return withGuard(requireOwnerApi, handler);
+}
+
+export function withPermission(
+  key: Permission,
+  handler: () => Promise<Response> | Response
+): () => Promise<Response> {
+  return withGuard(() => requirePermApi(key), handler);
+}
+
+function withGuard(
+  guard: () => Promise<unknown>,
+  handler: () => Promise<Response> | Response
+): () => Promise<Response> {
   return async () => {
     try {
-      await requireOwnerApi();
+      await guard();
       return await handler();
     } catch (e) {
       if (e instanceof ForbiddenError) {

@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { PRODUCT_BRAND } from "@/lib/products";
 import { productDetails } from "@/lib/product-label";
 import { docTitle } from "@/lib/doc-title";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { getBusinessSettings } from "@/lib/settings";
 import { formatQtyTotals, formatQtyUnit } from "@/lib/qty";
 import { contactLine, dateFieldOf, drawsTextHeader } from "@/lib/letterhead";
@@ -22,7 +22,7 @@ export default async function ChallanPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requireUser();
+  await requirePage("billing");
   const { id } = await params;
 
   const settings = await getBusinessSettings();

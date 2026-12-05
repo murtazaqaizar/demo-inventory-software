@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
-import { requireUserApi, requireOwnerApi } from "@/lib/guards";
+import { requireUserApi, requireOwnerApi, requirePermApi } from "@/lib/guards";
 import { rupeesToPaisa, formatPKR } from "@/lib/money";
 import { dateFromInput } from "@/lib/dates";
 import { getLocationStockMap, getStockAtLocation } from "@/lib/stock";
@@ -14,6 +14,7 @@ import { SHOP_LOCATION_ID, locStockKey } from "@/lib/locations";
 import { belowCostNames, billTotal, buildLines, itemRows, itemSchema, type BuiltLine } from "@/lib/bill-lines";
 import { getCustomerBalance } from "@/lib/receivables";
 import { audit } from "@/lib/audit";
+import { can } from "@/lib/permissions";
 import {
   reverseInvoiceMoney,
   writeInvoicePayments,
@@ -84,7 +85,25 @@ const invoiceSchema = z.object({
   // Split payments (improvement 6). Anything not covered here becomes udhaar.
   payments: z.array(paymentSchema).default([]),
   items: z.array(itemSchema).min(1, "Add at least one line"),
+  // Old paper bill (client request 2026-12-05): moves no stock. recordOnly =
+  // also counts in no balance or report (status RECORD); it takes no payment.
+  isOld: z.boolean().default(false),
+  oldBillNo: z.string().trim().max(40, "Old bill number is too long").optional(),
+  recordOnly: z.boolean().default(false),
 });
+
+type InvoiceInput = z.infer<typeof invoiceSchema>;
+
+// The old-bill rules shared by create and edit. Returns an error sentence, or
+// null when the bill may be saved.
+function oldBillProblem(d: InvoiceInput, mayEnterOld: boolean): string | null {
+  if (d.recordOnly && !d.isOld) return "Only an old bill can be record-only.";
+  if (d.isOld && !mayEnterOld) return "You don't have permission to enter old bills. Ask the owner.";
+  if (d.recordOnly && d.payments.length > 0) {
+    return "A record-only bill takes no payment. Remove the payment, or let the bill count in accounts.";
+  }
+  return null;
+}
 
 // Last rate sold to this customer for this product (spec feature 14).
 export async function getLastPrice(
@@ -146,12 +165,15 @@ async function findShortStock(
 
 export async function createInvoice(input: unknown): Promise<InvoiceResult> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("billing");
     const parsed = invoiceSchema.safeParse(input);
     if (!parsed.success) {
       return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
     }
     const d = parsed.data;
+    const oldProblem = oldBillProblem(d, can(user.access, "oldBills"));
+    if (oldProblem) return { ok: false, error: oldProblem };
+    if (d.isOld && d.quotationId) return { ok: false, error: "A bill made from a quotation can't be an old bill." };
 
     const built = await buildLines(d.items);
     if ("error" in built) return { ok: false, error: built.error };
@@ -160,7 +182,8 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
     if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
 
     // --- Improvement 1: don't let stock go negative silently ------------------
-    if (!d.confirmShortStock) {
+    // An old bill takes nothing from stock, so there is nothing to run short of.
+    if (!d.isOld && !d.confirmShortStock) {
       const shortStock = await findShortStock(lines, location);
       if (shortStock.length > 0) return { ok: false, shortStock };
     }
@@ -190,7 +213,8 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
     const udhaarPaisa = total - receivedPaisa;
 
     // --- Improvement 7: credit limit warning ---------------------------------
-    if (!d.confirmOverLimit && udhaarPaisa > 0 && customer.creditLimitPaisa > 0 && !customer.isCashCustomer) {
+    // Not for old bills: that credit was given long ago, the warning can't change it.
+    if (!d.isOld && !d.confirmOverLimit && udhaarPaisa > 0 && customer.creditLimitPaisa > 0 && !customer.isCashCustomer) {
       const current = await getCustomerBalance(customer.id);
       const projected = current + udhaarPaisa;
       if (projected > customer.creditLimitPaisa) {
@@ -220,12 +244,19 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
           notes: d.notes || null,
           createdById: user.id,
           ...(billDate ? { date: billDate } : {}),
+          isOld: d.isOld,
+          oldBillNo: d.isOld ? d.oldBillNo || null : null,
+          status: d.recordOnly ? "RECORD" : "ACTIVE",
           items: { create: itemRows(lines).map((r) => ({ ...r, locationId: location.id })) },
         },
       });
 
-      await writeSaleStock(tx, invoice.id, lines, location.id);
-      if (!customer.isCashCustomer) await writeLastPrices(tx, d.customerId, lines);
+      // An old bill's goods left before this system counted stock: no movement.
+      // Its rates are old too, so they don't replace the customer's last rate.
+      if (!d.isOld) {
+        await writeSaleStock(tx, invoice.id, lines, location.id);
+        if (!customer.isCashCustomer) await writeLastPrices(tx, d.customerId, lines);
+      }
 
       // Record each payment taken at billing time (split supported).
       await writeInvoicePayments(
@@ -258,9 +289,9 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
       "INVOICE_CREATE",
       "Invoice",
       result.id,
-      `Bill #${result.number} for ${customer.name} — ${formatPKR(total)}${
-        udhaarPaisa > 0 ? ` (${formatPKR(udhaarPaisa)} on udhaar)` : ""
-      }${quotation ? ` — from quotation Q-${quotation.number}` : ""}${
+      `${d.isOld ? "Old bill" : "Bill"} #${result.number} for ${customer.name} — ${formatPKR(total)}${
+        d.recordOnly ? " (record only)" : udhaarPaisa > 0 ? ` (${formatPKR(udhaarPaisa)} on udhaar)` : ""
+      }${d.isOld && d.oldBillNo ? ` — paper bill ${d.oldBillNo}` : ""}${quotation ? ` — from quotation Q-${quotation.number}` : ""}${
         location.id !== SHOP_LOCATION_ID ? ` — sold from ${location.name}` : ""
       }`
     );
@@ -281,7 +312,7 @@ const editInvoiceSchema = invoiceSchema.extend({ invoiceId: z.string().min(1) })
 
 export async function editInvoice(input: unknown): Promise<InvoiceResult> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("billing");
     const parsed = editInvoiceSchema.safeParse(input);
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
     const d = parsed.data;
@@ -292,6 +323,12 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     });
     if (!old) return { ok: false, error: "Bill not found" };
     if (old.status === "VOIDED") return { ok: false, error: "A voided bill cannot be edited" };
+    // An old bill, before or after the edit, needs the old-bills switch too.
+    const oldProblem = oldBillProblem(d, can(user.access, "oldBills"));
+    if (oldProblem) return { ok: false, error: oldProblem };
+    if (old.isOld && !can(user.access, "oldBills")) {
+      return { ok: false, error: "You don't have permission to change old bills. Ask the owner." };
+    }
 
     const built = await buildLines(d.items);
     if ("error" in built) return { ok: false, error: built.error };
@@ -300,11 +337,12 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
 
     // Stock check: the old bill's quantities are about to return — but only
-    // count them if they were sold from the location this bill now uses.
-    if (!d.confirmShortStock) {
+    // count them if they were sold from the location this bill now uses (and
+    // took stock at all: an old paper bill never did).
+    if (!d.isOld && !d.confirmShortStock) {
       const returning = new Map<string, number>();
       for (const it of old.items) {
-        if (!it.productId || it.locationId !== location.id) continue;
+        if (old.isOld || !it.productId || it.locationId !== location.id) continue;
         const k = stockKey(it.productId, it.colorId);
         returning.set(k, (returning.get(k) ?? 0) + it.qtyMilli);
       }
@@ -326,7 +364,7 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     const udhaarPaisa = newTotal - receivedPaisa;
 
     // Credit limit: swap the old bill's outstanding for the new one.
-    if (!d.confirmOverLimit && udhaarPaisa > 0 && customer.creditLimitPaisa > 0 && !customer.isCashCustomer) {
+    if (!d.isOld && !d.confirmOverLimit && udhaarPaisa > 0 && customer.creditLimitPaisa > 0 && !customer.isCashCustomer) {
       const oldTotal = billTotal(old.items);
       const oldPaid = old.payments.reduce((s, p) => s + p.amountPaisa, 0);
       const current = await getCustomerBalance(customer.id);
@@ -371,12 +409,17 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
           method: primaryMethod,
           notes: d.notes || null,
           date: newDate,
+          isOld: d.isOld,
+          oldBillNo: d.isOld ? d.oldBillNo || null : null,
+          status: d.recordOnly ? "RECORD" : "ACTIVE",
           items: { create: itemRows(lines).map((r) => ({ ...r, locationId: location.id })) },
         },
       });
 
-      await writeSaleStock(tx, old.id, lines, location.id);
-      if (!customer.isCashCustomer) await writeLastPrices(tx, d.customerId, lines);
+      if (!d.isOld) {
+        await writeSaleStock(tx, old.id, lines, location.id);
+        if (!customer.isCashCustomer) await writeLastPrices(tx, d.customerId, lines);
+      }
 
       await writeInvoicePayments(
         tx,
@@ -396,7 +439,9 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
       "INVOICE_EDIT",
       "Invoice",
       old.id,
-      `Edited bill #${old.number} (${customer.name}) — now ${formatPKR(newTotal)}`
+      `Edited ${d.isOld ? "old bill" : "bill"} #${old.number} (${customer.name}) — now ${formatPKR(newTotal)}${
+        d.recordOnly ? " (record only)" : ""
+      }`
     );
 
     revalidatePath("/billing");
@@ -428,7 +473,8 @@ export async function voidInvoice(formData: FormData): Promise<{ ok: boolean; er
 
     await prisma.$transaction(async (tx) => {
       // Put the stock back with reversing movements (history stays traceable).
-      await writeVoidRestock(tx, invoice.id, invoice.number, invoice.items);
+      // An old bill never took any, so there is nothing to put back.
+      if (!invoice.isOld) await writeVoidRestock(tx, invoice.id, invoice.number, invoice.items);
 
       // Reverse money that was actually received. A cheque is marked BOUNCED
       // rather than deleted — the register should still show it existed.

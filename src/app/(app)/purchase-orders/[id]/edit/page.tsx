@@ -1,13 +1,13 @@
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { listUnits } from "@/lib/products";
 import { poLabel, purchaseOrderSeed } from "@/lib/purchase-orders";
 import { PageHeader } from "@/components/ui";
 import { PurchaseOrderForm } from "../../po-form";
 
 export default async function EditPurchaseOrderPage({ params }: { params: Promise<{ id: string }> }) {
-  await requireUser();
+  await requirePage("purchaseOrders");
   const { id } = await params;
   const [po, units] = await Promise.all([
     prisma.purchaseOrder.findUnique({ where: { id }, include: { items: { orderBy: { position: "asc" } } } }),

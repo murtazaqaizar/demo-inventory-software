@@ -39,7 +39,7 @@ function prismaCode(e: unknown): string | null {
 
 export function describeActionError(e: unknown): string {
   if (e instanceof ForbiddenError) {
-    return "You don't have permission to do that. Ask the owner to sign in.";
+    return "You don't have permission to do that. Ask the owner.";
   }
 
   const code = prismaCode(e);

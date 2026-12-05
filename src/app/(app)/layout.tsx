@@ -18,7 +18,7 @@ export default async function AppLayout({
   return (
     <div className="flex min-h-screen flex-col bg-canvas">
       <TopNav
-        groups={sectionsFor(user.role)}
+        groups={sectionsFor(user.access)}
         user={{ name: user.name, role: user.role }}
         signOutAction={signOutAction}
       />

@@ -2,6 +2,7 @@ import "dotenv/config";
 import bcrypt from "bcryptjs";
 import { PrismaClient } from "../src/generated/prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { DEFAULT_STAFF_PERMISSIONS } from "../src/lib/permissions";
 
 const adapter = new PrismaPg({
   connectionString: process.env.DATABASE_URL,
@@ -22,7 +23,7 @@ async function main() {
   await prisma.user.upsert({
     where: { username: "staff" },
     update: {},
-    create: { name: "Staff", username: "staff", passwordHash: staffPass, role: "STAFF" },
+    create: { name: "Staff", username: "staff", passwordHash: staffPass, role: "STAFF", permissions: DEFAULT_STAFF_PERMISSIONS },
   });
 
   // --- Singleton "Cash Sale" walk-in customer (spec feature 12) -------------
