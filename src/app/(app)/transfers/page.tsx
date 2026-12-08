@@ -9,6 +9,7 @@ import { Pagination, SearchBar } from "@/components/list-controls";
 import type { Prisma } from "@/generated/prisma/client";
 
 const PAGE_SIZE = 25;
+const ITEMS_SHOWN = 3; // items listed per voucher before "Show N more"
 
 // Stock transfers between locations (client C, 2026-11-30), newest first.
 // Full history with pages, filters and the items moved on each voucher
@@ -145,14 +146,34 @@ export default async function TransfersPage({
                       {t.fromLocation.name} → {t.toLocation.name}
                     </td>
                     <td className={tdClass} data-label="Items moved">
+                      {/* Long vouchers made the list hard to scan (client, 2026-12-08): show the
+                          first few, the rest behind "Show N more" (native <details>, no JS). */}
                       <ul className="space-y-0.5 text-[14px]">
-                        {t.movements.map((m) => (
+                        {t.movements.slice(0, ITEMS_SHOWN).map((m) => (
                           <li key={m.id}>
                             {productLabel(m.product, m.color?.name)}
                             <span className="font-mono text-ink-muted"> · {formatQtyUnit(m.qtyMilli, unitOf(m.product))}</span>
                           </li>
                         ))}
                       </ul>
+                      {t.movements.length > ITEMS_SHOWN && (
+                        <details className="group mt-1 text-[14px]">
+                          <summary className="cursor-pointer list-none font-medium text-accent hover:underline [&::-webkit-details-marker]:hidden">
+                            <span className="group-open:hidden">
+                              Show {t.movements.length - ITEMS_SHOWN} more item{t.movements.length - ITEMS_SHOWN === 1 ? "" : "s"}
+                            </span>
+                            <span className="hidden group-open:inline">Show less</span>
+                          </summary>
+                          <ul className="mt-0.5 space-y-0.5">
+                            {t.movements.slice(ITEMS_SHOWN).map((m) => (
+                              <li key={m.id}>
+                                {productLabel(m.product, m.color?.name)}
+                                <span className="font-mono text-ink-muted"> · {formatQtyUnit(m.qtyMilli, unitOf(m.product))}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
                     </td>
                     <td className={`${tdClass} text-ink-muted`} data-label="By">
                       {t.username}
