@@ -1,7 +1,7 @@
-// The A4 sheet every printed document sits on, with the shop's letterhead
+// The sheet every printed document sits on, with the shop's letterhead
 // behind it.
 //
-// Two things here are less obvious than they look:
+// Three things here are less obvious than they look:
 //
 // 1. The artwork is a real <img>, never a CSS background. Browsers drop
 //    background images from printouts unless the user ticks "Background
@@ -9,11 +9,13 @@
 //    always prints.
 //
 // 2. It is `position: fixed`, which in print means it repaints on EVERY page —
-//    so a bill that runs onto a second sheet still lands on letterhead. A fixed
-//    element is positioned against the page's content box (inside the @page
-//    margins), so it is pulled back out by exactly those margins and sized to
-//    the full 210x297mm sheet. That is what lets the artwork bleed to the paper
-//    edge while the text stays inside the margins.
+//    so a bill that runs onto a second sheet still lands on letterhead.
+//
+// 3. With artwork, the @page margins are ZERO and the margins become padding on
+//    the sheet instead. Chrome clips everything to the @page content box, so
+//    artwork pulled out into the margins with negative offsets does not print
+//    at all. `box-decoration-break: clone` repeats the padding on every printed
+//    page, so page 2's text still clears the letterhead.
 //
 // The margins come from settings because every letterhead puts its logo and
 // footer somewhere different, and the owner needs to nudge the text clear of
@@ -50,30 +52,71 @@ export function PrintSheet({
   return (
     <>
       <style>{`
-        @page { size: A4; margin: ${top}mm ${side}mm ${bottom}mm; }
+        @page { size: A4; margin: ${artwork ? "0" : `${top}mm ${side}mm ${bottom}mm`}; }
         @media print {
+          .print-sheet-frame {
+            max-width: none !important;
+            width: 100% !important;
+          }
           .letterhead-layer {
             display: block !important;
             position: fixed;
-            top: -${top}mm;
-            left: -${side}mm;
-            width: ${A4_WIDTH_MM}mm;
-            height: ${A4_HEIGHT_MM}mm;
-            z-index: -1;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            max-width: none !important;
+            max-height: none !important;
+            object-fit: fill;
+            /* 0, not -1: a negative z-index sinks it under the page's own
+               backgrounds. The sheet sits above it at 1. */
+            z-index: 0;
           }
-          /* The sheet is forced opaque white for print in globals.css, which
-             would paint straight over the artwork behind it. */
-          .print-sheet.has-letterhead { background: transparent !important; }
-          /* Fixed like the artwork, so it lands on the rule on every page. */
+          .print-sheet.has-letterhead {
+            /* The sheet is forced opaque white for print in globals.css, which
+               would paint straight over the artwork behind it. */
+            background: transparent !important;
+            z-index: 1;
+            /* The on-screen min-height is a hair taller than A4 and spills a
+               blank second page. */
+            min-height: 0 !important;
+            /* Repeat the margin padding on every printed page, so page 2's
+               text also clears the letterhead's header and footer. */
+            box-decoration-break: clone;
+            -webkit-box-decoration-break: clone;
+          }
+          /* Fixed like the artwork, so it lands on the rule on every page. The
+             page has no margins, so these are plain paper coordinates. */
           .letterhead-date {
             position: fixed;
-            top: ${dateField ? dateField.yMm - top : 0}mm;
-            left: ${dateField ? dateField.xMm - side : 0}mm;
+            top: ${dateField ? dateField.yMm : 0}mm;
+            left: ${dateField ? dateField.xMm : 0}mm;
+          }
+          /* iOS Safari ignores @page margins/size and locks position:fixed to the
+             narrow phone screen viewport during print, squishing the letterhead
+             into the left half of the sheet. Position it against the full-width
+             sheet frame instead, capped at 250mm so it fits both A4 and US Letter
+             without spilling onto a blank page 2. */
+          @supports (-webkit-touch-callout: none) {
+            .letterhead-layer {
+              position: absolute !important;
+              top: 0;
+              left: 0;
+              right: 0;
+              bottom: auto;
+              width: 100% !important;
+              height: auto !important;
+              max-width: none !important;
+              max-height: 250mm !important;
+              object-fit: fill;
+            }
+            .letterhead-date {
+              position: absolute !important;
+            }
           }
         }
       `}</style>
 
-      <div className="relative mx-auto max-w-[794px]">
+      <div className="print-sheet-frame relative mx-auto max-w-[794px]">
         {artwork && (
           // eslint-disable-next-line @next/next/no-img-element
           <img

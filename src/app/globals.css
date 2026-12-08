@@ -130,8 +130,10 @@ input[type="month"] {
    Responsive tables: on phones each row becomes a stacked card with labels
    (no sideways scrolling). Add class "rtable" to the <table> and data-label
    to each <td>. Group headers become sticky section labels.
+   Screen only: a printed page is narrow enough to match this query too, and a
+   customer statement must print as a table, not as phone cards.
    ═══════════════════════════════════════════════════════════════════════════ */
-@media (max-width: 767px) {
+@media screen and (max-width: 767px) {
   table.rtable {
     min-width: 0 !important;
     display: block;
@@ -227,6 +229,10 @@ input[type="month"] {
   }
   table {
     border-color: #000 !important;
+  }
+  /* On paper a responsive table fits the sheet instead of its screen minimum. */
+  table.rtable {
+    min-width: 0 !important;
   }
   /* Status tints must not print — a statement is not app chrome. */
   .print-sheet [class*="bg-ok"],
