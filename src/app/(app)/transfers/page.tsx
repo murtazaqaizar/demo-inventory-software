@@ -121,21 +121,22 @@ export default async function TransfersPage({
             <table className={tableClass}>
               <thead>
                 <tr>
-                  <th className={thClass}>#</th>
+                  <th className={thClass}>Voucher</th>
                   <th className={thClass}>Date</th>
                   <th className={thClass}>From → To</th>
                   <th className={thClass}>Items moved</th>
                   <th className={thClass}>By</th>
                   <th className={thClass}>Note</th>
+                  <th className={thClass}>
+                    <span className="sr-only">Open</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {transfers.map((t) => (
                   <tr key={t.id} className={`${rowClass} align-top`}>
-                    <td className={`${tdClass} font-mono`} data-label="#">
-                      <Link href={`/transfers/${t.id}`} className="underline underline-offset-2">
-                        #{t.number}
-                      </Link>
+                    <td className={`${tdClass} font-mono font-semibold text-ink`} data-label="Voucher">
+                      #{t.number}
                     </td>
                     <td className={`${tdClass} font-mono text-ink-muted`} data-label="Date">
                       {t.createdAt.toLocaleDateString("en-PK")}
@@ -158,6 +159,14 @@ export default async function TransfersPage({
                     </td>
                     <td className={`${tdClass} text-ink-muted`} data-label="Note">
                       {t.note ?? "—"}
+                    </td>
+                    <td className={`${tdClass} text-right`} data-label="">
+                      {/* A plain button: the bare "#9" link was easy to miss (client, 2026-12-08). */}
+                      <Link href={`/transfers/${t.id}`} aria-label={`View or print transfer #${t.number}`}>
+                        <Button variant="secondary" size="sm" type="button" className="whitespace-nowrap">
+                          View / print
+                        </Button>
+                      </Link>
                     </td>
                   </tr>
                 ))}
