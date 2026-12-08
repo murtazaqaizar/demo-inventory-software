@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { requireOwnerApi } from "@/lib/guards";
 import { audit } from "@/lib/audit";
+import { dayEnd, todayInputValue } from "@/lib/dates";
 import { SETTINGS_ID } from "@/lib/settings";
 import { describeRender, pdfToLetterheadPng } from "@/lib/pdf-letterhead";
 
@@ -204,5 +205,31 @@ export async function removeLetterhead(): Promise<ActionResult> {
     await audit(user, "SETTINGS_LETTERHEAD_REMOVE", "BusinessSettings", SETTINGS_ID, "Removed the letterhead image");
     revalidatePrintPages();
     return { ok: true, message: "Letterhead removed. Documents print with the plain header again." };
+  }, (error) => ({ ok: false, error }));
+}
+
+// Close the books through a day (accounting P3): nothing can be dated on or
+// before it, and nothing dated then can be edited or voided. Only a day before
+// today can be closed. Blank re-opens everything; moving the date back re-opens
+// the days after it. Every change is logged.
+export async function closeBooks(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requireOwnerApi();
+    const value = String(formData.get("closedThrough") ?? "").trim();
+    let through: Date | null = null;
+    if (value) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return { ok: false, error: "Pick a date." };
+      if (value >= todayInputValue()) return { ok: false, error: "Only days before today can be closed." };
+      through = dayEnd(value);
+    }
+    await prisma.businessSettings.upsert({
+      where: { id: SETTINGS_ID },
+      create: { id: SETTINGS_ID, booksClosedThrough: through },
+      update: { booksClosedThrough: through },
+    });
+    const label = through ? `Closed the books through ${value}` : "Re-opened all periods";
+    await audit(user, "BOOKS_CLOSE", "BusinessSettings", SETTINGS_ID, label);
+    revalidatePath("/settings");
+    return { ok: true, message: through ? `Books closed through ${value}.` : "All periods are open." };
   }, (error) => ({ ok: false, error }));
 }

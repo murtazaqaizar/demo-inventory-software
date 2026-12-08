@@ -20,6 +20,7 @@ export function ReceivePayment({ customerId, bills }: { customerId: string; bill
       fieldPrefix="bill_"
       docWord="bill"
       methods={METHODS}
+      chequeMethod="CHEQUE"
       submitLabel="Record payment"
       action={recordCustomerPayment}
     />
@@ -31,11 +32,13 @@ export function LinkedBillRow({
   billNo,
   amountPaisa,
   canReduce,
+  reduceNote,
 }: {
   allocationId: string;
   billNo: number;
   amountPaisa: number;
   canReduce: boolean;
+  reduceNote?: string;
 }) {
   return (
     <LinkedDocRow
@@ -43,6 +46,7 @@ export function LinkedBillRow({
       label={`Bill #${billNo}`}
       amountPaisa={amountPaisa}
       canReduce={canReduce}
+      reduceNote={reduceNote}
       remove={removeBillFromPayment}
     />
   );

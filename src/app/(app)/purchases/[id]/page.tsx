@@ -8,6 +8,8 @@ import { formatQtyTotals, formatQtyUnit, lineAmount, unitOf } from "@/lib/qty";
 import { formatPKR } from "@/lib/money";
 import { getCreditPurchases, getSupplierBalance } from "@/lib/suppliers";
 import { Badge, Button, Panel, PageHeader } from "@/components/ui";
+import { isToday } from "@/lib/dates";
+import { VoidPurchase } from "../void-purchase";
 
 function Row({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
   return (
@@ -88,12 +90,25 @@ export default async function PurchaseDetailPage({
             <Link href="/purchases">
               <Button variant="secondary">← All purchases</Button>
             </Link>
-            <Link href={`/purchases/${purchase.id}/edit`}>
-              <Button>Edit</Button>
-            </Link>
+            {purchase.status === "ACTIVE" && isToday(purchase.createdAt) && (
+              <Link href={`/purchases/${purchase.id}/edit`}>
+                <Button>Edit</Button>
+              </Link>
+            )}
           </div>
         }
       />
+
+      {purchase.status === "VOIDED" ? (
+        <p className="mb-4 border border-bad/40 bg-bad-soft px-3 py-2 text-sm font-semibold text-bad">
+          VOIDED{purchase.voidReason ? ` — ${purchase.voidReason}` : ""}. Its stock and supplier charge were reversed;
+          the record is kept for history.
+        </p>
+      ) : (
+        <div className="mb-4">
+          <VoidPurchase purchaseId={purchase.id} number={purchase.number} />
+        </div>
+      )}
 
       <div className="mb-6 flex flex-wrap gap-2">
         {purchase.isImport ? (

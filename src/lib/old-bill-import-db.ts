@@ -11,6 +11,7 @@ import { colorsOf } from "@/lib/variants";
 import { unitOf } from "@/lib/qty";
 import { dateFromInput, todayInputValue } from "@/lib/dates";
 import type { BillCatalog, BillImportPlan } from "@/lib/old-bill-import";
+import { booksClosedThrough } from "@/lib/period";
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
@@ -215,8 +216,14 @@ export async function checkBillUndo(importId: string, db: Db = prisma): Promise<
   const bills = await db.invoice.findMany({
     where: { importId },
     orderBy: { number: "asc" },
-    select: { id: true, number: true, oldBillNo: true, status: true, _count: { select: { creditNotes: true } } },
+    select: { id: true, number: true, oldBillNo: true, status: true, date: true, _count: { select: { creditNotes: true } } },
   });
+  // Closed books (accounting P3): bills dated in a closed period stay.
+  const through = await booksClosedThrough(db);
+  if (through && bills.some((b) => b.date.getTime() <= through.getTime())) {
+    const day = through.toLocaleDateString("en-PK", { day: "numeric", month: "short", year: "numeric" });
+    return { ok: false, error: `The books are closed up to ${day}, and some of these bills are dated in that period, so this import can't be undone.` };
+  }
   const edited = new Set(
     (
       await db.auditLog.findMany({

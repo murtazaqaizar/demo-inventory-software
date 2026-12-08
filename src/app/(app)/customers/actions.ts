@@ -7,11 +7,18 @@ import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requireOwnerApi, requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
-import { sumLines } from "@/lib/receivables";
-import { can } from "@/lib/permissions";
 import { audit } from "@/lib/audit";
+import { getCustomerBalance, paymentCounts, sumLines, sumPaid } from "@/lib/receivables";
+import {
+  overpaymentWarning,
+  recordCustomerPaymentTx,
+  removeBillFromPaymentTx,
+  reverseCustomerPaymentTx,
+} from "@/lib/customer-payments";
 
-export type ActionResult = { ok: boolean; error?: string; message?: string };
+// `overpay`: the payment is more than the customer owes; the form shows this and
+// asks the user to confirm before sending it again.
+export type ActionResult = { ok: boolean; error?: string; message?: string; overpay?: string };
 
 const customerSchema = z.object({
   name: z.string().min(1, "Name is required"),
@@ -125,53 +132,6 @@ export async function restoreCustomer(formData: FormData): Promise<ActionResult>
 }, (error) => ({ ok: false, error }));
 }
 
-// PERMANENT delete — the customer and ALL their bills, payments and returns are
-// erased for good. Owner-only, confirmed in the UI. Stock and cash are left as-is
-// (those already happened); void the bills first if you want them reversed.
-export async function permanentlyDeleteCustomer(formData: FormData): Promise<ActionResult> {
-  return safeAction(async () => {
-    const actor = await requireOwnerApi();
-    const customerId = String(formData.get("customerId") ?? "");
-    if (!customerId) return { ok: false, error: "Missing customer" };
-
-    const customer = await prisma.customer.findUnique({ where: { id: customerId } });
-    if (!customer) return { ok: false, error: "Customer not found" };
-    if (customer.isCashCustomer) return { ok: false, error: "The Cash Sale customer cannot be deleted" };
-
-    await prisma.$transaction(async (tx) => {
-      const invoices = await tx.invoice.findMany({ where: { customerId }, select: { id: true } });
-      const creditNotes = await tx.creditNote.findMany({ where: { customerId }, select: { id: true } });
-      const invIds = invoices.map((i) => i.id);
-      const cnIds = creditNotes.map((c) => c.id);
-
-      // Keep the stock movements as historical fact — just unlink them from the deleted docs.
-      await tx.stockMovement.updateMany({
-        where: { OR: [{ invoiceId: { in: invIds } }, { creditNoteId: { in: cnIds } }] },
-        data: { invoiceId: null, creditNoteId: null },
-      });
-
-      // Delete records (invoice items/payments and credit-note items cascade automatically).
-      await tx.invoice.deleteMany({ where: { customerId } });
-      await tx.payment.deleteMany({ where: { customerId } });
-      await tx.creditNote.deleteMany({ where: { customerId } });
-      await tx.customerProductPrice.deleteMany({ where: { customerId } });
-      await tx.customer.delete({ where: { id: customerId } });
-    }, TX_OPTIONS);
-
-    await audit(
-      { id: actor.id, username: actor.username },
-      "CUSTOMER_PURGE",
-      "Customer",
-      customerId,
-      `Permanently deleted customer “${customer.name}” and all their bills`
-    );
-    revalidatePath("/customers");
-    revalidatePath("/aging");
-    revalidatePath("/billing");
-    return { ok: true, message: `${customer.name} and all their records were permanently deleted.` };
-}, (error) => ({ ok: false, error }));
-}
-
 const limitSchema = z.object({
   customerId: z.string().min(1),
   creditLimitRs: z.coerce.number().min(0),
@@ -198,6 +158,10 @@ const paymentSchema = z.object({
   amountRs: z.coerce.number().positive("Enter an amount"),
   method: z.enum(["CASH", "CHEQUE", "ONLINE"]).default("CASH"),
   note: z.string().optional(),
+  chequeNumber: z.string().trim().optional(),
+  chequeBank: z.string().trim().optional(),
+  // Set by the form after the user has seen the "more than they owe" warning.
+  confirmOverpay: z.string().optional(),
 });
 
 // Lump-sum payment against the customer's balance (spec feature 21).
@@ -210,8 +174,11 @@ export async function recordCustomerPayment(formData: FormData): Promise<ActionR
     const user = await requirePermApi("customers");
     const parsed = paymentSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
-    const { customerId, amountRs, method, note } = parsed.data;
+    const { customerId, amountRs, method, note, chequeNumber, chequeBank, confirmOverpay } = parsed.data;
     const amountPaisa = rupeesToPaisa(amountRs);
+
+    const customer = await prisma.customer.findUnique({ where: { id: customerId }, select: { name: true } });
+    if (!customer) return { ok: false, error: "Customer not found." };
 
     const links: { invoiceId: string; amountPaisa: number }[] = [];
     for (const [key, value] of formData.entries()) {
@@ -225,7 +192,6 @@ export async function recordCustomerPayment(formData: FormData): Promise<ActionR
     if (linkedTotal > amountPaisa) {
       return { ok: false, error: `The bills add up to ${formatPKR(linkedTotal)}, more than the ${formatPKR(amountPaisa)} received.` };
     }
-
     let billNos: number[] = [];
     if (links.length > 0) {
       const bills = await prisma.invoice.findMany({
@@ -236,8 +202,10 @@ export async function recordCustomerPayment(formData: FormData): Promise<ActionR
           customerId: true,
           status: true,
           items: { select: { qtyMilli: true, ratePaisa: true, isSample: true } },
-          payments: { select: { amountPaisa: true } },
-          allocations: { select: { amountPaisa: true } },
+          payments: { select: { amountPaisa: true, cheque: { select: { status: true } } } },
+          allocations: {
+            select: { amountPaisa: true, payment: { select: { amountPaisa: true, reversedAt: true, cheque: { select: { status: true } } } } },
+          },
         },
       });
       const byId = new Map(bills.map((b) => [b.id, b]));
@@ -245,62 +213,85 @@ export async function recordCustomerPayment(formData: FormData): Promise<ActionR
         const b = byId.get(l.invoiceId);
         if (!b || b.customerId !== customerId) return { ok: false, error: "One of the bills is not this customer's. Refresh the page." };
         if (b.status !== "ACTIVE") return { ok: false, error: `Bill #${b.number} is not an active bill.` };
-        // What the bill still owes before any unlinked advance is applied.
+        // What the bill still owes before any unlinked advance is applied: money
+        // taken at billing (bounced cheques excluded) and links from payments
+        // that still count.
         const owing =
           sumLines(b.items) -
-          b.payments.reduce((s, p) => s + p.amountPaisa, 0) -
-          b.allocations.reduce((s, a) => s + a.amountPaisa, 0);
+          sumPaid(b.payments) -
+          b.allocations.filter((a) => paymentCounts(a.payment)).reduce((s, a) => s + a.amountPaisa, 0);
         if (l.amountPaisa > owing) {
           return { ok: false, error: `Bill #${b.number} only owes ${formatPKR(Math.max(0, owing))}.` };
         }
       }
       billNos = links.map((l) => byId.get(l.invoiceId)!.number);
     }
+    if (!confirmOverpay) {
+      const overpay = overpaymentWarning(customer.name, await getCustomerBalance(customerId), amountPaisa);
+      if (overpay) return { ok: false, overpay };
+    }
 
-    const payment = await prisma.$transaction(async (tx) => {
-      const payment = await tx.payment.create({
-        data: {
+    const payment = await prisma.$transaction(
+      (tx) =>
+        recordCustomerPaymentTx(tx, {
           customerId,
+          customerName: customer.name,
           amountPaisa,
           method,
-          note: note || "Payment received",
-          allocations: { create: links },
-        },
-      });
-      // Cash/online receipts move money into an account (feature 24). Cheque payments
-      // are tracked via the cheque register (Step 12) and clear later.
-      if (method === "CASH" || method === "ONLINE") {
-        const kind = method === "CASH" ? "CASH" : "BANK";
-        const account = await tx.moneyAccount.findFirst({ where: { kind } });
-        if (account) {
-          await tx.moneyMovement.create({
-            data: {
-              accountId: account.id,
-              type: "CUSTOMER_PAYMENT",
-              amountPaisa,
-              note: `Payment from customer`,
-            },
-          });
-        }
-      }
-      return payment;
-    }, TX_OPTIONS);
+          note,
+          chequeNumber,
+          chequeBank,
+          allocations: links,
+        }),
+      TX_OPTIONS
+    );
 
-    const customer = await prisma.customer.findUnique({ where: { id: customerId }, select: { name: true } });
     await audit(
-      user,
-      "PAYMENT_RECEIVE",
+      { id: user.id, username: user.username },
+      "PAYMENT_CREATE",
       "Payment",
       payment.id,
-      `${formatPKR(amountPaisa)} ${method.toLowerCase()} from ${customer?.name ?? "customer"}` +
+      `Payment from ${customer.name} — ${formatPKR(amountPaisa)} (${method.toLowerCase()})` +
         (billNos.length ? ` against bill ${billNos.map((n) => `#${n}`).join(", ")}` : "") +
-        (amountPaisa > linkedTotal && billNos.length ? `, ${formatPKR(amountPaisa - linkedTotal)} advance` : "")
+        (billNos.length && amountPaisa > linkedTotal ? `, ${formatPKR(amountPaisa - linkedTotal)} advance` : "")
     );
 
     revalidatePath("/customers");
     revalidatePath(`/customers/${customerId}`);
     revalidatePath("/aging");
     revalidatePath("/billing");
+    revalidatePath("/cheques");
+    revalidatePath("/cash-bank");
+    return { ok: true };
+}, (error) => ({ ok: false, error }));
+}
+
+// Undo a lump-sum payment entered by mistake (owner only) — the money goes back
+// out of its account and the customer owes it again. See reverseCustomerPaymentTx.
+export async function reverseCustomerPayment(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requireOwnerApi();
+    const paymentId = String(formData.get("paymentId") ?? "");
+    if (!paymentId) return { ok: false, error: "Payment not found" };
+    const reason = String(formData.get("reason") ?? "").trim();
+    if (!reason) return { ok: false, error: "Give a reason for reversing this payment." };
+
+    const result = await prisma.$transaction((tx) => reverseCustomerPaymentTx(tx, paymentId, { userId: user.id, reason }), TX_OPTIONS);
+    if (!result.ok) return { ok: false, error: result.error };
+
+    await audit(
+      { id: user.id, username: user.username },
+      "PAYMENT_REVERSE",
+      "Payment",
+      paymentId,
+      `Reversed a ${formatPKR(result.amountPaisa)} ${result.method.toLowerCase()} payment — ${reason}`
+    );
+
+    revalidatePath("/customers");
+    revalidatePath(`/customers/${result.customerId}`);
+    revalidatePath("/billing");
+    revalidatePath("/cheques");
+    revalidatePath("/cash-bank");
     return { ok: true };
 }, (error) => ({ ok: false, error }));
 }
@@ -310,75 +301,43 @@ const unlinkSchema = z.object({
   mode: z.enum(["ADVANCE", "REDUCE"]),
 });
 
-// Take one bill off a payment (client request 2026-12-08), e.g. it was added by
-// mistake or twice. Chosen each time:
-//   ADVANCE — the customer really paid it; the money stays on their account and
-//             settles their oldest bills.
-//   REDUCE  — the customer didn't pay that part; the payment shrinks by the
-//             bill's share and, for cash/online, the money comes back out of
-//             Cash in Hand / Bank. Needs Cash & Bank access as well.
+// Take one bill off a payment (client request 2026-12-08). "Keep as advance"
+// only moves which bill the money settles, so any login may do it. "Reduce"
+// reverses the payment and re-enters it smaller (money goes back out), so it is
+// owner only, like reversing a payment. See removeBillFromPaymentTx.
 export async function removeBillFromPayment(input: unknown): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requirePermApi("customers");
     const parsed = unlinkSchema.safeParse(input);
     if (!parsed.success) return { ok: false, error: "Invalid request." };
     const { allocationId, mode } = parsed.data;
-    if (mode === "REDUCE" && !can(user.access, "cashBank")) {
-      return { ok: false, error: "Reducing a payment changes Cash & Bank. Ask the owner." };
-    }
+    const user = mode === "REDUCE" ? await requireOwnerApi() : await requirePermApi("customers");
 
-    const alloc = await prisma.paymentAllocation.findUnique({
-      where: { id: allocationId },
-      include: {
-        invoice: { select: { number: true } },
-        payment: { include: { customer: { select: { id: true, name: true } } } },
-      },
-    });
-    if (!alloc) return { ok: false, error: "That bill is no longer on this payment. Refresh the page." };
-    const { payment } = alloc;
-    const billNo = alloc.invoice.number;
+    const result = await prisma.$transaction(
+      (tx) => removeBillFromPaymentTx(tx, allocationId, mode, { userId: user.id }),
+      TX_OPTIONS
+    );
+    if (!result.ok) return { ok: false, error: result.error };
 
-    await prisma.$transaction(async (tx) => {
-      await tx.paymentAllocation.delete({ where: { id: alloc.id } });
-      if (mode === "ADVANCE") return;
-
-      const left = payment.amountPaisa - alloc.amountPaisa;
-      if (left > 0) {
-        await tx.payment.update({ where: { id: payment.id }, data: { amountPaisa: left } });
-      } else {
-        await tx.payment.delete({ where: { id: payment.id } });
-      }
-      if (payment.method === "CASH" || payment.method === "ONLINE") {
-        const kind = payment.method === "CASH" ? "CASH" : "BANK";
-        const account = await tx.moneyAccount.findFirst({ where: { kind } });
-        if (account) {
-          await tx.moneyMovement.create({
-            data: {
-              accountId: account.id,
-              type: "CUSTOMER_PAYMENT",
-              amountPaisa: -alloc.amountPaisa,
-              note: `Payment reduced: bill #${billNo} taken off (${payment.customer.name})`,
-            },
-          });
-        }
-      }
-    }, TX_OPTIONS);
-
+    const left = result.paymentPaisa - result.billPaisa;
     await audit(
-      user,
+      { id: user.id, username: user.username },
       mode === "ADVANCE" ? "PAYMENT_UNLINK" : "PAYMENT_REDUCE",
       "Payment",
-      payment.id,
+      allocationId,
       mode === "ADVANCE"
-        ? `Took bill #${billNo} off ${payment.customer.name}'s payment of ${formatPKR(payment.amountPaisa)}; ${formatPKR(alloc.amountPaisa)} kept as advance`
-        : `Took bill #${billNo} off ${payment.customer.name}'s payment; payment reduced by ${formatPKR(alloc.amountPaisa)} to ${formatPKR(payment.amountPaisa - alloc.amountPaisa)}`
+        ? `Took bill #${result.billNo} off ${result.customerName}'s payment of ${formatPKR(result.paymentPaisa)}; ${formatPKR(result.billPaisa)} kept as advance`
+        : `Took bill #${result.billNo} off ${result.customerName}'s payment of ${formatPKR(result.paymentPaisa)}: reversed it` +
+            (left > 0 ? ` and re-entered ${formatPKR(left)}` : "")
     );
 
     revalidatePath("/customers");
-    revalidatePath(`/customers/${payment.customer.id}`);
+    revalidatePath(`/customers/${result.customerId}`);
     revalidatePath("/aging");
     revalidatePath("/billing");
     revalidatePath("/cash-bank");
-    return { ok: true, message: mode === "ADVANCE" ? "Bill taken off. The money stays as advance." : "Bill taken off and the payment reduced." };
+    return {
+      ok: true,
+      message: mode === "ADVANCE" ? "Bill taken off. The money stays as advance." : "Bill taken off: payment reversed and re-entered smaller.",
+    };
 }, (error) => ({ ok: false, error }));
 }

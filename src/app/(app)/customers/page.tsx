@@ -19,7 +19,6 @@ import {
 import { SearchBar, Pagination } from "@/components/list-controls";
 import { DeleteButton } from "@/components/delete-button";
 import { AddCustomer, CustomerPayment, RestoreCustomer } from "./customer-forms";
-import { PermanentDeleteCustomer } from "./permanent-delete";
 import { deleteCustomer } from "./actions";
 import type { Prisma } from "@/generated/prisma/client";
 
@@ -161,14 +160,7 @@ export default async function CustomersPage({
                           <Link href={`/customers/${c.id}`}>Open ledger</Link>
                           {showHidden ? (
                             user.role === "OWNER" && (
-                              <>
-                                <RestoreCustomer customerId={c.id} />
-                                <PermanentDeleteCustomer
-                                  customerId={c.id}
-                                  customerName={c.name}
-                                  compact
-                                />
-                              </>
+                              <RestoreCustomer customerId={c.id} />
                             )
                           ) : (
                             <>

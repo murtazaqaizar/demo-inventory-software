@@ -5,7 +5,7 @@ import { can } from "@/lib/permissions";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
 import { fromMilli } from "@/lib/qty";
-import { dateInputValue, todayInputValue } from "@/lib/dates";
+import { dateInputValue, isToday, todayInputValue } from "@/lib/dates";
 import { locationChoice } from "@/lib/stock";
 import { PageHeader } from "@/components/ui";
 import { BillingBuilder } from "../../new/billing-builder";
@@ -27,6 +27,8 @@ export default async function EditBillPage({
   if (invoice.status === "VOIDED") redirect("/billing");
   // Changing an old bill needs the old-bills switch as well as Billing.
   if (invoice.isOld && !canOldBill) redirect(`/billing/${invoice.id}/print`);
+  // Only on the day it was entered; after that a bill is corrected by re-issuing.
+  if (!isToday(invoice.createdAt)) redirect(`/billing/${invoice.id}/reissue`);
 
   const [products, customers] = await Promise.all([
     prisma.product.findMany({ where: { active: true }, include: PRODUCT_INCLUDE, orderBy: { code: "asc" } }),
@@ -46,6 +48,7 @@ export default async function EditBillPage({
         today={todayInputValue()}
         {...await locationChoice(products.map((p) => p.id))}
         canOldBill={canOldBill}
+        isOwner={user.role === "OWNER"}
         edit={{
           invoiceId: invoice.id,
           number: invoice.number,

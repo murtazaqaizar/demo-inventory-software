@@ -9,14 +9,18 @@ import { requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import {
   allocateLandedCost,
+  applyAverageCost,
   applyPurchaseEffects,
+  costLines,
   findShortProducts,
-  productIdsOf,
-  recomputeLatestCosts,
+
   reversePurchaseEffects,
   stockDelta,
+  voidPurchaseEffects,
 } from "@/lib/purchasing";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
+import { closedPeriodError } from "@/lib/period";
+import { isToday } from "@/lib/dates";
 import { audit } from "@/lib/audit";
 import { poLabel } from "@/lib/purchase-orders";
 import { PRODUCT_INCLUDE } from "@/lib/products";
@@ -142,6 +146,8 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
     }
 
     const { lines: computed, totalValuePaisa: totalValue } = computeLines(d);
+    const closed = await closedPeriodError(new Date(), "A purchase");
+    if (closed) return { ok: false, error: closed };
 
     const created = await prisma.$transaction(async (tx) => {
       const purchase = await tx.purchase.create({
@@ -157,8 +163,9 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
         },
       });
 
+      // Average cost first: it reads the units on hand before this purchase adds any.
+      await applyAverageCost(tx, [], costLines(computed));
       await applyPurchaseEffects(tx, purchase, computed, totalValue, location.id);
-      await recomputeLatestCosts(tx, computed.map((c) => c.productId));
       if (po) {
         // Guarded on OPEN so two people receiving the same order can't both win.
         const moved = await tx.purchaseOrder.updateMany({
@@ -211,6 +218,13 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
       include: { items: true },
     });
     if (!existing) return { ok: false, error: "Purchase not found" };
+    if (existing.status === "VOIDED") return { ok: false, error: "A voided purchase cannot be edited." };
+    // Like bills: free to change only on the day it was entered (accounting P1).
+    if (!isToday(existing.createdAt)) {
+      return { ok: false, error: `Purchase #${existing.number} was entered on another day. Void it and enter it again instead of editing.` };
+    }
+    const closedErr = await closedPeriodError(existing.date, `Purchase #${existing.number}`);
+    if (closedErr) return { ok: false, error: closedErr };
     if (d.paidBy === "NONE" && (existing.onCredit || existing.paidFrom)) {
       return { ok: false, error: "Choose how this purchase was paid: cash, bank or on credit." };
     }
@@ -230,6 +244,9 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
     }
 
     await prisma.$transaction(async (tx) => {
+      // Take the old lines out of the average and put the new ones in, before the
+      // stock rows change (applyAverageCost reads units on hand).
+      await applyAverageCost(tx, costLines(existing.items), costLines(computed));
       await reversePurchaseEffects(tx, existing);
 
       const purchase = await tx.purchase.update({
@@ -247,9 +264,6 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
       });
 
       await applyPurchaseEffects(tx, purchase, computed, totalValue, location.id);
-
-      // Both the products that left the purchase and the ones now on it.
-      await recomputeLatestCosts(tx, productIdsOf(delta));
     }, TX_OPTIONS);
 
     await audit(
@@ -270,19 +284,25 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
 }, (error) => ({ ok: false, error }));
 }
 
-// Delete = full reversal. Stock goes back out, the payable is removed and the
-// latest cost falls back to the previous purchase.
-export async function deletePurchase(formData: FormData): Promise<ActionResult> {
+// Void (accounting P1): the purchase stays on record, marked VOIDED, and reversing
+// entries take its stock back out and cancel its supplier charge. Nothing is
+// deleted. Refused when those goods are already sold, or the books are closed.
+export async function voidPurchase(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const user = await requirePermApi("purchases");
     const purchaseId = String(formData.get("purchaseId") ?? "");
+    const reason = String(formData.get("reason") ?? "").trim();
     if (!purchaseId) return { ok: false, error: "Missing purchase" };
+    if (!reason) return { ok: false, error: "Give a reason for voiding." };
 
     const purchase = await prisma.purchase.findUnique({
       where: { id: purchaseId },
       include: { items: true, supplier: true },
     });
     if (!purchase) return { ok: false, error: "Purchase not found" };
+    if (purchase.status === "VOIDED") return { ok: false, error: "Already voided" };
+    const closed = await closedPeriodError(purchase.date, `Purchase #${purchase.number}`);
+    if (closed) return { ok: false, error: closed };
 
     const delta = stockDelta(purchase.items);
     const short = await findShortProducts(prisma, delta);
@@ -294,27 +314,27 @@ export async function deletePurchase(formData: FormData): Promise<ActionResult> 
     }
 
     await prisma.$transaction(async (tx) => {
-      await reversePurchaseEffects(tx, purchase);
-      // A purchase made by receiving an order puts that order back to Open.
-      await tx.purchaseOrder.updateMany({ where: { purchaseId }, data: { status: "OPEN", closedAt: null } });
-      await tx.purchase.delete({ where: { id: purchaseId } });
-      await recomputeLatestCosts(tx, productIdsOf(delta));
+      await applyAverageCost(tx, costLines(purchase.items), []);
+      // Stock back out of where it was received, the supplier charge and any
+      // cash/bank payment reversed, and a purchase order it came from re-opened.
+      await voidPurchaseEffects(tx, purchase, reason);
     }, TX_OPTIONS);
 
     await audit(
       { id: user.id, username: user.username },
-      "PURCHASE_DELETE",
+      "PURCHASE_VOID",
       "Purchase",
       purchaseId,
-      `Deleted purchase #${purchase.number} (${purchase.supplier?.name ?? "cash purchase"}) — stock, payable and cash/bank reversed`
+      `Voided purchase #${purchase.number} (${purchase.supplier?.name ?? "cash purchase"}) — ${reason}`
     );
 
     revalidatePath("/purchases");
+    revalidatePath(`/purchases/${purchaseId}`);
     revalidatePath("/products");
     revalidatePath("/suppliers");
     revalidatePath("/reports");
     revalidatePath("/cash-bank");
     revalidatePath("/purchase-orders");
-    return { ok: true, message: "Purchase deleted and its stock reversed." };
+    return { ok: true, message: "Purchase voided: its stock, supplier charge and any cash/bank payment are reversed." };
 }, (error) => ({ ok: false, error }));
 }

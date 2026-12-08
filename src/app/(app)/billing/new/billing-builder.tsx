@@ -87,6 +87,8 @@ export function BillingBuilder({
   locStock = {},
   canOldBill = false,
   startOld = false,
+  reissue,
+  isOwner = false,
 }: {
   products: PickerProduct[];
   /** Stock locations (client C). With fewer than two, no "Sell from" choice is shown. */
@@ -109,6 +111,9 @@ export function BillingBuilder({
   canOldBill?: boolean;
   /** Open with "Old bill" already ticked (the Billing page's "+ Old bill"). */
   startOld?: boolean;
+  reissue?: { invoiceId: string; number: number }; // this new bill replaces (voids) that one
+  // Only the owner may sell past stock (with a reason); staff see the split option only.
+  isOwner?: boolean;
 }) {
   const isQuote = mode === "quote";
   const init = edit ?? seed;
@@ -337,10 +342,15 @@ export function BillingBuilder({
         isOld,
         oldBillNo: isOld ? oldBillNo.trim() || undefined : undefined,
         recordOnly: isOld && recordOnly,
+        shortStockReason: ack.shortStock ? shortReason.trim() : undefined,
       };
       const res = edit
         ? await editInvoice({ ...payload, invoiceId: edit.invoiceId })
-        : await createInvoice(fromQuote ? { ...payload, quotationId: fromQuote.quotationId } : payload);
+        : await createInvoice({
+            ...payload,
+            ...(fromQuote ? { quotationId: fromQuote.quotationId } : {}),
+            ...(reissue ? { replacesInvoiceId: reissue.invoiceId } : {}),
+          });
       if (res.ok) {
         router.push(`/billing/${res.invoiceId}/print`);
       } else if (res.shortStock) {
@@ -357,6 +367,7 @@ export function BillingBuilder({
 
   // Once a warning is acknowledged we keep acknowledging it on the retry.
   const [acked, setAcked] = useState<{ belowCost?: boolean; shortStock?: boolean; overLimit?: boolean }>({});
+  const [shortReason, setShortReason] = useState("");
   function proceed(kind: "belowCost" | "shortStock" | "overLimit") {
     const next = { ...acked, [kind]: true };
     setAcked(next);
@@ -719,6 +730,11 @@ export function BillingBuilder({
               </span>
             </div>
           </div>
+          {!isQuote && selectedCustomer?.isCash && udhaarPaisa >= 100 && (
+            <p className="pt-1 text-[13px] text-bad">
+              A Cash Sale (walk-in) must be paid in full. To sell on credit, pick the customer instead.
+            </p>
+          )}
         </Panel>
       )}
 
@@ -745,13 +761,31 @@ export function BillingBuilder({
             <Button type="button" onClick={() => splitFromOutside(shortStock)} disabled={pending}>
               Use what&apos;s in stock + add the rest from outside
             </Button>
-            <Button type="button" variant="danger" onClick={() => proceed("shortStock")} disabled={pending}>
-              Sell anyway (stock goes negative)
-            </Button>
             <Button type="button" variant="secondary" onClick={clearWarnings}>
               Go back
             </Button>
           </div>
+          {isOwner && (
+            // Owner only, with a reason that goes in the activity log: selling
+            // what isn't on the shelf makes stock negative (accounting P10).
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-bad/20 pt-3">
+              <Input
+                className="max-w-sm"
+                placeholder="Reason (e.g. goods arrived, purchase not entered yet)"
+                aria-label="Reason for selling more than is in stock"
+                value={shortReason}
+                onChange={(e) => setShortReason(e.target.value)}
+              />
+              <Button
+                type="button"
+                variant="danger"
+                onClick={() => proceed("shortStock")}
+                disabled={pending || shortReason.trim().length < 3}
+              >
+                Sell anyway (stock goes negative)
+              </Button>
+            </div>
+          )}
         </Panel>
       )}
 
@@ -817,7 +851,9 @@ export function BillingBuilder({
                     : "Save quotation & print"
                   : edit
                     ? `Update bill #${edit.number}`
-                    : fromQuote
+                    : reissue
+                      ? `Re-issue bill #${reissue.number}`
+                      : fromQuote
                       ? `Make bill from Q-${fromQuote.number}`
                       : isOld
                         ? "Save old bill & print"

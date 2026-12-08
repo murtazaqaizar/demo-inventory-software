@@ -333,6 +333,11 @@ model Purchase {
   transportPaisa Int       @default(0)
   notes          String?
   createdAt      DateTime  @default(now())
+  // A wrong purchase is VOIDED, not deleted (accounting P1): the record stays and
+  // reversing stock and supplier-ledger entries cancel its effect.
+  status         PurchaseStatus @default(ACTIVE)
+  voidedAt       DateTime?
+  voidReason     String?
 
   items         PurchaseItem[]
   movements     StockMovement[]
@@ -342,6 +347,11 @@ model Purchase {
   supplierPaid  SupplierPaymentAllocation[] // supplier payments made against it
 
   @@index([supplierId])
+}
+
+enum PurchaseStatus {
+  ACTIVE
+  VOIDED
 }
 
 model PurchaseItem {
@@ -612,6 +622,12 @@ model Payment {
   cheque      Cheque?       @relation(fields: [chequeId], references: [id])
   note        String?
   date        DateTime      @default(now())
+  // A payment entered by mistake is REVERSED, never deleted (accounting P1): the
+  // row stays on the statement with a reversing line dated reversedAt, and it no
+  // longer counts toward what the customer has paid.
+  reversedAt   DateTime?
+  reversedById String?
+  reverseNote  String?
 
   // Which bills this money was received against (client request 2026-12-08).
   // Whatever is not linked to a bill is an advance, applied oldest bill first.
@@ -780,6 +796,10 @@ model BusinessSettings {
   marginBottomMm Int @default(16)
   marginSideMm   Int @default(16)
 
+  // Books are closed up to and including this moment (end of a day, Pakistan
+  // time). Nothing may be dated, edited or voided on or before it (accounting P3).
+  booksClosedThrough DateTime?
+
   updatedAt DateTime @updatedAt
 }
 
@@ -900,7 +920,7 @@ model PurchaseOrder {
   // fields above are still printed; they are filled from the supplier.
   supplierId    String?
   supplier      Supplier?           @relation(fields: [supplierId], references: [id], onDelete: SetNull)
-  // The purchase made when the goods arrived. Deleting that purchase reopens the order.
+  // The purchase made when the goods arrived. Voiding that purchase reopens the order.
   purchaseId    String?             @unique
   purchase      Purchase?           @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
   notes         String?

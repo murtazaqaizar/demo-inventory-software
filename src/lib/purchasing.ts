@@ -6,7 +6,7 @@
 // stay in step. Both take a transaction client, which also lets the verify
 // script exercise the real shipped code inside a rolled-back transaction.
 
-import type { Prisma } from "@/generated/prisma/client";
+import { Prisma } from "@/generated/prisma/client";
 import { MILLI, lineAmount } from "@/lib/qty";
 import { SHOP_LOCATION_ID, locStockKey } from "@/lib/locations";
 
@@ -51,28 +51,131 @@ export function allocateLandedCost(
 // Effects of a purchase on stock, cost and payables
 // ---------------------------------------------------------------------------
 
-// Latest-cost method (feature 9): value stock at the most recent cost. After an
-// edit or delete the "most recent" purchase may have changed, so re-derive it
-// from whatever PURCHASE_IN movements remain. If none remain the product's cost
-// came from somewhere else (opening stock, manual edit) — leave it alone, which
-// is why this is an UPDATE ... FROM and not a blanket write.
+// Weighted average cost (accounting P10, IAS 2). A product's cost
+// (`latestCostPaisa`, the field every sale reads) is the average cost of the
+// units on hand: receiving units at a different cost moves the average in
+// proportion; selling never changes it. This only runs when a purchase is
+// entered, edited (same day) or voided — existing costs and past bills are never
+// recalculated.
 //
-// One statement for every product involved, deliberately. Doing this per product
-// meant two round-trips each, and against hosted Postgres a five-line purchase
-// blew the 5s interactive-transaction limit (P2028).
-export async function recomputeLatestCosts(tx: Tx, productIds: string[]) {
-  if (productIds.length === 0) return;
+// `removed` = lines leaving the average (an edited or voided purchase), `added` =
+// lines joining it. Units already on hand are read before anything is written.
+type CostLine = { productId: string; qtyMilli: number; unitCostPaisa: number };
+
+export async function applyAverageCost(tx: Tx, removed: CostLine[], added: CostLine[]) {
+  const ids = [...new Set([...removed, ...added].map((l) => l.productId))];
+  if (ids.length === 0) return;
+  const [stock, products] = await Promise.all([
+    tx.stockMovement.groupBy({ by: ["productId"], where: { productId: { in: ids } }, _sum: { qtyMilli: true } }),
+    tx.product.findMany({ where: { id: { in: ids } }, select: { id: true, latestCostPaisa: true } }),
+  ]);
+  const onHand = new Map(stock.map((g) => [g.productId, g._sum.qtyMilli ?? 0]));
+  const sum = (lines: CostLine[], id: string) => {
+    const mine = lines.filter((l) => l.productId === id);
+    return { qty: mine.reduce((s, l) => s + l.qtyMilli, 0), value: mine.reduce((s, l) => s + l.qtyMilli * l.unitCostPaisa, 0) };
+  };
+  const changed: { id: string; avg: number }[] = [];
+  for (const p of products) {
+    let qty = onHand.get(p.id) ?? 0;
+    let avg = p.latestCostPaisa;
+    const out = sum(removed, p.id);
+    if (out.qty > 0) {
+      const left = qty - out.qty;
+      if (left > 0) avg = Math.max(0, Math.round((qty * avg - out.value) / left));
+      qty = left;
+    }
+    const inn = sum(added, p.id);
+    if (inn.qty > 0) {
+      avg = qty > 0 ? Math.round((qty * avg + inn.value) / (qty + inn.qty)) : Math.round(inn.value / inn.qty);
+    }
+    if (avg !== p.latestCostPaisa) changed.push({ id: p.id, avg });
+  }
+  // One statement for every product, never one per line: a write per product is
+  // what once pushed purchases past the 5s transaction limit (P2028).
+  if (changed.length === 0) return;
   await tx.$executeRaw`
-    UPDATE "Product" p
-    SET "latestCostPaisa" = m."unitCostPaisa"
-    FROM (
-      SELECT DISTINCT ON ("productId") "productId", "unitCostPaisa"
-      FROM "StockMovement"
-      WHERE "type" = 'PURCHASE_IN' AND "productId" = ANY(${productIds})
-      ORDER BY "productId", "createdAt" DESC, "id" DESC
-    ) m
-    WHERE p."id" = m."productId"
+    UPDATE "Product" p SET "latestCostPaisa" = v.cost
+    FROM (VALUES ${Prisma.join(changed.map((c) => Prisma.sql`(${c.id}, ${c.avg}::int)`))}) AS v(id, cost)
+    WHERE p."id" = v.id
   `;
+}
+
+export const costLines = (lines: { productId: string; qtyMilli: number; landedUnitCostPaisa: number }[]): CostLine[] =>
+  lines.map((l) => ({ productId: l.productId, qtyMilli: l.qtyMilli, unitCostPaisa: l.landedUnitCostPaisa }));
+
+// Void a purchase (accounting P1): the purchase and its lines stay on record,
+// marked VOIDED; reversing entries take the stock back out (of the location it
+// was received into), cancel the supplier charge and put back any cash/bank
+// money paid on the spot, so every original row is still there to see. A
+// purchase order it was received from goes back to Open.
+//
+// Supplier payments linked to the purchase stay as they are: its charge now nets
+// to zero, so that money becomes free credit with the supplier (getCreditPurchases).
+export async function voidPurchaseEffects(
+  tx: Tx,
+  purchase: {
+    id: string;
+    number: number;
+    supplierId: string | null;
+    items: { productId: string; colorId: string | null; locationId: string; qtyMilli: number; landedUnitCostPaisa: number }[];
+  },
+  reason: string
+) {
+  const note = `Purchase #${purchase.number} voided`;
+  await tx.stockMovement.createMany({
+    data: purchase.items.map((it) => ({
+      productId: it.productId,
+      type: "ADJUST" as const,
+      qtyMilli: -it.qtyMilli,
+      colorId: it.colorId,
+      locationId: it.locationId,
+      unitCostPaisa: it.landedUnitCostPaisa,
+      reason: `Purchase #${purchase.number} voided`,
+      purchaseId: purchase.id,
+    })),
+  });
+  const charged = await tx.supplierLedgerEntry.aggregate({
+    where: { purchaseId: purchase.id, direction: "CHARGE" },
+    _sum: { amountPaisa: true },
+  });
+  const total = charged._sum.amountPaisa ?? 0;
+  if (purchase.supplierId && total !== 0) {
+    await tx.supplierLedgerEntry.create({
+      data: {
+        supplierId: purchase.supplierId,
+        direction: "CHARGE",
+        amountPaisa: -total,
+        note: `Purchase #${purchase.number} voided`,
+        purchaseId: purchase.id,
+      },
+    });
+  }
+  // Paid on the spot: the money comes back into the account it left, today.
+  const paidOut = await tx.moneyMovement.groupBy({
+    by: ["accountId"],
+    where: { purchaseId: purchase.id },
+    _sum: { amountPaisa: true },
+  });
+  const back = paidOut.filter((m) => (m._sum.amountPaisa ?? 0) !== 0);
+  if (back.length > 0) {
+    await tx.moneyMovement.createMany({
+      data: back.map((m) => ({
+        accountId: m.accountId,
+        type: "VOID_REVERSAL" as const,
+        amountPaisa: -(m._sum.amountPaisa ?? 0),
+        note,
+        purchaseId: purchase.id,
+      })),
+    });
+  }
+  await tx.purchaseOrder.updateMany({
+    where: { purchaseId: purchase.id },
+    data: { status: "OPEN", closedAt: null, purchaseId: null },
+  });
+  await tx.purchase.update({
+    where: { id: purchase.id },
+    data: { status: "VOIDED", voidedAt: new Date(), voidReason: reason },
+  });
 }
 
 // Undo a purchase's line items, stock-in and payable. Leaves the Purchase row.

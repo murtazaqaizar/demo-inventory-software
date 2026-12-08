@@ -37,8 +37,10 @@ for (const ref of FORBIDDEN_REFS) {
 }
 console.log(`Seeding demo data into ${host} ...`);
 
+// A local scratch Postgres speaks no TLS; Supabase requires it.
+const isLocal = ["localhost", "127.0.0.1", "::1"].includes(host);
 const prisma = new PrismaClient({
-  adapter: new PrismaPg({ connectionString: url, ssl: { rejectUnauthorized: false } }),
+  adapter: new PrismaPg({ connectionString: url, ...(isLocal ? {} : { ssl: { rejectUnauthorized: false } }) }),
 });
 
 // Deterministic, so two runs of the demo look the same.

@@ -16,6 +16,7 @@
     "fixture:seed": "tsx scripts/seed-perf-fixture.mts",
     "verify:receivables": "tsx scripts/verify-receivables.mts",
     "verify:payment-bills": "tsx scripts/verify-payment-bills.mts",
+    "verify:payment-bills-db": "tsx scripts/verify-payment-bills-db.mts",
     "db:wipe": "tsx scripts/wipe-business-data.mts",
     "verify:reports": "tsx scripts/verify-reports.mts",
     "verify:import": "tsx scripts/verify-product-import.mts",
@@ -37,6 +38,9 @@
     "verify:expenses": "tsx scripts/verify-expenses.mts",
     "verify:void-ledger": "tsx scripts/verify-void-ledger.mts",
     "verify:ledger": "tsx scripts/verify-ledger.mts",
+    "verify:generated": "tsx scripts/verify-generated.mts",
+    "verify:accounting": "tsx scripts/verify-accounting.mts",
+    "db:backup": "tsx scripts/backup-db.mts",
     "demo:seed": "tsx scripts/seed-demo.mts"
   },
   "dependencies": {

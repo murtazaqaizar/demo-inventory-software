@@ -17,6 +17,8 @@ import { can } from "@/lib/permissions";
 import { audit } from "@/lib/audit";
 import { formatPKR } from "@/lib/money";
 import { planBillImport, MAX_BILL_ROWS, type BillImportPlan, type Sheet } from "@/lib/old-bill-import";
+import { closedPeriodError } from "@/lib/period";
+import { dateFromInput } from "@/lib/dates";
 import {
   applyBillImport,
   checkBillUndo,
@@ -75,6 +77,11 @@ export async function runBillImport(input: unknown, fileName: unknown): Promise<
         plan,
       };
     }
+
+    // Closed books (accounting P3): no bill may be dated on or before the close.
+    const earliest = plan.bills.map((b) => b.date).sort()[0];
+    const closed = earliest ? await closedPeriodError(dateFromInput(earliest) ?? new Date(), "An old bill") : null;
+    if (closed) return { ok: false, error: closed, plan };
 
     const result = await applyBillImport(plan, { fileName: name, userId: user.id, username: user.username });
     const s = plan.summary;

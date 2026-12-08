@@ -15,12 +15,16 @@ import { belowCostNames, billTotal, buildLines, itemRows, itemSchema, type Built
 import { getCustomerBalance } from "@/lib/receivables";
 import { audit } from "@/lib/audit";
 import { can } from "@/lib/permissions";
+import { closedPeriodError } from "@/lib/period";
+import { cashSaleError, editLockError, sameMoney, shortStockError } from "@/lib/bill-rules";
 import {
+  voidBlocker,
+  editBlocker,
   reverseInvoiceMoney,
+  voidInvoiceTx,
   writeInvoicePayments,
   writeLastPrices,
   writeSaleStock,
-  writeVoidRestock,
   type PaymentInput,
 } from "@/lib/billing-effects";
 
@@ -78,6 +82,11 @@ const invoiceSchema = z.object({
   quotationId: z.string().optional(),
   // Where the stock comes out of (client C). Blank = Shop.
   locationId: z.string().optional(),
+  // Re-issue (createInvoice only): this new bill replaces that one, which is
+  // voided in the same transaction. Owner only.
+  replacesInvoiceId: z.string().optional(),
+  // Why the owner is selling more than is in stock (required with confirmShortStock).
+  shortStockReason: z.string().trim().max(200).optional(),
   // acknowledgements
   confirmBelowCost: z.boolean().default(false),
   confirmShortStock: z.boolean().default(false),
@@ -187,6 +196,27 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
       const shortStock = await findShortStock(lines, location);
       if (shortStock.length > 0) return { ok: false, shortStock };
     }
+    const shortErr = shortStockError(d, user.role);
+    if (shortErr) return { ok: false, error: shortErr };
+
+    // The bill's date also dates the cash it takes, so a backdated bill lands
+    // whole on that day instead of being split across two. Never into closed books.
+    const billDate = dateFromInput(d.date);
+    const closed = await closedPeriodError(billDate ?? new Date(), "A bill");
+    if (closed) return { ok: false, error: closed };
+
+    // Re-issue: the bill being replaced must be voidable — checked up front so the
+    // user gets a clear message instead of a failed transaction.
+    const replaced = d.replacesInvoiceId
+      ? await prisma.invoice.findUnique({ where: { id: d.replacesInvoiceId }, include: { quotation: { select: { id: true } } } })
+      : null;
+    if (d.replacesInvoiceId) {
+      if (user.role !== "OWNER") return { ok: false, error: "Only the owner can re-issue a bill." };
+      // A record-only old bill (RECORD) can be re-issued too; only a voided one cannot.
+      if (!replaced || replaced.status === "VOIDED") return { ok: false, error: "The bill being re-issued is not active any more." };
+      const blocked = (await voidBlocker(prisma, replaced.id)) ?? (await closedPeriodError(replaced.date, `Bill #${replaced.number}`));
+      if (blocked) return { ok: false, error: blocked };
+    }
 
     // --- Below-cost warning (feature 15), checked server-side so staff never see cost
     if (!d.confirmBelowCost) {
@@ -211,6 +241,9 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
       return { ok: false, error: "Payments are more than the bill total." };
     }
     const udhaarPaisa = total - receivedPaisa;
+    // A record-only old bill charges nobody, so the Cash Sale rule does not apply.
+    const cashErr = d.recordOnly ? null : cashSaleError(customer.isCashCustomer, udhaarPaisa);
+    if (cashErr) return { ok: false, error: cashErr };
 
     // --- Improvement 7: credit limit warning ---------------------------------
     // Not for old bills: that credit was given long ago, the warning can't change it.
@@ -231,10 +264,6 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
       udhaarPaisa > 0 && receivedPaisa === 0
         ? "UDHAAR"
         : d.payments[0]?.method ?? (udhaarPaisa > 0 ? "UDHAAR" : "CASH");
-
-    // The bill's date also dates the cash it takes, so a backdated bill lands
-    // whole on that day instead of being split across two.
-    const billDate = dateFromInput(d.date);
 
     const result = await prisma.$transaction(async (tx) => {
       const invoice = await tx.invoice.create({
@@ -281,6 +310,19 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
         if (closed.count !== 1) throw new Error(`Quotation Q-${quotation.number} was already closed.`);
       }
 
+      // Re-issue: void the old bill in the same transaction, so the two can never
+      // both count. Its quotation (if any) moves to the new bill.
+      if (replaced) {
+        const v = await voidInvoiceTx(tx, replaced.id, { userId: user.id, reason: `Re-issued as bill #${invoice.number}` });
+        if (!v.ok) throw new Error(v.error);
+        if (replaced.quotation) {
+          await tx.quotation.update({
+            where: { id: replaced.quotation.id },
+            data: { status: "ACCEPTED", invoiceId: invoice.id, closedAt: new Date() },
+          });
+        }
+      }
+
       return { id: invoice.id, number: invoice.number };
     }, TX_OPTIONS);
 
@@ -293,11 +335,13 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
         d.recordOnly ? " (record only)" : udhaarPaisa > 0 ? ` (${formatPKR(udhaarPaisa)} on udhaar)` : ""
       }${d.isOld && d.oldBillNo ? ` — paper bill ${d.oldBillNo}` : ""}${quotation ? ` — from quotation Q-${quotation.number}` : ""}${
         location.id !== SHOP_LOCATION_ID ? ` — sold from ${location.name}` : ""
+      }${replaced ? ` — re-issue of bill #${replaced.number}` : ""}${
+        d.confirmShortStock ? ` — sold past stock: ${d.shortStockReason}` : ""
       }`
     );
 
     revalidatePath("/billing");
-    if (quotation) revalidatePath("/quotations");
+    if (quotation || replaced?.quotation) revalidatePath("/quotations");
     revalidatePath("/products");
     revalidatePath("/customers");
     revalidatePath("/");
@@ -329,6 +373,13 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     if (old.isOld && !can(user.access, "oldBills")) {
       return { ok: false, error: "You don't have permission to change old bills. Ask the owner." };
     }
+    const blocked = await editBlocker(prisma, old.id);
+    if (blocked) return { ok: false, error: blocked };
+    // A bill can be changed freely only on the day it was entered (accounting
+    // P1). After that it is a document someone may already hold: correct it by
+    // re-issuing (void + new bill) or with a return.
+    const locked = editLockError(old);
+    if (locked) return { ok: false, error: locked };
 
     const built = await buildLines(d.items);
     if ("error" in built) return { ok: false, error: built.error };
@@ -349,6 +400,8 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
       const shortStock = await findShortStock(lines, location, returning);
       if (shortStock.length > 0) return { ok: false, shortStock };
     }
+    const shortErr = shortStockError(d, user.role);
+    if (shortErr) return { ok: false, error: shortErr };
 
     if (!d.confirmBelowCost) {
       const below = belowCostNames(lines);
@@ -362,6 +415,9 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     const receivedPaisa = d.payments.reduce((s, p) => s + rupeesToPaisa(p.amountRs), 0);
     if (receivedPaisa > newTotal) return { ok: false, error: "Payments are more than the bill total." };
     const udhaarPaisa = newTotal - receivedPaisa;
+    // A record-only old bill charges nobody, so the Cash Sale rule does not apply.
+    const cashErr = d.recordOnly ? null : cashSaleError(customer.isCashCustomer, udhaarPaisa);
+    if (cashErr) return { ok: false, error: cashErr };
 
     // Credit limit: swap the old bill's outstanding for the new one.
     if (!d.isOld && !d.confirmOverLimit && udhaarPaisa > 0 && customer.creditLimitPaisa > 0 && !customer.isCashCustomer) {
@@ -386,19 +442,29 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     // rows; the reversal below is dated to the OLD bill's day so each day's cash
     // book nets to zero instead of the reversal landing in a different month.
     const newDate = dateFromInput(d.date) ?? old.date;
+    const closed =
+      (await closedPeriodError(old.date, `Bill #${old.number}`)) ?? (await closedPeriodError(newDate, `Bill #${old.number}`));
+    if (closed) return { ok: false, error: closed };
+
+    // Same payments on the same day: leave the money alone. Re-writing it would
+    // add a "reversed / received again" pair to the cash book for every edit.
+    const newPayments = toPaymentInputs(d.payments);
+    const moneyUnchanged = newDate.getTime() === old.date.getTime() && sameMoney(old.payments, newPayments);
 
     await prisma.$transaction(async (tx) => {
       // 1) reverse old money — the cheque this bill created never really existed,
       //    so it is removed rather than bounced.
-      await reverseInvoiceMoney(tx, old.payments, {
-        note: `Bill #${old.number} edited`,
-        chequeAction: "delete",
-        date: old.date,
-      });
+      if (!moneyUnchanged) {
+        await reverseInvoiceMoney(tx, old.payments, {
+          note: `Bill #${old.number} edited`,
+          chequeAction: "delete",
+          date: old.date,
+        });
+        await tx.invoicePayment.deleteMany({ where: { invoiceId: old.id } });
+      }
 
-      // 2) clear old lines/payments/stock
+      // 2) clear old lines/stock — allowed only on the day the bill was entered
       await tx.stockMovement.deleteMany({ where: { invoiceId: old.id } });
-      await tx.invoicePayment.deleteMany({ where: { invoiceId: old.id } });
       await tx.invoiceItem.deleteMany({ where: { invoiceId: old.id } });
 
       // 3) apply the new bill (same number)
@@ -421,17 +487,19 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
         if (!customer.isCashCustomer) await writeLastPrices(tx, d.customerId, lines);
       }
 
-      await writeInvoicePayments(
-        tx,
-        {
-          invoiceId: old.id,
-          invoiceNumber: old.number,
-          customerName: customer.name,
-          note: `Invoice #${old.number} (edited)`,
-          date: newDate,
-        },
-        toPaymentInputs(d.payments)
-      );
+      if (!moneyUnchanged) {
+        await writeInvoicePayments(
+          tx,
+          {
+            invoiceId: old.id,
+            invoiceNumber: old.number,
+            customerName: customer.name,
+            note: `Invoice #${old.number} (edited)`,
+            date: newDate,
+          },
+          newPayments
+        );
+      }
     }, TX_OPTIONS);
 
     await audit(
@@ -441,7 +509,7 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
       old.id,
       `Edited ${d.isOld ? "old bill" : "bill"} #${old.number} (${customer.name}) — now ${formatPKR(newTotal)}${
         d.recordOnly ? " (record only)" : ""
-      }`
+      }${d.confirmShortStock ? ` — sold past stock: ${d.shortStockReason}` : ""}`
     );
 
     revalidatePath("/billing");
@@ -464,42 +532,27 @@ export async function voidInvoice(formData: FormData): Promise<{ ok: boolean; er
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const { invoiceId, reason } = parsed.data;
 
-    const invoice = await prisma.invoice.findUnique({
-      where: { id: invoiceId },
-      include: { items: true, payments: true, customer: true },
-    });
-    if (!invoice) return { ok: false, error: "Bill not found" };
-    if (invoice.status === "VOIDED") return { ok: false, error: "Already voided" };
-
-    await prisma.$transaction(async (tx) => {
-      // Put the stock back with reversing movements (history stays traceable).
-      // An old bill never took any, so there is nothing to put back.
-      if (!invoice.isOld) await writeVoidRestock(tx, invoice.id, invoice.number, invoice.items);
-
-      // Reverse money that was actually received. A cheque is marked BOUNCED
-      // rather than deleted — the register should still show it existed.
-      await reverseInvoiceMoney(tx, invoice.payments, {
-        note: `Bill #${invoice.number} voided`,
-        chequeAction: "bounce",
-      });
-
-      await tx.invoice.update({
-        where: { id: invoiceId },
-        data: { status: "VOIDED", voidedAt: new Date(), voidedById: user.id, voidReason: reason },
-      });
-    }, TX_OPTIONS);
+    // Stock back (not for an old bill: it never took any), money reversed (dated
+    // to the bill's day), cheques handled, the source quotation re-opened — or
+    // refused, writing nothing (see voidInvoiceTx).
+    const result = await prisma.$transaction(
+      (tx) => voidInvoiceTx(tx, invoiceId, { userId: user.id, reason }),
+      TX_OPTIONS
+    );
+    if (!result.ok) return { ok: false, error: result.error };
 
     await audit(
       { id: user.id, username: user.username },
       "INVOICE_VOID",
       "Invoice",
       invoiceId,
-      `Voided bill #${invoice.number} (${invoice.customer.name}) — ${reason}`
+      `Voided bill #${result.number} (${result.customerName}) — ${reason}`
     );
 
     revalidatePath("/billing");
     revalidatePath("/products");
     revalidatePath("/customers");
+    revalidatePath("/quotations");
     return { ok: true };
 }, (error) => ({ ok: false, error }));
 }

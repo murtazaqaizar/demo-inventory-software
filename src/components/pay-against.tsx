@@ -3,6 +3,9 @@
 // Money received or paid against documents (client request 2026-12-08):
 // customer payments against bills, supplier payments against credit purchases.
 // The same two widgets serve both; the server action decides what it means.
+// Customer side (from Dennis): cheque number/bank when paid by cheque, and the
+// "more than they owe" warning the server sends back (`overpay`), confirmed
+// with Pay anyway.
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
@@ -10,7 +13,7 @@ import { Button, Input, Label, Select } from "@/components/ui";
 import { formatPKR } from "@/lib/money";
 
 export type OpenDoc = { id: string; number: number; date: string; owingPaisa: number };
-type Result = { ok: boolean; error?: string };
+type Result = { ok: boolean; error?: string; overpay?: string };
 
 const toRs = (paisa: number) => String(paisa / 100);
 const toPaisa = (rs: string) => Math.round((Number(rs) || 0) * 100);
@@ -23,6 +26,7 @@ export function PayAgainst({
   methods,
   submitLabel,
   action,
+  chequeMethod,
 }: {
   /** Extra form fields, e.g. { customerId }. */
   hidden: Record<string, string>;
@@ -34,6 +38,8 @@ export function PayAgainst({
   methods: { value: string; label: string }[];
   submitLabel: string;
   action: (fd: FormData) => Promise<Result>;
+  /** The method value that needs cheque number and bank, if any. */
+  chequeMethod?: string;
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
@@ -46,6 +52,11 @@ export function PayAgainst({
   const [note, setNote] = useState("");
   // docId -> rupees put against that document; present = ticked.
   const [picked, setPicked] = useState<Record<string, string>>({});
+  const [chequeNumber, setChequeNumber] = useState("");
+  const [chequeBank, setChequeBank] = useState("");
+  // Warning from the server; the next submit confirms it.
+  const [overpay, setOverpay] = useState<string | null>(null);
+  const isCheque = Boolean(chequeMethod) && method === chequeMethod;
 
   const linkedPaisa = Object.values(picked).reduce((s, v) => s + toPaisa(v), 0);
   const amountRs = typed ? typedRs : linkedPaisa > 0 ? toRs(linkedPaisa) : "";
@@ -81,13 +92,22 @@ export function PayAgainst({
     fd.set("amountRs", amountRs);
     fd.set("method", method);
     if (note) fd.set("note", note);
+    if (isCheque) {
+      fd.set("chequeNumber", chequeNumber);
+      if (chequeBank) fd.set("chequeBank", chequeBank);
+    }
+    if (overpay) fd.set("confirmOverpay", "1");
     for (const [id, rs] of Object.entries(picked)) fd.set(`${fieldPrefix}${id}`, rs);
     start(async () => {
       const res = await action(fd);
       if (!res.ok) {
-        setError(res.error ?? "Could not save the payment.");
+        if (res.overpay) setOverpay(res.overpay);
+        else setError(res.error ?? "Could not save the payment.");
         return;
       }
+      setOverpay(null);
+      setChequeNumber("");
+      setChequeBank("");
       setDone(`Saved ${formatPKR(amountPaisa)}.`);
       setTypedRs("");
       setTyped(false);
@@ -111,6 +131,7 @@ export function PayAgainst({
             onChange={(e) => {
               setTyped(true);
               setTypedRs(e.target.value);
+              setOverpay(null);
             }}
             className="font-mono"
             required
@@ -128,6 +149,19 @@ export function PayAgainst({
         </div>
       </div>
 
+      {isCheque && (
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <Label htmlFor="pay-cheque-no">Cheque #</Label>
+            <Input id="pay-cheque-no" value={chequeNumber} onChange={(e) => setChequeNumber(e.target.value)} required />
+          </div>
+          <div>
+            <Label htmlFor="pay-cheque-bank">Bank</Label>
+            <Input id="pay-cheque-bank" value={chequeBank} onChange={(e) => setChequeBank(e.target.value)} />
+          </div>
+        </div>
+      )}
+
       {docs.length > 0 && (
         <fieldset className="min-w-0">
           <legend className="mb-1 text-[13px] font-medium text-ink-muted">Against {docWord}s (optional)</legend>
@@ -137,7 +171,14 @@ export function PayAgainst({
               return (
                 <div key={d.id} className="flex items-center gap-2 text-[14px]">
                   <label className="flex min-w-0 flex-1 items-center gap-2">
-                    <input type="checkbox" checked={on} onChange={(e) => toggle(d, e.target.checked)} />
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      onChange={(e) => {
+                        toggle(d, e.target.checked);
+                        setOverpay(null);
+                      }}
+                    />
                     <span className="truncate">
                       #{d.number} <span className="text-ink-muted">· {d.date} · owes {formatPKR(d.owingPaisa)}</span>
                     </span>
@@ -175,8 +216,9 @@ export function PayAgainst({
         <Label htmlFor="pay-note">Note</Label>
         <Input id="pay-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" />
       </div>
-      <Button type="submit" className="w-full" disabled={pending}>
-        {pending ? "Saving…" : submitLabel}
+      {overpay && <p className="text-[13px] text-warn">{overpay}</p>}
+      <Button type="submit" variant={overpay ? "danger" : "primary"} className="w-full" disabled={pending}>
+        {pending ? "Saving…" : overpay ? "Pay anyway" : submitLabel}
       </Button>
       {error && <p className="text-[13px] text-bad">{error}</p>}
       {done && <p className="text-[13px] text-ok">{done}</p>}
@@ -191,12 +233,15 @@ export function LinkedDocRow({
   label,
   amountPaisa,
   canReduce,
+  reduceNote,
   remove,
 }: {
   allocationId: string;
   label: string;
   amountPaisa: number;
   canReduce: boolean;
+  /** Why "Reduce" is missing, or what it does. */
+  reduceNote?: string;
   remove: (input: { allocationId: string; mode: "ADVANCE" | "REDUCE" }) => Promise<Result>;
 }) {
   const router = useRouter();
@@ -247,7 +292,9 @@ export function LinkedDocRow({
               Cancel
             </Button>
           </div>
-          {!canReduce && <p className="mt-1.5 text-ink-muted">Reducing the payment needs Cash &amp; Bank access.</p>}
+          {(reduceNote ?? (!canReduce ? "Reducing the payment needs Cash & Bank access." : null)) && (
+            <p className="mt-1.5 text-ink-muted">{reduceNote ?? "Reducing the payment needs Cash & Bank access."}</p>
+          )}
           {error && <p className="mt-1.5 text-bad">{error}</p>}
         </div>
       )}

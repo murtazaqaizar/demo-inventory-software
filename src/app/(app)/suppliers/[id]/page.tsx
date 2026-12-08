@@ -128,7 +128,9 @@ export default async function SupplierStatementPage({ params }: { params: Promis
                       <td className="h-11 py-2.5 text-right font-mono" data-label="Total">{formatPKR(p.chargePaisa)}</td>
                       <td className="h-11 py-2.5 text-right font-mono text-ink-muted" data-label="Paid">{formatPKR(p.paidPaisa)}</td>
                       <td className="h-11 py-2.5 text-right font-mono" data-label="Owing">
-                        {p.owingPaisa > 0 ? (
+                        {p.voided ? (
+                          <Badge tone="red">Voided</Badge>
+                        ) : p.owingPaisa > 0 ? (
                           <span className="font-medium text-warn">{formatPKR(p.owingPaisa)}</span>
                         ) : (
                           <Badge tone="green">Paid</Badge>

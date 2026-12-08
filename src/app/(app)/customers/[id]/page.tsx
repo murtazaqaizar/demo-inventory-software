@@ -1,10 +1,11 @@
 import Link from "next/link";
-import { getLaterPaidByInvoice, sumLines } from "@/lib/receivables";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { docTitle } from "@/lib/doc-title";
 import { requirePage } from "@/lib/guards";
 import { formatPKR } from "@/lib/money";
+import { buildStatement } from "@/lib/statement";
+import { ReversePayment } from "../customer-forms";
 import { getBusinessSettings } from "@/lib/settings";
 import { drawsTextHeader } from "@/lib/letterhead";
 import { daysSince } from "@/lib/dates";
@@ -22,16 +23,8 @@ import {
 } from "@/components/ui";
 import { PrintButton } from "@/components/print-button";
 import { WhatsAppButton } from "@/components/whatsapp-button";
-import { can } from "@/lib/permissions";
+import { paymentCounts } from "@/lib/receivables";
 import { LinkedBillRow, ReceivePayment } from "./payment-panel";
-
-type Row = { date: Date; kind: string; debit: number; credit: number };
-
-function endOfDay(d: Date) {
-  const x = new Date(d);
-  x.setHours(23, 59, 59, 999);
-  return x;
-}
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -44,115 +37,43 @@ export default async function CustomerStatementPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ from?: string; to?: string }>;
+  searchParams: Promise<{ from?: string; to?: string; voided?: string }>;
 }) {
   const user = await requirePage("customers");
+  const owner = user.role === "OWNER";
   const { id } = await params;
-  const { from, to } = await searchParams;
+  const { from, to, voided } = await searchParams;
+  // The user's choice: voided bills are left off the statement unless ticked.
+  const showVoided = voided === "1";
 
   const settings = await getBusinessSettings();
 
-  const customer = await prisma.customer.findUnique({ where: { id } });
-  if (!customer) notFound();
-
-  const [invoices, payments, creditNotes] = await Promise.all([
-    // Every active bill is a charge; money taken at billing time shows as a credit.
-    prisma.invoice.findMany({
-      where: { customerId: id, status: "ACTIVE" },
-      include: { items: true, payments: true },
-      orderBy: { date: "asc" },
-    }),
-    prisma.payment.findMany({
-      where: { customerId: id },
-      include: { allocations: { include: { invoice: { select: { number: true } } }, orderBy: { createdAt: "asc" } } },
-      orderBy: { date: "asc" },
-    }),
-    prisma.creditNote.findMany({
-      where: { customerId: id, refundMethod: "CREDIT_TO_ACCOUNT" },
-      include: { items: true },
-      orderBy: { date: "asc" },
-    }),
-  ]);
-
-  const allRows: Row[] = [
-    ...invoices.map((inv) => ({
-      date: inv.date,
-      kind: `Bill #${inv.number}`,
-      debit: sumLines(inv.items),
-      credit: inv.payments.reduce((s, p) => s + p.amountPaisa, 0),
-    })),
-    ...payments.map((p) => ({
-      date: p.date,
-      kind:
-        `Payment (${p.method})` +
-        (p.allocations.length ? ` — bill ${p.allocations.map((a) => `#${a.invoice.number}`).join(", ")}` : ""),
-      debit: 0,
-      credit: p.amountPaisa,
-    })),
-    ...creditNotes.map((cn) => ({
-      date: cn.date,
-      kind: `Return #${cn.number}`,
-      debit: 0,
-      credit: sumLines(cn.items),
-    })),
-  ].sort((a, b) => a.date.getTime() - b.date.getTime());
-
-  const fromDate = from ? new Date(from) : null;
-  const toDate = to ? endOfDay(new Date(to)) : null;
-
-  // Opening balance for the chosen period = starting balance + everything before `from`.
-  let opening = customer.openingBalancePaisa;
-  const inPeriod: Row[] = [];
-  for (const r of allRows) {
-    if (fromDate && r.date < fromDate) {
-      opening += r.debit - r.credit;
-      continue;
-    }
-    if (toDate && r.date > toDate) continue;
-    inPeriod.push(r);
-  }
-
-  let running = opening;
-  const withBalance = inPeriod.map((r) => {
-    running += r.debit - r.credit;
-    return { ...r, balance: running };
-  });
+  const statement = await buildStatement(id, { from, to, showVoided });
+  if (!statement) notFound();
+  const { customer, opening, rows: withBalance, closing: running, bills, fromDate, toDate, voidedCount } = statement;
+  const showVoidedHref = `/customers/${id}?${new URLSearchParams({
+    ...(from ? { from } : {}),
+    ...(to ? { to } : {}),
+    voided: "1",
+  })}`;
+  const { totalBilled, returnsTotal, totalReceived, outstanding } = statement.totals;
 
   const periodLabel =
     fromDate || toDate
       ? `${fromDate ? fromDate.toLocaleDateString("en-PK") : "start"} – ${
-          to ? new Date(to).toLocaleDateString("en-PK") : "today"
+          toDate ? toDate.toLocaleDateString("en-PK") : "today"
         }`
       : "All transactions";
 
-  // Per-bill breakdown (client request): every bill with what's paid and what's still owing.
-  // "Paid" includes account payments made after the bill, applied oldest bill first.
-  const laterPaid = await getLaterPaidByInvoice([customer.id]);
-  const bills = invoices
-    .map((inv) => {
-      const total = sumLines(inv.items);
-      const atBilling = inv.payments.reduce((s, p) => s + p.amountPaisa, 0);
-      const paid = atBilling + (laterPaid.get(inv.id) ?? 0);
-      return { id: inv.id, number: inv.number, date: inv.date, total, atBilling, paid, owing: total - paid };
-    })
-    .sort((a, b) => b.date.getTime() - a.date.getTime());
-
-  const totalBilled = bills.reduce((s, b) => s + b.total, 0);
-  const paidAtBilling = bills.reduce((s, b) => s + b.atBilling, 0);
-  const lumpTotal = payments.reduce((s, p) => s + p.amountPaisa, 0);
-  const returnsTotal = creditNotes.reduce(
-    (s, cn) => s + sumLines(cn.items),
-    0
-  );
+  // Bills a payment can be received against, oldest first (client request 2026-12-08).
   const openBills = bills
     .filter((b) => b.owing > 0)
     .sort((a, b) => a.date.getTime() - b.date.getTime() || a.number - b.number)
     .map((b) => ({ id: b.id, number: b.number, date: b.date.toLocaleDateString("en-PK"), owingPaisa: b.owing }));
-  const canReduce = can(user.access, "cashBank");
+  // Payments that still count (not reversed, cheque not bounced), newest first.
+  const countedPayments = statement.payments.filter(paymentCounts).reverse();
   const oldestOwing = bills.filter((b) => b.owing > 0).at(-1);
   const oldestOwingDays = oldestOwing ? daysSince(oldestOwing.date) : null;
-  const totalReceived = paidAtBilling + lumpTotal;
-  const outstanding = customer.openingBalancePaisa + totalBilled - totalReceived - returnsTotal;
 
   return (
     <div>
@@ -182,6 +103,10 @@ export default async function CustomerStatementPage({
                   <Label htmlFor="to">To</Label>
                   <Input id="to" type="date" name="to" defaultValue={to ?? ""} className="w-auto font-mono" />
                 </div>
+                <label className="flex h-10 items-center gap-2 text-sm text-ink-muted">
+                  <input type="checkbox" name="voided" value="1" defaultChecked={showVoided} />
+                  Show voided bills
+                </label>
                 <Button type="submit" variant="secondary">Filter</Button>
                 <Link href={`/customers/${customer.id}`}>
                   <Button type="button" variant="quiet">Clear</Button>
@@ -253,6 +178,14 @@ export default async function CustomerStatementPage({
           <h2 className="text-sm font-semibold text-ink">Running statement</h2>
           <span className="text-xs text-ink-muted">{periodLabel}</span>
         </div>
+        {!showVoided && voidedCount > 0 && (
+          <p className="no-print mt-1 text-xs text-ink-muted">
+            {voidedCount} voided bill{voidedCount === 1 ? "" : "s"} hidden ·{" "}
+            <Link href={showVoidedHref} className="underline hover:text-ink">
+              Show
+            </Link>
+          </p>
+        )}
         <table className="rtable mt-2 w-full text-[15px]">
           <thead>
             <tr className="border-b border-line-strong text-left text-ink-muted">
@@ -272,9 +205,27 @@ export default async function CustomerStatementPage({
               <td className="h-11 py-2.5 text-right font-mono">{formatPKR(opening)}</td>
             </tr>
             {withBalance.map((r, i) => (
-              <tr key={i} className="border-b border-line">
+              <tr key={i} className={`border-b border-line ${r.voided ? "text-ink-muted" : ""}`}>
                 <td className="h-11 py-2.5 text-ink-muted" data-label="Date">{r.date.toLocaleDateString("en-PK")}</td>
-                <td className="h-11 py-2.5" data-label="Detail">{r.kind}</td>
+                <td className="h-11 py-2.5" data-label="Detail">
+                  {r.billId ? (
+                    <Link href={`/billing/${r.billId}/print`} className={`underline hover:text-ink ${r.voided ? "line-through" : ""}`}>
+                      {r.kind}
+                    </Link>
+                  ) : (
+                    r.kind
+                  )}
+                  {r.note && (
+                    <span className={`ml-2 text-xs ${r.voided || r.note.includes("bounced") ? "text-bad" : "text-ink-muted"}`}>
+                      {r.note}
+                    </span>
+                  )}
+                  {owner && r.paymentId && (
+                    <span className="ml-2">
+                      <ReversePayment paymentId={r.paymentId} label={`${r.kind} of ${formatPKR(r.credit)}`} />
+                    </span>
+                  )}
+                </td>
                 <td className="h-11 py-2.5 text-right font-mono" data-label="Bill">{r.debit ? formatPKR(r.debit) : "—"}</td>
                 <td className="h-11 py-2.5 text-right font-mono" data-label="Paid">{r.credit ? formatPKR(r.credit) : "—"}</td>
                 <td className="h-11 py-2.5 text-right font-mono" data-label="Balance">{formatPKR(r.balance)}</td>
@@ -292,7 +243,7 @@ export default async function CustomerStatementPage({
         </table>
       </PrintSheet>
 
-          {payments.length > 0 && (
+          {countedPayments.length > 0 && (
             <div className="no-print mt-6">
               <Panel>
                 <div className="px-4 py-4 md:px-6">
@@ -301,13 +252,15 @@ export default async function CustomerStatementPage({
                     Which bills each payment was received against. Money not against a bill is an advance and settles the oldest bills.
                   </p>
                   <ul className="mt-3 divide-y divide-line">
-                    {[...payments].reverse().map((p) => {
+                    {countedPayments.map((p) => {
                       const linked = p.allocations.reduce((s, a) => s + a.amountPaisa, 0);
+                      const isCash = p.method === "CASH" || p.method === "ONLINE";
                       return (
                         <li key={p.id} className="py-3 text-[15px]">
                           <div className="flex flex-wrap items-baseline justify-between gap-2">
                             <span>
                               {p.date.toLocaleDateString("en-PK")} · {p.method.toLowerCase()}
+                              {p.cheque?.number && <span className="text-ink-muted"> #{p.cheque.number}</span>}
                               {p.note && p.note !== "Payment received" && <span className="text-ink-muted"> · {p.note}</span>}
                             </span>
                             <span className="font-mono font-medium">{formatPKR(p.amountPaisa)}</span>
@@ -319,7 +272,14 @@ export default async function CustomerStatementPage({
                                   allocationId={a.id}
                                   billNo={a.invoice.number}
                                   amountPaisa={a.amountPaisa}
-                                  canReduce={canReduce}
+                                  canReduce={owner && isCash}
+                                  reduceNote={
+                                    !isCash
+                                      ? "A cheque can't be split. Keep it as advance, or reverse the whole payment."
+                                      : !owner
+                                        ? "Reducing a payment is for the owner."
+                                        : "Reduce reverses this payment and records it again today without this bill."
+                                  }
                                 />
                               </li>
                             ))}
@@ -343,10 +303,15 @@ export default async function CustomerStatementPage({
         {/* The rail earns its place here: the one figure that matters, and the
             action you came to take. */}
         <Rail>
-          <RailBlock title="Outstanding">
+          <RailBlock title={outstanding < 0 ? "Advance" : "Outstanding"}>
             <p className="font-mono text-[30px] font-semibold leading-tight tracking-[-0.01em] text-ink">
-              {formatPKR(outstanding)}
+              {formatPKR(Math.abs(outstanding))}
             </p>
+            {outstanding < 0 && (
+              <p className="mt-1 text-[13px] text-ink-muted">
+                Paid more than billed — this credit will settle their next bills.
+              </p>
+            )}
             {oldestOwingDays !== null && outstanding > 0 && (
               <p className="mt-1 text-[13px] text-warn">
                 Oldest unpaid bill {oldestOwingDays} days

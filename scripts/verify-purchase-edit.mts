@@ -49,10 +49,11 @@ const {
   allocateLandedCost,
   applyPurchaseEffects,
   findShortProducts,
-  productIdsOf,
-  recomputeLatestCosts,
+  applyAverageCost,
+  costLines,
   reversePurchaseEffects,
   stockDelta,
+  voidPurchaseEffects,
 } = await import("../src/lib/purchasing.js");
 const { supplierHasHistory, getSupplierBalance } = await import("../src/lib/suppliers.js");
 
@@ -109,8 +110,8 @@ try {
       const purchase = await tx.purchase.create({
         data: { supplierId: supplier.id, isImport: true, onCredit: true, freightPaisa: 100_000 },
       });
+      await applyAverageCost(tx, [], costLines(p1.lines));
       await applyPurchaseEffects(tx, purchase, p1.lines, p1.totalValuePaisa);
-      await recomputeLatestCosts(tx, p1.lines.map((l) => l.productId));
 
       check("goods value (paisa)", p1.totalValuePaisa, 2_000_000);
       // Readable identity: a number of its own, and the payable it raises is
@@ -155,13 +156,13 @@ try {
         [{ productId: a.id, qtyMilli: 60000, colorId: null, supplierUnitCostPaisa: 10_000 }],
         0
       );
+      await applyAverageCost(tx, costLines(p1.lines), costLines(p2.lines));
       await reversePurchaseEffects(tx, purchase);
       const edited = await tx.purchase.update({
         where: { id: purchase.id },
         data: { isImport: false, onCredit: false, freightPaisa: 0 },
       });
       await applyPurchaseEffects(tx, edited, p2.lines, p2.totalValuePaisa);
-      await recomputeLatestCosts(tx, [a.id, b.id]);
 
       check("stock A after edit", await stockOf(tx, a.id), 60);
       check("stock B after edit (line removed)", await stockOf(tx, b.id), 0);
@@ -287,8 +288,8 @@ try {
       // 250.5 m @ Rs12.34/m = Rs3,091.17 (250.5 × 1,234 = 309,117 paisa exactly)
       const p3 = allocateLandedCost([{ productId: c.id, qtyMilli: 250_500, colorId: null, supplierUnitCostPaisa: 1_234 }], 25_050);
       const meterPurchase = await tx.purchase.create({ data: { supplierId: supplier.id, freightPaisa: 25_050 } });
+      await applyAverageCost(tx, [], costLines(p3.lines));
       await applyPurchaseEffects(tx, meterPurchase, p3.lines, p3.totalValuePaisa);
-      await recomputeLatestCosts(tx, [c.id]);
       check("stock C = 250.5 m", await stockOf(tx, c.id), 250.5);
       check("goods value 250.5 x Rs12.34", p3.totalValuePaisa, 309_117);
       // Rs250.50 freight over 250.5 m = +Rs1.00/m
@@ -296,23 +297,38 @@ try {
       await reversePurchaseEffects(tx, meterPurchase);
       await tx.purchase.delete({ where: { id: meterPurchase.id } });
 
-      // --- 5. delete --------------------------------------------------------
-      console.log("\n5. Delete purchase");
-      await reversePurchaseEffects(tx, edited);
-      await tx.purchase.delete({ where: { id: purchase.id } });
-      await recomputeLatestCosts(tx, [a.id]);
+      // --- 5. void (accounting P1: nothing is deleted) ----------------------
+      console.log("\n5. Void purchase");
+      const editedItems = await tx.purchaseItem.findMany({ where: { purchaseId: purchase.id } });
+      await applyAverageCost(tx, costLines(editedItems), []);
+      await voidPurchaseEffects(tx, { ...edited, items: editedItems }, "verify");
 
-      check("stock A after delete", await stockOf(tx, a.id), 0);
-      check("payable after delete", await payableOf(tx, supplier.id), 0);
-      check("purchase rows left", await tx.purchase.count({ where: { id: purchase.id } }), 0);
-      check("line items left", await tx.purchaseItem.count({ where: { purchaseId: purchase.id } }), 0);
-      check(
-        "stock movements left",
-        await tx.stockMovement.count({ where: { purchaseId: purchase.id } }),
-        0
-      );
-      // With its only purchase gone the supplier is deletable outright again.
-      check("supplier has no history after the purchase is deleted", await supplierHasHistory(tx, supplier.id), false);
+      check("stock A after void", await stockOf(tx, a.id), 0);
+      check("payable after void", await payableOf(tx, supplier.id), 0);
+      check("purchase row kept, marked VOIDED", (await tx.purchase.findUniqueOrThrow({ where: { id: purchase.id } })).status, "VOIDED");
+      check("line items kept", await tx.purchaseItem.count({ where: { purchaseId: purchase.id } }), 1);
+      check("stock rows kept: the receipt and its reversal", await tx.stockMovement.count({ where: { purchaseId: purchase.id } }), 2);
+      check("avg cost A unchanged when the last units leave", (await tx.product.findUniqueOrThrow({ where: { id: a.id } })).latestCostPaisa, 10_000);
+      // A voided purchase is history, so the supplier is hidden rather than deleted.
+      check("supplier still has history after a void", await supplierHasHistory(tx, supplier.id), true);
+
+      // --- 5b. weighted average across two purchases ------------------------
+      console.log("\n5b. Weighted average cost");
+      const w = await tx.product.create({ data: { code: `${TAG}-W`, name: `${TAG} avg product`, latestCostPaisa: 0 } });
+      const w1 = allocateLandedCost([{ productId: w.id, qtyMilli: 10_000, colorId: null, supplierUnitCostPaisa: 10_000 }], 0);
+      const wp1 = await tx.purchase.create({ data: { supplierId: supplier.id } });
+      await applyAverageCost(tx, [], costLines(w1.lines));
+      await applyPurchaseEffects(tx, wp1, w1.lines, w1.totalValuePaisa);
+      const w2 = allocateLandedCost([{ productId: w.id, qtyMilli: 30_000, colorId: null, supplierUnitCostPaisa: 20_000 }], 0);
+      const wp2 = await tx.purchase.create({ data: { supplierId: supplier.id } });
+      await applyAverageCost(tx, [], costLines(w2.lines));
+      await applyPurchaseEffects(tx, wp2, w2.lines, w2.totalValuePaisa);
+      // 10 @ Rs100 + 30 @ Rs200 = Rs7,000 / 40 = Rs175
+      check("10 @ Rs100 then 30 @ Rs200 averages Rs175", (await tx.product.findUniqueOrThrow({ where: { id: w.id } })).latestCostPaisa, 17_500);
+      const wItems2 = await tx.purchaseItem.findMany({ where: { purchaseId: wp2.id } });
+      await applyAverageCost(tx, costLines(wItems2), []);
+      await voidPurchaseEffects(tx, { ...wp2, items: wItems2 }, "verify");
+      check("voiding the Rs200 purchase brings it back to Rs100", (await tx.product.findUniqueOrThrow({ where: { id: w.id } })).latestCostPaisa, 10_000);
 
       // --- 6. statements per purchase must not grow with line count ---------
       // The original code ran an INSERT per line plus two statements per product
@@ -338,8 +354,8 @@ try {
         });
 
         const before = queryCount;
+        await applyAverageCost(tx, [], costLines(alloc.lines));
         await applyPurchaseEffects(tx, pur, alloc.lines, alloc.totalValuePaisa);
-        await recomputeLatestCosts(tx, alloc.lines.map((l) => l.productId));
         return queryCount - before;
       }
 
@@ -347,25 +363,40 @@ try {
       const eightLines = await writePurchase(8);
       console.log(`        (2 lines: ${twoLines} statements · 8 lines: ${eightLines} statements)`);
       check("8-line purchase costs the same as a 2-line one", eightLines, twoLines);
-      check("and that cost is a small constant", twoLines <= 5, true);
+      check("and that cost is a small constant", twoLines <= 7, true);
 
-      // --- Stock locations (client C) + the latest-cost fix -----------------
-      console.log("\nL. Receiving into a location; deleting falls back to the previous cost");
+      // --- Stock locations (client C) + average cost + void -----------------
+      console.log("\nL. Receiving into a location; voiding takes it back out of there");
       const wh = await tx.location.create({ data: { name: `${TAG} Warehouse` } });
       const L = await tx.product.create({ data: { code: `${TAG}-L`, name: `${TAG} product L`, latestCostPaisa: 0 } });
       const atLoc = async (locationId: string) =>
         (await tx.stockMovement.aggregate({ _sum: { qtyMilli: true }, where: { productId: L.id, locationId } }))._sum.qtyMilli ?? 0;
+      const costL = async () => (await tx.product.findUniqueOrThrow({ where: { id: L.id } })).latestCostPaisa;
 
       const x = allocateLandedCost([{ productId: L.id, qtyMilli: 10_000, colorId: null, supplierUnitCostPaisa: 10_000 }], 0);
       const purX = await tx.purchase.create({ data: { supplierId: supplier.id } });
+      await applyAverageCost(tx, [], costLines(x.lines));
       await applyPurchaseEffects(tx, purX, x.lines, x.totalValuePaisa); // Shop, Rs 100
-      await recomputeLatestCosts(tx, [L.id]);
+      // Y is paid in cash on the spot, received into the Warehouse, from a purchase order.
+      // The first CASH account is the one applyPurchaseEffects pays from; an empty
+      // test database has none, so make one (rolled back with everything else).
+      const cash =
+        (await tx.moneyAccount.findFirst({ where: { kind: "CASH" }, orderBy: { createdAt: "asc" } })) ??
+        (await tx.moneyAccount.create({ data: { name: `${TAG} Cash`, kind: "CASH" } }));
+      const cashNow = async () =>
+        (await tx.moneyMovement.aggregate({ _sum: { amountPaisa: true }, where: { accountId: cash.id } }))._sum.amountPaisa ?? 0;
+      const cashBefore = await cashNow();
       const y = allocateLandedCost([{ productId: L.id, qtyMilli: 30_000, colorId: null, supplierUnitCostPaisa: 20_000 }], 0);
-      const purY = await tx.purchase.create({ data: { supplierId: supplier.id } });
+      const purY = await tx.purchase.create({ data: { supplierId: supplier.id, onCredit: false, paidFrom: "CASH" } });
+      const po = await tx.purchaseOrder.create({
+        data: { vendorName: supplier.name, supplierId: supplier.id, status: "RECEIVED", closedAt: new Date(), purchaseId: purY.id },
+      });
+      await applyAverageCost(tx, [], costLines(y.lines));
       await applyPurchaseEffects(tx, purY, y.lines, y.totalValuePaisa, wh.id); // Warehouse, Rs 200
-      await recomputeLatestCosts(tx, [L.id]);
 
       check("received into Warehouse: 30 there, Shop still 10", [await atLoc(wh.id), await atLoc("loc_shop")], [30_000, 10_000]);
+      check("10 @ Rs100 + 30 @ Rs200 averages Rs175", await costL(), 17_500);
+      check("paying on the spot took Rs 6,000 out of cash", cashBefore - (await cashNow()), 600_000);
       const itemsY = await tx.purchaseItem.findMany({ where: { purchaseId: purY.id } });
       check("the purchase line remembers it went to Warehouse", itemsY.map((it) => it.locationId === wh.id), [true]);
       check(
@@ -374,20 +405,21 @@ try {
         [["warehouse", -30_000], ["shop", 30_000]]
       );
 
-      // 25 sold out of the Warehouse: deleting Y would take 30 back out of 5.
+      // 25 sold out of the Warehouse: voiding Y would take 30 back out of 5.
       await tx.stockMovement.create({ data: { productId: L.id, type: "SALE_OUT", qtyMilli: -25_000, locationId: wh.id } });
-      const deleteY = stockDelta(itemsY);
-      check("delete blocked, naming the location", await findShortProducts(tx, deleteY), [`${TAG} product L in ${TAG} Warehouse`]);
+      const voidY = stockDelta(itemsY);
+      check("void blocked, naming the location", await findShortProducts(tx, voidY), [`${TAG} product L in ${TAG} Warehouse`]);
       await tx.stockMovement.deleteMany({ where: { productId: L.id, type: "SALE_OUT" } });
+      check("nothing short once the sale is gone", await findShortProducts(tx, voidY), []);
 
-      // The bug: edit/delete passed the delta's KEYS ("product|color|location") as
-      // product ids, so the latest cost was never recomputed.
-      check("latest cost is Y's Rs 200 before the delete", (await tx.product.findUniqueOrThrow({ where: { id: L.id } })).latestCostPaisa, 20_000);
-      await reversePurchaseEffects(tx, purY);
-      await recomputeLatestCosts(tx, [...deleteY.keys()]); // the old call
-      check("old call (keys as ids) leaves the deleted purchase's cost", (await tx.product.findUniqueOrThrow({ where: { id: L.id } })).latestCostPaisa, 20_000);
-      await recomputeLatestCosts(tx, productIdsOf(deleteY)); // the fixed call
-      check("fixed call falls back to X's Rs 100", (await tx.product.findUniqueOrThrow({ where: { id: L.id } })).latestCostPaisa, 10_000);
+      await applyAverageCost(tx, costLines(itemsY), []);
+      await voidPurchaseEffects(tx, { ...purY, items: itemsY }, "verify");
+      check("void takes the 30 out of the Warehouse, Shop untouched", [await atLoc(wh.id), await atLoc("loc_shop")], [0, 10_000]);
+      check("average falls back to X's Rs 100", await costL(), 10_000);
+      check("the cash paid comes back", await cashNow(), cashBefore);
+      check("the purchase stays on record, VOIDED", (await tx.purchase.findUniqueOrThrow({ where: { id: purY.id } })).status, "VOIDED");
+      const poAfter = await tx.purchaseOrder.findUniqueOrThrow({ where: { id: po.id } });
+      check("its purchase order is Open again", [poAfter.status, poAfter.purchaseId], ["OPEN", null]);
 
       throw new Rollback(); // never keep any of this
     },

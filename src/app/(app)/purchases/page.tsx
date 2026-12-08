@@ -20,8 +20,8 @@ import {
   thClass,
   thNumClass,
 } from "@/components/ui";
-import { DeleteButton } from "@/components/delete-button";
-import { deletePurchase } from "./actions";
+import { isToday } from "@/lib/dates";
+import { VoidPurchase } from "./void-purchase";
 
 export default async function PurchasesPage({
   searchParams,
@@ -71,7 +71,7 @@ export default async function PurchasesPage({
     <div>
       <PageHeader
         title="Purchases"
-        description="Received stock with cost. Latest cost feeds the profit calculation."
+        description="Received stock with cost. Each product's average cost feeds the profit calculation."
         action={
           <Link href="/purchases/new">
             <Button>+ New purchase</Button>
@@ -131,7 +131,7 @@ export default async function PurchasesPage({
                           p.items.map((it) => ({ qtyMilli: it.qtyMilli, unit: unitOf(it.product) }))
                         );
                         return (
-                          <tr key={p.id} className={rowClass}>
+                          <tr key={p.id} className={`${rowClass} ${p.status === "VOIDED" ? "opacity-55" : ""}`}>
                             <td className={`${tdClass} font-mono`} data-label="No.">
                               <Link
                                 href={`/purchases/${p.id}`}
@@ -180,17 +180,17 @@ export default async function PurchasesPage({
                               {extras > 0 ? formatPKR(extras) : "—"}
                             </td>
                             <td className={`${tdClass} space-x-1`} data-label="Flags">
+                              {p.status === "VOIDED" && <Badge tone="red">Voided</Badge>}
                               {p.isImport && <Badge tone="neutral">Import</Badge>}
                               {p.onCredit ? <Badge tone="amber">Credit</Badge> : p.paidFrom === "BANK" ? <Badge tone="neutral">Bank</Badge> : null}
                             </td>
                             <td className={`${tdClass} text-right`} data-label="Actions">
                               <RowMenu>
                                 <Link href={`/purchases/${p.id}`}>View purchase</Link>
-                                <Link href={`/purchases/${p.id}/edit`}>Edit purchase</Link>
-                                <DeleteButton
-                                  action={deletePurchase}
-                                  hidden={{ purchaseId: p.id }}
-                                />
+                                {p.status === "ACTIVE" && isToday(p.createdAt) && (
+                                  <Link href={`/purchases/${p.id}/edit`}>Edit purchase</Link>
+                                )}
+                                {p.status === "ACTIVE" && <VoidPurchase purchaseId={p.id} number={p.number} compact />}
                               </RowMenu>
                             </td>
                           </tr>

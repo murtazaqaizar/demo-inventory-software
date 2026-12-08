@@ -250,7 +250,7 @@ export default async function ProductsPage({
                   <th className={thClass}>Code</th>
                   <th className={thClass}>Product</th>
                   <th className={thNumClass}>{picked ? `In ${picked.name}` : "Stock"}</th>
-                  {seeCost && <th className={thNumClass}>Latest cost</th>}
+                  {seeCost && <th className={thNumClass}>Avg cost</th>}
                   <th className={thClass}>Adjust</th>
                   <th className={thClass} />
                 </tr>
@@ -310,7 +310,7 @@ export default async function ProductsPage({
                         )}
                       </td>
                       {seeCost && (
-                        <td className={tdNumClass} data-label="Latest cost">
+                        <td className={tdNumClass} data-label="Avg cost">
                           {formatPKR(p.latestCostPaisa)}
                         </td>
                       )}

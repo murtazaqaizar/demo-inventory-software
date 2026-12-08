@@ -12,6 +12,7 @@ import { colorsOf, lineColorError } from "@/lib/variants";
 import { PIECE, lineAmount, qtyError, toMilli, unitOf } from "@/lib/qty";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
 import { audit } from "@/lib/audit";
+import { returnBillError } from "@/lib/returns";
 
 export type ReturnResult =
   | { ok: true; creditNoteId: string; number: number }
@@ -63,6 +64,8 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
       select: { id: true, name: true },
     });
     if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
+    const billError = await returnBillError(prisma, d.customerId, d.invoiceId);
+    if (billError) return { ok: false, error: billError };
 
     type Line = {
       productId: string | null;

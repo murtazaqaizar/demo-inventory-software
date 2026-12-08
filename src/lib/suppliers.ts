@@ -68,6 +68,7 @@ export type CreditPurchaseRow = {
   chargePaisa: number;
   paidPaisa: number;
   owingPaisa: number;
+  voided: boolean; // a voided purchase's charge is reversed, so it nets to zero
 };
 
 export async function getCreditPurchases(supplierId: string): Promise<CreditPurchaseRow[]> {
@@ -78,7 +79,7 @@ export async function getCreditPurchases(supplierId: string): Promise<CreditPurc
         direction: true,
         amountPaisa: true,
         purchaseId: true,
-        purchase: { select: { number: true, date: true } },
+        purchase: { select: { number: true, date: true, status: true } },
       },
     }),
     prisma.supplierPaymentAllocation.groupBy({
@@ -90,12 +91,18 @@ export async function getCreditPurchases(supplierId: string): Promise<CreditPurc
 
   let otherCharges = 0;
   let paidTotal = 0;
-  const byPurchase = new Map<string, { id: string; number: number; date: Date; chargePaisa: number }>();
+  const byPurchase = new Map<string, { id: string; number: number; date: Date; chargePaisa: number; voided: boolean }>();
   for (const e of entries) {
     if (e.direction === "PAYMENT") {
       paidTotal += e.amountPaisa;
     } else if (e.purchaseId && e.purchase) {
-      const row = byPurchase.get(e.purchaseId) ?? { id: e.purchaseId, number: e.purchase.number, date: e.purchase.date, chargePaisa: 0 };
+      const row = byPurchase.get(e.purchaseId) ?? {
+        id: e.purchaseId,
+        number: e.purchase.number,
+        date: e.purchase.date,
+        chargePaisa: 0,
+        voided: e.purchase.status === "VOIDED",
+      };
       row.chargePaisa += e.amountPaisa;
       byPurchase.set(e.purchaseId, row);
     } else {

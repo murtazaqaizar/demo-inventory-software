@@ -13,7 +13,7 @@ import { BillingBuilder } from "../../../billing/new/billing-builder";
 // dated today. Saving it is an ordinary bill — stock goes out, payments are
 // taken, the rest goes on credit — and the quotation is marked accepted.
 export default async function ConvertQuotationPage({ params }: { params: Promise<{ id: string }> }) {
-  await requirePage("billing");
+  const user = await requirePage("billing");
   const { id } = await params;
 
   const q = await prisma.quotation.findUnique({ where: { id }, include: { items: true, payments: true } });
@@ -39,6 +39,7 @@ export default async function ConvertQuotationPage({ params }: { params: Promise
         units={await listUnits()}
         today={today}
         {...await locationChoice(products.map((p) => p.id))}
+        isOwner={user.role === "OWNER"}
         seed={quotationSeed(q, today)}
         fromQuote={{ quotationId: q.id, number: q.number }}
       />

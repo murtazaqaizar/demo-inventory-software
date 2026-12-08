@@ -40,6 +40,7 @@ export default async function NewBillPage({
         {...await locationChoice(products.map((p) => p.id))}
         canOldBill={canOldBill}
         startOld={startOld}
+        isOwner={user.role === "OWNER"}
       />
     </div>
   );

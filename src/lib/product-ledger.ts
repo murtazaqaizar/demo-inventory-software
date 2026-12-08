@@ -74,7 +74,7 @@ export async function buildLedgers(productIds: string[], range: LedgerRange = {}
           },
         },
       },
-      purchase: { select: { id: true, number: true, date: true, supplier: { select: { name: true } } } },
+      purchase: { select: { id: true, number: true, date: true, voidedAt: true, supplier: { select: { name: true } } } },
       creditNote: {
         select: {
           id: true,
@@ -145,9 +145,15 @@ export async function buildLedgers(productIds: string[], range: LedgerRange = {}
       }
     } else if (m.purchase) {
       const p = m.purchase;
-      date = p.date;
-      voucher = `Purchase #${p.number}`;
       href = `/purchases/${p.id}`;
+      if (m.type === "PURCHASE_IN") {
+        date = p.date;
+        voucher = `Purchase #${p.number}`;
+      } else {
+        // The reversing row written when the purchase was voided.
+        date = p.voidedAt ?? m.createdAt;
+        voucher = `Purchase #${p.number} voided`;
+      }
       party = p.supplier?.name ?? "—";
     } else if (m.creditNote) {
       const cn = m.creditNote;

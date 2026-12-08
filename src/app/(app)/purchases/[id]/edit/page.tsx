@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
 import { toPickerProducts } from "@/lib/picker";
@@ -7,7 +7,8 @@ import { PRODUCT_INCLUDE, listLocations } from "@/lib/products";
 import { fromMilli } from "@/lib/qty";
 import { Button, Panel, PageHeader } from "@/components/ui";
 import { PurchaseBuilder } from "../../new/purchase-builder";
-import { DeletePurchase } from "../../delete-purchase";
+import { VoidPurchase } from "../../void-purchase";
+import { isToday } from "@/lib/dates";
 
 export default async function EditPurchasePage({
   params,
@@ -22,6 +23,9 @@ export default async function EditPurchasePage({
     include: { items: true },
   });
   if (!purchase) notFound();
+  // Editable only on the day it was entered and while active (accounting P1);
+  // otherwise the purchase page offers Void.
+  if (purchase.status === "VOIDED" || !isToday(purchase.createdAt)) redirect(`/purchases/${purchase.id}`);
 
   const [products, suppliers] = await Promise.all([
     // Products already on this purchase stay listed even if they were later
@@ -79,11 +83,10 @@ export default async function EditPurchasePage({
       <Panel className="mt-6 max-w-2xl border-bad/30 p-6">
         <h2 className="text-sm font-semibold text-bad">Danger zone</h2>
         <p className="mt-1 mb-3 text-sm text-ink-muted">
-          Delete this purchase. The stock it brought in is taken back out, any payable it raised is
-          removed, and each product&apos;s cost falls back to its previous purchase. Blocked if the
-          goods have already been sold.
+          Void this purchase. It stays on record marked VOIDED; the stock it brought in is taken back
+          out and any supplier charge it raised is cancelled. Blocked if the goods have already been sold.
         </p>
-        <DeletePurchase purchaseId={purchase.id} />
+        <VoidPurchase purchaseId={purchase.id} number={purchase.number} />
       </Panel>
     </div>
   );

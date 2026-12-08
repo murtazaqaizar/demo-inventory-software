@@ -1,5 +1,6 @@
 "use server";
 
+import { closedPeriodError } from "@/lib/period";
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
@@ -35,6 +36,8 @@ export async function createExpense(formData: FormData): Promise<ActionResult> {
 
     const amountPaisa = rupeesToPaisa(d.amountRs);
     const when = d.date ? new Date(d.date) : new Date();
+    const closed = await closedPeriodError(when, "An expense");
+    if (closed) return { ok: false, error: closed };
 
     await prisma.$transaction(async (tx) => {
       await tx.expense.create({

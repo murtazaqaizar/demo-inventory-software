@@ -2,22 +2,21 @@
 
 import { useActionState, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { deletePurchase, type ActionResult } from "./actions";
+import { voidPurchase, type ActionResult } from "./actions";
+import { Input } from "@/components/ui";
 
-// Two-step delete with a redirect back to the list, for the edit page's danger zone.
-export function DeletePurchase({ purchaseId }: { purchaseId: string }) {
+// Void with a reason (accounting P1: nothing is deleted — the purchase stays on
+// record as VOIDED and reversing entries cancel its stock and supplier charge).
+export function VoidPurchase({ purchaseId, number, compact = false }: { purchaseId: string; number: number; compact?: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => deletePurchase(fd),
+    async (_p: ActionResult, fd: FormData) => voidPurchase(fd),
     { ok: false }
   );
 
   useEffect(() => {
-    if (state.ok) {
-      router.push("/purchases");
-      router.refresh();
-    }
+    if (state.ok) router.refresh();
   }, [state.ok, router]);
 
   if (!open) {
@@ -25,9 +24,9 @@ export function DeletePurchase({ purchaseId }: { purchaseId: string }) {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="text-sm font-medium text-bad transition-colors duration-150 hover:underline"
+        className={compact ? "text-bad underline hover:text-bad" : "text-sm font-medium text-bad transition-colors duration-150 hover:underline"}
       >
-        Delete purchase
+        Void purchase
       </button>
     );
   }
@@ -35,12 +34,13 @@ export function DeletePurchase({ purchaseId }: { purchaseId: string }) {
   return (
     <form action={formAction} className="flex flex-wrap items-center gap-2">
       <input type="hidden" name="purchaseId" value={purchaseId} />
+      <Input name="reason" placeholder={`Reason for voiding #${number}`} className="w-56" required />
       <button
         type="submit"
         disabled={pending}
         className="inline-flex h-[34px] items-center rounded-control bg-bad px-3.5 text-sm font-semibold text-white transition-[filter] duration-150 hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-45"
       >
-        {pending ? "Deleting…" : "Yes, delete and reverse the stock"}
+        {pending ? "Voiding…" : "Void and reverse the stock"}
       </button>
       <button type="button" onClick={() => setOpen(false)} className="text-sm font-medium text-ink-muted transition-colors duration-150 hover:text-ink">
         Cancel

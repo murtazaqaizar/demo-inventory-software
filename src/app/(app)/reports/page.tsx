@@ -143,7 +143,7 @@ export default async function ReportsPage({
             <Row label="Net profit" value={formatPKR(statement.netPaisa)} bold />
           </div>
           <p className="mt-3 text-[13px] text-ink-muted">
-            Profit uses the latest cost method. Owner drawings are excluded.
+            Profit uses each product&apos;s weighted average cost at the time of sale. Owner drawings are excluded.
           </p>
         </Panel>
 
@@ -162,7 +162,7 @@ export default async function ReportsPage({
             <div>
               <p className="text-ink-muted">Stock value</p>
               <p className="text-[22px] font-semibold text-ink">{formatPKR(stockValuePaisa)}</p>
-              <p className="text-xs text-ink-muted">{totalQty} at latest cost</p>
+              <p className="text-xs text-ink-muted">{totalQty} at average cost</p>
             </div>
           </div>
           {perLocation.length > 0 && (
