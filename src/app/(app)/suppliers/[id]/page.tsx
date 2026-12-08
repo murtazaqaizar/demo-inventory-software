@@ -52,7 +52,9 @@ export default async function SupplierStatementPage({ params }: { params: Promis
     const detail =
       e.direction === "CHARGE"
         ? e.purchase
-          ? `Purchase #${e.purchase.number} (on credit)`
+          ? e.amountPaisa < 0
+            ? `Purchase #${e.purchase.number} voided — charge reversed`
+            : `Purchase #${e.purchase.number} (on credit)`
           : e.note || "Charge"
         : `Payment (${e.method === "BANK" ? "bank" : "cash"})` +
           (e.allocations.length ? ` — purchase ${e.allocations.map((a) => `#${a.purchase.number}`).join(", ")}` : "") +

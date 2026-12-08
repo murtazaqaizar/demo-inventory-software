@@ -41,7 +41,10 @@ export default async function PurchaseDetailPage({
     },
   });
   if (!purchase) notFound();
-  const paidOut = purchase.moneyMoves.reduce((s, m) => s - m.amountPaisa, 0);
+  const voided = purchase.status === "VOIDED";
+  // Paid on the spot, and what came back into the account when it was voided.
+  const paidOut = purchase.moneyMoves.filter((m) => m.type !== "VOID_REVERSAL").reduce((s, m) => s - m.amountPaisa, 0);
+  const paidBack = purchase.moneyMoves.filter((m) => m.type === "VOID_REVERSAL").reduce((s, m) => s + m.amountPaisa, 0);
 
   // The payable this purchase raised, if it was on credit. Read from the ledger
   // rather than recomputed, so what's shown is what the supplier balance uses.
@@ -230,9 +233,17 @@ export default async function PurchaseDetailPage({
                 />
                 <Row
                   label={`Owed to ${purchase.supplier.name} now`}
-                  value={supplierBalance > 0 ? formatPKR(supplierBalance) : "Settled"}
+                  value={
+                    supplierBalance > 0
+                      ? formatPKR(supplierBalance)
+                      : supplierBalance < 0
+                        ? `Nothing — ${formatPKR(-supplierBalance)} advance with them`
+                        : "Settled"
+                  }
                 />
-                {creditRow && (
+                {voided ? (
+                  <Row label="This purchase" value="Voided — its charge is reversed" />
+                ) : creditRow && (
                   <>
                     <Row label="Paid on this purchase" value={formatPKR(creditRow.paidPaisa)} />
                     <Row label="Still owing on it" value={creditRow.owingPaisa > 0 ? formatPKR(creditRow.owingPaisa) : "Paid"} />
@@ -242,14 +253,17 @@ export default async function PurchaseDetailPage({
                   href={`/suppliers/${purchase.supplier.id}`}
                   className="mt-2 inline-block text-ink-muted underline hover:text-ink"
                 >
-                  Pay the supplier →
+                  {voided ? "Supplier account →" : "Pay the supplier →"}
                 </Link>
               </>
             ) : purchase.moneyMoves.length > 0 ? (
-              <Row
-                label={`Paid from ${purchase.moneyMoves[0].account.name}`}
-                value={formatPKR(paidOut)}
-              />
+              <>
+                <Row
+                  label={`Paid from ${purchase.moneyMoves[0].account.name}`}
+                  value={formatPKR(paidOut)}
+                />
+                {paidBack > 0 && <Row label="Put back when voided" value={formatPKR(paidBack)} />}
+              </>
             ) : (
               <p className="text-ink-muted">
                 Not on credit — nothing was added to supplier payables.
@@ -259,6 +273,7 @@ export default async function PurchaseDetailPage({
 
             <div className="mt-4 border-t border-line pt-3">
               <Row label="Added to stock" value={totalQty} />
+              {voided && <Row label="Taken back out when voided" value={totalQty} />}
               <Row
                 label="Stock movements recorded"
                 value={String(purchase.movements.length)}
