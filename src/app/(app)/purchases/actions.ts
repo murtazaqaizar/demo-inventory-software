@@ -18,6 +18,7 @@ import {
 } from "@/lib/purchasing";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
 import { audit } from "@/lib/audit";
+import { poLabel } from "@/lib/purchase-orders";
 import { PRODUCT_INCLUDE } from "@/lib/products";
 import { colorsOf, lineColorError } from "@/lib/variants";
 import { qtyError, toMilli, unitOf } from "@/lib/qty";
@@ -41,7 +42,11 @@ const itemSchema = z.object({
 const purchaseSchema = z.object({
   supplierId: z.string().optional(),
   isImport: z.coerce.boolean().default(false),
-  onCredit: z.coerce.boolean().default(false),
+  // How the goods were paid for (client request 2026-12-08). NONE is only for
+  // editing an old purchase from before money was tracked: it keeps it that way.
+  paidBy: z.enum(["CASH", "BANK", "CREDIT", "NONE"]).default("CASH"),
+  // Receiving a purchase order into stock (client request 2026-12-08).
+  purchaseOrderId: z.string().optional(),
   freightRs: z.coerce.number().min(0).default(0),
   dutyRs: z.coerce.number().min(0).default(0),
   clearingRs: z.coerce.number().min(0).default(0),
@@ -57,6 +62,15 @@ async function resolveLocation(locationId: string | undefined) {
 }
 
 const editPurchaseSchema = purchaseSchema.extend({ purchaseId: z.string().min(1) });
+
+function paymentFields(paidBy: "CASH" | "BANK" | "CREDIT" | "NONE") {
+  return {
+    onCredit: paidBy === "CREDIT",
+    paidFrom: paidBy === "CASH" || paidBy === "BANK" ? paidBy : null,
+  };
+}
+
+const PAID_WORD = { CASH: "paid from cash", BANK: "paid from bank", CREDIT: "on credit", NONE: "payment not recorded" } as const;
 
 // Landed-cost extras (spec feature 8), allocated across lines BY VALUE.
 function computeLines(d: z.infer<typeof purchaseSchema>) {
@@ -110,13 +124,22 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
     }
     const d = parsed.data;
 
-    if (d.onCredit && !d.supplierId) {
+    if (d.paidBy === "NONE") return { ok: false, error: "Choose how this purchase was paid: cash, bank or on credit." };
+    if (d.paidBy === "CREDIT" && !d.supplierId) {
       return { ok: false, error: "Credit purchases need a supplier." };
     }
     const unitErr = await lineUnitError(d.items);
     if (unitErr) return { ok: false, error: unitErr };
     const location = await resolveLocation(d.locationId);
     if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
+
+    const po = d.purchaseOrderId
+      ? await prisma.purchaseOrder.findUnique({ where: { id: d.purchaseOrderId }, select: { id: true, number: true, status: true } })
+      : null;
+    if (d.purchaseOrderId && !po) return { ok: false, error: "That purchase order no longer exists." };
+    if (po && po.status !== "OPEN") {
+      return { ok: false, error: `${poLabel(po.number)} is already ${po.status.toLowerCase()}.` };
+    }
 
     const { lines: computed, totalValuePaisa: totalValue } = computeLines(d);
 
@@ -125,17 +148,25 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
         data: {
           supplierId: d.supplierId || null,
           isImport: d.isImport,
-          onCredit: d.onCredit,
+          ...paymentFields(d.paidBy),
           freightPaisa: rupeesToPaisa(d.freightRs),
           dutyPaisa: rupeesToPaisa(d.dutyRs),
           clearingPaisa: rupeesToPaisa(d.clearingRs),
           transportPaisa: rupeesToPaisa(d.transportRs),
-          notes: d.notes || null,
+          notes: d.notes || (po ? `From ${poLabel(po.number)}` : null),
         },
       });
 
       await applyPurchaseEffects(tx, purchase, computed, totalValue, location.id);
       await recomputeLatestCosts(tx, computed.map((c) => c.productId));
+      if (po) {
+        // Guarded on OPEN so two people receiving the same order can't both win.
+        const moved = await tx.purchaseOrder.updateMany({
+          where: { id: po.id, status: "OPEN" },
+          data: { status: "RECEIVED", closedAt: new Date(), purchaseId: purchase.id },
+        });
+        if (moved.count !== 1) throw new Error(`${poLabel(po.number)} was received by someone else just now.`);
+      }
       return purchase;
     }, TX_OPTIONS);
 
@@ -144,13 +175,16 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
       "PURCHASE_CREATE",
       "Purchase",
       created.id,
-      `Recorded purchase #${created.number} — ${computed.length} line(s), goods value ${formatPKR(totalValue)}` +
-        (location.id !== SHOP_LOCATION_ID ? `, received into ${location.name}` : "")
+      `Recorded purchase #${created.number} — ${computed.length} line(s), goods value ${formatPKR(totalValue)}, ${PAID_WORD[d.paidBy]}` +
+        (location.id !== SHOP_LOCATION_ID ? `, received into ${location.name}` : "") +
+        (po ? `, from ${poLabel(po.number)}` : "")
     );
 
     revalidatePath("/purchases");
     revalidatePath("/products");
     revalidatePath("/suppliers");
+    revalidatePath("/cash-bank");
+    revalidatePath("/purchase-orders");
     return { ok: true, purchaseId: created.id };
 }, (error) => ({ ok: false, error }));
 }
@@ -166,7 +200,7 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
     }
     const d = parsed.data;
 
-    if (d.onCredit && !d.supplierId) {
+    if (d.paidBy === "CREDIT" && !d.supplierId) {
       return { ok: false, error: "Credit purchases need a supplier." };
     }
     const unitErr = await lineUnitError(d.items);
@@ -177,6 +211,9 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
       include: { items: true },
     });
     if (!existing) return { ok: false, error: "Purchase not found" };
+    if (d.paidBy === "NONE" && (existing.onCredit || existing.paidFrom)) {
+      return { ok: false, error: "Choose how this purchase was paid: cash, bank or on credit." };
+    }
 
     const location = await resolveLocation(d.locationId);
     if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
@@ -200,7 +237,7 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
         data: {
           supplierId: d.supplierId || null,
           isImport: d.isImport,
-          onCredit: d.onCredit,
+          ...paymentFields(d.paidBy),
           freightPaisa: rupeesToPaisa(d.freightRs),
           dutyPaisa: rupeesToPaisa(d.dutyRs),
           clearingPaisa: rupeesToPaisa(d.clearingRs),
@@ -220,7 +257,7 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
       "PURCHASE_EDIT",
       "Purchase",
       d.purchaseId,
-      `Edited purchase #${existing.number} — now ${computed.length} line(s), goods value ${formatPKR(totalValue)}`
+      `Edited purchase #${existing.number} — now ${computed.length} line(s), goods value ${formatPKR(totalValue)}, ${PAID_WORD[d.paidBy]}`
     );
 
     revalidatePath("/purchases");
@@ -228,6 +265,7 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
     revalidatePath("/products");
     revalidatePath("/suppliers");
     revalidatePath("/reports");
+    revalidatePath("/cash-bank");
     return { ok: true, purchaseId: d.purchaseId };
 }, (error) => ({ ok: false, error }));
 }
@@ -257,6 +295,8 @@ export async function deletePurchase(formData: FormData): Promise<ActionResult> 
 
     await prisma.$transaction(async (tx) => {
       await reversePurchaseEffects(tx, purchase);
+      // A purchase made by receiving an order puts that order back to Open.
+      await tx.purchaseOrder.updateMany({ where: { purchaseId }, data: { status: "OPEN", closedAt: null } });
       await tx.purchase.delete({ where: { id: purchaseId } });
       await recomputeLatestCosts(tx, productIdsOf(delta));
     }, TX_OPTIONS);
@@ -266,13 +306,15 @@ export async function deletePurchase(formData: FormData): Promise<ActionResult> 
       "PURCHASE_DELETE",
       "Purchase",
       purchaseId,
-      `Deleted purchase #${purchase.number} (${purchase.supplier?.name ?? "cash purchase"}) — stock and payable reversed`
+      `Deleted purchase #${purchase.number} (${purchase.supplier?.name ?? "cash purchase"}) — stock, payable and cash/bank reversed`
     );
 
     revalidatePath("/purchases");
     revalidatePath("/products");
     revalidatePath("/suppliers");
     revalidatePath("/reports");
+    revalidatePath("/cash-bank");
+    revalidatePath("/purchase-orders");
     return { ok: true, message: "Purchase deleted and its stock reversed." };
 }, (error) => ({ ok: false, error }));
 }

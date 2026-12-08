@@ -22,6 +22,8 @@ import {
 } from "@/components/ui";
 import { PrintButton } from "@/components/print-button";
 import { WhatsAppButton } from "@/components/whatsapp-button";
+import { can } from "@/lib/permissions";
+import { LinkedBillRow, ReceivePayment } from "./payment-panel";
 
 type Row = { date: Date; kind: string; debit: number; credit: number };
 
@@ -44,7 +46,7 @@ export default async function CustomerStatementPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ from?: string; to?: string }>;
 }) {
-  await requirePage("customers");
+  const user = await requirePage("customers");
   const { id } = await params;
   const { from, to } = await searchParams;
 
@@ -60,7 +62,11 @@ export default async function CustomerStatementPage({
       include: { items: true, payments: true },
       orderBy: { date: "asc" },
     }),
-    prisma.payment.findMany({ where: { customerId: id }, orderBy: { date: "asc" } }),
+    prisma.payment.findMany({
+      where: { customerId: id },
+      include: { allocations: { include: { invoice: { select: { number: true } } }, orderBy: { createdAt: "asc" } } },
+      orderBy: { date: "asc" },
+    }),
     prisma.creditNote.findMany({
       where: { customerId: id, refundMethod: "CREDIT_TO_ACCOUNT" },
       include: { items: true },
@@ -77,7 +83,9 @@ export default async function CustomerStatementPage({
     })),
     ...payments.map((p) => ({
       date: p.date,
-      kind: `Payment (${p.method})`,
+      kind:
+        `Payment (${p.method})` +
+        (p.allocations.length ? ` — bill ${p.allocations.map((a) => `#${a.invoice.number}`).join(", ")}` : ""),
       debit: 0,
       credit: p.amountPaisa,
     })),
@@ -136,6 +144,11 @@ export default async function CustomerStatementPage({
     (s, cn) => s + sumLines(cn.items),
     0
   );
+  const openBills = bills
+    .filter((b) => b.owing > 0)
+    .sort((a, b) => a.date.getTime() - b.date.getTime() || a.number - b.number)
+    .map((b) => ({ id: b.id, number: b.number, date: b.date.toLocaleDateString("en-PK"), owingPaisa: b.owing }));
+  const canReduce = can(user.access, "cashBank");
   const oldestOwing = bills.filter((b) => b.owing > 0).at(-1);
   const oldestOwingDays = oldestOwing ? daysSince(oldestOwing.date) : null;
   const totalReceived = paidAtBilling + lumpTotal;
@@ -278,6 +291,53 @@ export default async function CustomerStatementPage({
           </tfoot>
         </table>
       </PrintSheet>
+
+          {payments.length > 0 && (
+            <div className="no-print mt-6">
+              <Panel>
+                <div className="px-4 py-4 md:px-6">
+                  <h2 className="text-sm font-semibold text-ink">Payments received</h2>
+                  <p className="mt-0.5 text-[13px] text-ink-muted">
+                    Which bills each payment was received against. Money not against a bill is an advance and settles the oldest bills.
+                  </p>
+                  <ul className="mt-3 divide-y divide-line">
+                    {[...payments].reverse().map((p) => {
+                      const linked = p.allocations.reduce((s, a) => s + a.amountPaisa, 0);
+                      return (
+                        <li key={p.id} className="py-3 text-[15px]">
+                          <div className="flex flex-wrap items-baseline justify-between gap-2">
+                            <span>
+                              {p.date.toLocaleDateString("en-PK")} · {p.method.toLowerCase()}
+                              {p.note && p.note !== "Payment received" && <span className="text-ink-muted"> · {p.note}</span>}
+                            </span>
+                            <span className="font-mono font-medium">{formatPKR(p.amountPaisa)}</span>
+                          </div>
+                          <ul className="mt-1 space-y-1 pl-3 text-[14px]">
+                            {p.allocations.map((a) => (
+                              <li key={a.id}>
+                                <LinkedBillRow
+                                  allocationId={a.id}
+                                  billNo={a.invoice.number}
+                                  amountPaisa={a.amountPaisa}
+                                  canReduce={canReduce}
+                                />
+                              </li>
+                            ))}
+                            {p.amountPaisa > linked && (
+                              <li className="flex justify-between text-ink-muted">
+                                <span>Advance (not against a bill)</span>
+                                <span className="font-mono">{formatPKR(p.amountPaisa - linked)}</span>
+                              </li>
+                            )}
+                          </ul>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              </Panel>
+            </div>
+          )}
         </div>
 
         {/* The rail earns its place here: the one figure that matters, and the
@@ -293,15 +353,18 @@ export default async function CustomerStatementPage({
               </p>
             )}
             <div className="mt-4 flex flex-col gap-2">
-              <Link href="/customers" className="w-full">
-                <Button className="w-full">Record payment</Button>
-              </Link>
               <WhatsAppButton
                 phone={customer.phone}
                 text={`Assalam-o-Alaikum ${customer.name}, your account statement from ${settings.name}. Closing balance: ${formatPKR(running)}. JazakAllah.`}
               />
             </div>
           </RailBlock>
+
+          {!customer.isCashCustomer && (
+            <RailBlock title="Receive payment">
+              <ReceivePayment customerId={customer.id} bills={openBills} />
+            </RailBlock>
+          )}
 
           <RailBlock title="Account">
             <RailStat label="Opening balance" value={formatPKR(customer.openingBalancePaisa)} />

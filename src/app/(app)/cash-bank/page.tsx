@@ -28,6 +28,9 @@ const typeLabel: Record<string, string> = {
   CHEQUE_CLEAR: "Cheque cleared",
   TRANSFER: "Transfer",
   ADJUST: "Adjustment",
+  REFUND: "Refund",
+  VOID_REVERSAL: "Bill voided",
+  PURCHASE_PAYMENT: "Purchase paid",
 };
 
 export default async function CashBankPage() {

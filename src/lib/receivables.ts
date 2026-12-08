@@ -188,6 +188,56 @@ export async function getTotalReceivable(): Promise<number> {
 
 type OpenBillRow = { id: string; customerId: string; outstanding: number | string };
 
+// Bills a payment was received against (client request 2026-12-08) come first:
+// each linked amount settles its own bill, up to what that bill still owes.
+// Everything else — unlinked payments, linked money whose bill was voided or
+// is already covered, returns credited to the account — is free credit,
+// applied to the opening balance first and then to the oldest bills.
+//
+// `bills` must be one customer's still-unpaid bills (after money taken at
+// billing), oldest first. Pure, so the order of settling can be tested directly.
+export function settleBills(
+  openingPaisa: number,
+  bills: { id: string; outstanding: number }[],
+  linked: Map<string, number>,
+  totalCreditPaisa: number
+): { paid: Map<string, number>; openingLeft: number } {
+  const paid = new Map<string, number>();
+  let usedByLinks = 0;
+  for (const b of bills) {
+    const use = Math.min(Math.max(0, linked.get(b.id) ?? 0), b.outstanding);
+    if (use > 0) {
+      paid.set(b.id, use);
+      usedByLinks += use;
+    }
+  }
+  let free = Math.max(0, totalCreditPaisa - usedByLinks);
+  const onOpening = Math.min(free, Math.max(0, openingPaisa));
+  free -= onOpening;
+  for (const b of bills) {
+    if (free <= 0) break;
+    const left = b.outstanding - (paid.get(b.id) ?? 0);
+    if (left <= 0) continue;
+    const use = Math.min(free, left);
+    paid.set(b.id, (paid.get(b.id) ?? 0) + use);
+    free -= use;
+  }
+  return { paid, openingLeft: Math.max(0, openingPaisa) - onOpening };
+}
+
+// invoiceId → paisa of later payments linked to that ACTIVE bill.
+async function getLinkedByInvoice(customerIds?: string[]): Promise<Map<string, number>> {
+  const scope = customerIds ? Prisma.sql`AND i."customerId" IN (${Prisma.join(customerIds)})` : Prisma.empty;
+  const rows = await prisma.$queryRaw<{ invoiceId: string; linked: number | string }[]>`
+    SELECT a."invoiceId", SUM(a."amountPaisa") AS "linked"
+    FROM "PaymentAllocation" a
+    JOIN "Invoice" i ON i."id" = a."invoiceId"
+    WHERE i."status" = 'ACTIVE' ${scope}
+    GROUP BY a."invoiceId"
+  `;
+  return new Map(rows.map((r) => [r.invoiceId, num(r.linked)]));
+}
+
 export async function getLaterPaidByInvoice(customerIds?: string[]): Promise<Map<string, number>> {
   const result = new Map<string, number>();
   if (customerIds && customerIds.length === 0) return result;
@@ -196,7 +246,7 @@ export async function getLaterPaidByInvoice(customerIds?: string[]): Promise<Map
   const scopeInvoice = ids ? Prisma.sql`AND i."customerId" IN (${Prisma.join(ids)})` : Prisma.empty;
   const scopeCreditNote = ids ? Prisma.sql`AND n."customerId" IN (${Prisma.join(ids)})` : Prisma.empty;
 
-  const [customers, openBills, payments, creditNotes] = await Promise.all([
+  const [customers, openBills, payments, creditNotes, linked] = await Promise.all([
     prisma.customer.findMany({
       where: ids ? { id: { in: ids } } : {},
       select: { id: true, openingBalancePaisa: true },
@@ -235,23 +285,23 @@ export async function getLaterPaidByInvoice(customerIds?: string[]): Promise<Map
       WHERE n."refundMethod" = 'CREDIT_TO_ACCOUNT' ${scopeCreditNote}
       GROUP BY n."customerId"
     `,
+    getLinkedByInvoice(ids),
   ]);
 
   const credit = new Map<string, number>();
   for (const p of payments) credit.set(p.customerId, p._sum.amountPaisa ?? 0);
   for (const cn of creditNotes) credit.set(cn.customerId, (credit.get(cn.customerId) ?? 0) + num(cn.credited));
-  // Opening balance is the oldest debt — settle it first.
-  for (const c of customers) {
-    const left = credit.get(c.id) ?? 0;
-    credit.set(c.id, Math.max(0, left - Math.max(0, c.openingBalancePaisa)));
+
+  const billsByCustomer = new Map<string, { id: string; outstanding: number }[]>();
+  for (const b of openBills) {
+    const arr = billsByCustomer.get(b.customerId) ?? [];
+    arr.push({ id: b.id, outstanding: num(b.outstanding) });
+    billsByCustomer.set(b.customerId, arr);
   }
 
-  for (const bill of openBills) {
-    const left = credit.get(bill.customerId) ?? 0;
-    if (left <= 0) continue;
-    const use = Math.min(left, num(bill.outstanding));
-    result.set(bill.id, use);
-    credit.set(bill.customerId, left - use);
+  for (const c of customers) {
+    const { paid } = settleBills(c.openingBalancePaisa, billsByCustomer.get(c.id) ?? [], linked, credit.get(c.id) ?? 0);
+    for (const [id, amt] of paid) result.set(id, amt);
   }
   return result;
 }
@@ -259,8 +309,8 @@ export async function getLaterPaidByInvoice(customerIds?: string[]): Promise<Map
 // ---------------------------------------------------------------------------
 // Aging (improvement 7)
 //
-// Payments are lump sums, so for reporting we allocate unallocated credit against
-// the OLDEST outstanding invoices first (FIFO). What's left is bucketed by invoice age.
+// Payments linked to bills settle those bills; the rest of the credit goes to the
+// OLDEST outstanding invoices first (FIFO). What's left is bucketed by invoice age.
 // ---------------------------------------------------------------------------
 
 export type AgingBuckets = {
@@ -287,10 +337,10 @@ function bucketFor(days: number): keyof Omit<AgingBuckets, "total"> {
   return "d90";
 }
 
-type OpenInvoiceRow = { customerId: string; date: Date; outstanding: number | string };
+type OpenInvoiceRow = { id: string; customerId: string; date: Date; outstanding: number | string };
 
 export async function getAging(asOf: Date = new Date()): Promise<CustomerAging[]> {
-  const [customers, openInvoices, payments, creditNotes] = await Promise.all([
+  const [customers, openInvoices, payments, creditNotes, linked] = await Promise.all([
     prisma.customer.findMany({
       where: { isCashCustomer: false },
       select: { id: true, name: true, phone: true, openingBalancePaisa: true, creditLimitPaisa: true },
@@ -299,10 +349,12 @@ export async function getAging(asOf: Date = new Date()): Promise<CustomerAging[]
     // were fully paid at billing time were skipped by the old loop too, so they
     // never need to leave the database.
     prisma.$queryRaw<OpenInvoiceRow[]>`
-      SELECT x."customerId", x."date", x."outstanding"
+      SELECT x."id", x."customerId", x."date", x."outstanding"
       FROM (
-        SELECT i."customerId",
+        SELECT i."id",
+               i."customerId",
                i."date",
+               i."number",
                COALESCE(t."total", 0) - COALESCE(p."paid", 0) AS "outstanding"
         FROM "Invoice" i
         JOIN "Customer" c ON c."id" = i."customerId" AND c."isCashCustomer" = false
@@ -320,7 +372,7 @@ export async function getAging(asOf: Date = new Date()): Promise<CustomerAging[]
         WHERE i."status" = 'ACTIVE'
       ) x
       WHERE x."outstanding" > 0
-      ORDER BY x."date" ASC
+      ORDER BY x."date" ASC, x."number" ASC
     `,
     prisma.payment.groupBy({ by: ["customerId"], _sum: { amountPaisa: true } }),
     prisma.$queryRaw<{ customerId: string; credited: number | string }[]>`
@@ -330,6 +382,7 @@ export async function getAging(asOf: Date = new Date()): Promise<CustomerAging[]
       WHERE n."refundMethod" = 'CREDIT_TO_ACCOUNT'
       GROUP BY n."customerId"
     `,
+    getLinkedByInvoice(),
   ]);
 
   const unallocated = new Map<string, number>();
@@ -348,26 +401,24 @@ export async function getAging(asOf: Date = new Date()): Promise<CustomerAging[]
   const result: CustomerAging[] = [];
 
   for (const c of customers) {
-    let credit = unallocated.get(c.id) ?? 0;
     const buckets: AgingBuckets = { current: 0, d30: 0, d60: 0, d90: 0, total: 0 };
     let oldestDays: number | null = null;
 
-    // Opening balance is the oldest debt — settle it first.
-    let opening = c.openingBalancePaisa;
-    const useOnOpening = Math.min(credit, opening);
-    opening -= useOnOpening;
-    credit -= useOnOpening;
-    if (opening > 0) {
-      buckets.d90 += opening;
+    // Bills a payment was received against first, then opening balance, then oldest bills.
+    const invoices = invByCustomer.get(c.id) ?? [];
+    const { paid, openingLeft } = settleBills(
+      c.openingBalancePaisa,
+      invoices.map((inv) => ({ id: inv.id, outstanding: num(inv.outstanding) })),
+      linked,
+      unallocated.get(c.id) ?? 0
+    );
+    if (openingLeft > 0) {
+      buckets.d90 += openingLeft;
       oldestDays = 999;
     }
 
-    for (const inv of invByCustomer.get(c.id) ?? []) {
-      let outstanding = num(inv.outstanding);
-
-      const use = Math.min(credit, outstanding);
-      outstanding -= use;
-      credit -= use;
+    for (const inv of invoices) {
+      const outstanding = num(inv.outstanding) - (paid.get(inv.id) ?? 0);
       if (outstanding <= 0) continue;
 
       const days = Math.max(

@@ -25,12 +25,17 @@ type SupplierOpt = { id: string; name: string };
 // qty is typed in the product's unit (pcs / m / ft); cost is per one unit.
 type Line = { productId: string; colorId: string; qty: string; unitCostRs: string };
 
+export type PaidBy = "CASH" | "BANK" | "CREDIT" | "NONE";
+
 // Editing an existing purchase: same form, prefilled, saving through updatePurchase.
+// `id` is blank when the form is prefilled from a purchase order being received.
 export type PurchaseInitial = {
   id: string;
   supplierId: string;
   isImport: boolean;
-  onCredit: boolean;
+  // How it was paid (client request 2026-12-08). NONE = an old purchase from
+  // before money was tracked; only offered when editing one of those.
+  paidBy: PaidBy;
   freightRs: string;
   dutyRs: string;
   clearingRs: string;
@@ -47,28 +52,34 @@ export type PurchaseInitial = {
 // in the database, not a stale draft sitting on top of it.
 const DRAFT_KEY = "purchase-draft:new";
 
-type Draft = Omit<PurchaseInitial, "id">;
+type Draft = Omit<PurchaseInitial, "id" | "paidBy"> & { paidBy?: PaidBy; onCredit?: boolean };
 
 export function PurchaseBuilder({
   products,
   suppliers,
   initial,
   locations = [],
+  purchaseOrder,
 }: {
   products: ProductOpt[];
   suppliers: SupplierOpt[];
   initial?: PurchaseInitial;
+  /** Receiving this purchase order: saving creates the purchase and marks the order received. */
+  purchaseOrder?: { id: string; label: string };
   /** Stock locations (client C). With fewer than two, no "Receive into" choice is shown. */
   locations?: LocationRef[];
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const isEdit = Boolean(initial);
+  const isEdit = Boolean(initial?.id);
+  // No local draft when editing or receiving an order: the form shows the database.
+  const noDraft = Boolean(initial);
+  const legacyUnpaid = isEdit && initial?.paidBy === "NONE";
 
   const [supplierId, setSupplierId] = useState(initial?.supplierId ?? "");
   const [isImport, setIsImport] = useState(initial?.isImport ?? false);
-  const [onCredit, setOnCredit] = useState(initial?.onCredit ?? false);
+  const [paidBy, setPaidBy] = useState<PaidBy>(initial?.paidBy ?? "CASH");
   const [freightRs, setFreightRs] = useState(initial?.freightRs ?? "0");
   const [dutyRs, setDutyRs] = useState(initial?.dutyRs ?? "0");
   const [clearingRs, setClearingRs] = useState(initial?.clearingRs ?? "0");
@@ -84,7 +95,7 @@ export function PurchaseBuilder({
   // so this runs after the first paint and then marks the draft loaded.
   const loadedRef = useRef(false);
   useEffect(() => {
-    if (isEdit || loadedRef.current) return;
+    if (noDraft || loadedRef.current) return;
     loadedRef.current = true;
     try {
       const raw = window.localStorage.getItem(DRAFT_KEY);
@@ -103,7 +114,7 @@ export function PurchaseBuilder({
       /* eslint-disable react-hooks/set-state-in-effect */
       setSupplierId(d.supplierId ?? "");
       setIsImport(Boolean(d.isImport));
-      setOnCredit(Boolean(d.onCredit));
+      setPaidBy(d.paidBy && d.paidBy !== "NONE" ? d.paidBy : d.onCredit ? "CREDIT" : "CASH");
       setFreightRs(d.freightRs ?? "0");
       setDutyRs(d.dutyRs ?? "0");
       setClearingRs(d.clearingRs ?? "0");
@@ -117,16 +128,16 @@ export function PurchaseBuilder({
     } catch {
       // A corrupt or unreadable draft must never block entering a purchase.
     }
-  }, [isEdit]);
+  }, [noDraft]);
 
   // Persist on every change, once the restore pass has run — otherwise the
   // empty initial state would overwrite the draft before it is read back.
   useEffect(() => {
-    if (isEdit || !loadedRef.current) return;
+    if (noDraft || !loadedRef.current) return;
     const draft: Draft = {
       supplierId,
       isImport,
-      onCredit,
+      paidBy,
       freightRs,
       dutyRs,
       clearingRs,
@@ -139,7 +150,7 @@ export function PurchaseBuilder({
     } catch {
       // Private mode / full quota — saving still works, you just lose the draft.
     }
-  }, [isEdit, supplierId, isImport, onCredit, freightRs, dutyRs, clearingRs, transportRs, notes, lines]);
+  }, [noDraft, supplierId, isImport, paidBy, freightRs, dutyRs, clearingRs, transportRs, notes, lines]);
 
   function clearDraft() {
     try {
@@ -153,7 +164,7 @@ export function PurchaseBuilder({
     clearDraft();
     setSupplierId("");
     setIsImport(false);
-    setOnCredit(false);
+    setPaidBy("CASH");
     setFreightRs("0");
     setDutyRs("0");
     setClearingRs("0");
@@ -210,10 +221,15 @@ export function PurchaseBuilder({
       setError(`Pick a color for ${products.find((p) => p.id === noColor.productId)?.name}.`);
       return;
     }
+    if (paidBy === "CREDIT" && !supplierId) {
+      setError("Pick the supplier for a credit purchase.");
+      return;
+    }
     const payload = {
       supplierId: supplierId || undefined,
       isImport,
-      onCredit,
+      paidBy,
+      purchaseOrderId: purchaseOrder?.id,
       freightRs: Number(freightRs) || 0,
       dutyRs: Number(dutyRs) || 0,
       clearingRs: Number(clearingRs) || 0,
@@ -223,7 +239,7 @@ export function PurchaseBuilder({
       items,
     };
     startTransition(async () => {
-      const res = initial
+      const res = isEdit && initial
         ? await updatePurchase({ ...payload, purchaseId: initial.id })
         : await createPurchase(payload);
       if (res.ok) {
@@ -271,10 +287,22 @@ export function PurchaseBuilder({
               <input type="checkbox" checked={isImport} onChange={(e) => setIsImport(e.target.checked)} />
               Import (landed cost)
             </label>
-            <label className="flex items-center gap-2 text-sm text-ink-muted">
-              <input type="checkbox" checked={onCredit} onChange={(e) => setOnCredit(e.target.checked)} />
-              On credit (payable)
-            </label>
+          </div>
+          <div>
+            <Label htmlFor="paid-by">Paid by</Label>
+            <Select id="paid-by" value={paidBy} onChange={(e) => setPaidBy(e.target.value as PaidBy)}>
+              <option value="CASH">Cash in hand</option>
+              <option value="BANK">Bank</option>
+              <option value="CREDIT">On credit (add to what I owe the supplier)</option>
+              {legacyUnpaid && <option value="NONE">Not recorded (old purchase)</option>}
+            </Select>
+            <p className="mt-1.5 text-[13px] text-ink-muted">
+              {paidBy === "CREDIT"
+                ? "Pay the supplier later from the Suppliers page."
+                : paidBy === "NONE"
+                  ? "Left as it was: this old purchase changes no cash or bank balance."
+                  : `${formatPKR(totalValuePaisa + extrasPaisa)} comes out of ${paidBy === "CASH" ? "Cash in Hand" : "the Bank"}.`}
+            </p>
           </div>
           {locations.length > 1 && (
             <div>
@@ -426,12 +454,14 @@ export function PurchaseBuilder({
           <Button
             type="button"
             variant="secondary"
-            onClick={() => router.push(initial ? `/purchases/${initial.id}` : "/purchases")}
+            onClick={() =>
+              router.push(isEdit && initial ? `/purchases/${initial.id}` : purchaseOrder ? `/purchase-orders/${purchaseOrder.id}/print` : "/purchases")
+            }
           >
             Cancel
           </Button>
           <Button type="button" onClick={submit} disabled={pending}>
-            {pending ? "Saving…" : isEdit ? "Save changes" : "Save purchase"}
+            {pending ? "Saving…" : isEdit ? "Save changes" : purchaseOrder ? `Receive ${purchaseOrder.label} into stock` : "Save purchase"}
           </Button>
         </div>
       </StickyActionBar>

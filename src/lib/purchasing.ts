@@ -81,6 +81,8 @@ export async function reversePurchaseEffects(
   purchase: { id: string; supplierId: string | null }
 ) {
   await tx.stockMovement.deleteMany({ where: { purchaseId: purchase.id } });
+  // Money it took out of Cash in Hand / Bank when paid on the spot.
+  await tx.moneyMovement.deleteMany({ where: { purchaseId: purchase.id } });
 
   // Charges raised by this purchase. Rows created before the purchaseId column
   // existed are matched on the note they were written with.
@@ -105,11 +107,34 @@ export async function reversePurchaseEffects(
   await tx.purchaseItem.deleteMany({ where: { purchaseId: purchase.id } });
 }
 
-// Write the line items, stock-in and payable for a Purchase row that exists.
-// `locationId`: where the goods were received (client C). Defaults to Shop.
+// What a purchase paid on the spot takes out of the account: the goods value
+// plus every landed extra (freight, duty, clearing, transport) — all of it left
+// the till. A credit purchase posts only the goods value to the supplier.
+export function paidOnSpotPaisa(
+  totalValuePaisa: number,
+  p: { freightPaisa?: number; dutyPaisa?: number; clearingPaisa?: number; transportPaisa?: number }
+): number {
+  return totalValuePaisa + (p.freightPaisa ?? 0) + (p.dutyPaisa ?? 0) + (p.clearingPaisa ?? 0) + (p.transportPaisa ?? 0);
+}
+
+type PurchaseForEffects = {
+  id: string;
+  number: number;
+  supplierId: string | null;
+  onCredit: boolean;
+  date?: Date;
+  paidFrom?: "CASH" | "BANK" | null;
+  freightPaisa?: number;
+  dutyPaisa?: number;
+  clearingPaisa?: number;
+  transportPaisa?: number;
+};
+
+// Write the line items, stock-in, payable and cash/bank payment for a Purchase
+// row that exists. `locationId`: where the goods were received (client C).
 export async function applyPurchaseEffects(
   tx: Tx,
-  purchase: { id: string; number: number; supplierId: string | null; onCredit: boolean },
+  purchase: PurchaseForEffects,
   computed: AllocatedLine[],
   totalValuePaisa: number,
   locationId: string = SHOP_LOCATION_ID
@@ -152,6 +177,24 @@ export async function applyPurchaseEffects(
         purchaseId: purchase.id,
       },
     });
+  }
+
+  // Paid on the spot (client request 2026-12-08): the money leaves Cash in Hand or the Bank.
+  if (!purchase.onCredit && purchase.paidFrom) {
+    const account = await tx.moneyAccount.findFirst({ where: { kind: purchase.paidFrom }, orderBy: { createdAt: "asc" } });
+    const paid = paidOnSpotPaisa(totalValuePaisa, purchase);
+    if (account && paid > 0) {
+      await tx.moneyMovement.create({
+        data: {
+          accountId: account.id,
+          type: "PURCHASE_PAYMENT",
+          amountPaisa: -paid,
+          note: `Purchase #${purchase.number}`,
+          purchaseId: purchase.id,
+          ...(purchase.date ? { date: purchase.date } : {}),
+        },
+      });
+    }
   }
 }
 

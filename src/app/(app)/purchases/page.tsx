@@ -181,7 +181,7 @@ export default async function PurchasesPage({
                             </td>
                             <td className={`${tdClass} space-x-1`} data-label="Flags">
                               {p.isImport && <Badge tone="neutral">Import</Badge>}
-                              {p.onCredit && <Badge tone="amber">Credit</Badge>}
+                              {p.onCredit ? <Badge tone="amber">Credit</Badge> : p.paidFrom === "BANK" ? <Badge tone="neutral">Bank</Badge> : null}
                             </td>
                             <td className={`${tdClass} text-right`} data-label="Actions">
                               <RowMenu>

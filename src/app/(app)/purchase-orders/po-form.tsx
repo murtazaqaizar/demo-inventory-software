@@ -1,17 +1,25 @@
 "use client";
 
-// Purchase order form: vendor details typed per order, then free-text item
-// lines (item, unit, qty, rate). Nothing here reads or writes stock.
+// Purchase order form: the supplier (fills the vendor details, which stay
+// editable for the print), then item lines. A line can be picked from the
+// products list so receiving the order knows which stock to add; a typed line
+// is matched to a product at receiving time. Saving never changes stock.
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Button, FieldError, Input, Label, Panel, StickyActionBar, TotalReadout, inputClass } from "@/components/ui";
+import { Button, FieldError, Input, Label, Panel, Select, StickyActionBar, TotalReadout, inputClass } from "@/components/ui";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { lineAmount, toMilli } from "@/lib/qty";
 import type { PoLineInput, PoSeed } from "@/lib/purchase-orders";
+import { ProductPicker, type PickerProduct } from "@/components/product-picker";
+import { LineColorSelect } from "@/components/line-color";
+import { productLabel } from "@/lib/product-label";
 import { savePurchaseOrder } from "./actions";
 
-const blankLine = (): PoLineInput => ({ description: "", unit: "pcs", qty: "", rateRs: "" });
+const blankLine = (): PoLineInput => ({ description: "", unit: "pcs", qty: "", rateRs: "", productId: "", colorId: "" });
+
+type ProductOpt = PickerProduct & { latestCostPaisa?: number };
+type SupplierOpt = { id: string; name: string; phone: string | null };
 
 function lineTotalPaisa(l: PoLineInput): number {
   const q = toMilli(l.qty);
@@ -23,16 +31,21 @@ export function PurchaseOrderForm({
   id,
   seed,
   units,
+  products,
+  suppliers,
 }: {
   id?: string;
   seed: PoSeed;
   units: string[];
+  products: ProductOpt[];
+  suppliers: SupplierOpt[];
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [v, setV] = useState({
     date: seed.date,
+    supplierId: seed.supplierId,
     vendorName: seed.vendorName,
     vendorContact: seed.vendorContact,
     vendorPhone: seed.vendorPhone,
@@ -45,6 +58,36 @@ export function PurchaseOrderForm({
     setV((s) => ({ ...s, [k]: e.target.value }));
   const setLine = (i: number, k: keyof PoLineInput, value: string) =>
     setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: value } : l)));
+  const patchLine = (i: number, patch: Partial<PoLineInput>) =>
+    setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+
+  function pickSupplier(supplierId: string) {
+    const s = suppliers.find((x) => x.id === supplierId);
+    setV((prev) => ({
+      ...prev,
+      supplierId,
+      // Fill from the supplier; anything typed by hand for this order is kept.
+      vendorName: s ? s.name : prev.vendorName,
+      vendorPhone: s?.phone && !prev.vendorPhone ? s.phone : prev.vendorPhone,
+    }));
+  }
+
+  function pickProduct(i: number, productId: string) {
+    const p = products.find((x) => x.id === productId);
+    if (!p) {
+      patchLine(i, { productId: "", colorId: "" });
+      return;
+    }
+    const colorId = p.colors?.length === 1 ? p.colors[0].id : "";
+    const colorName = p.colors?.find((c) => c.id === colorId)?.name;
+    patchLine(i, {
+      productId,
+      colorId,
+      description: productLabel(p, colorName),
+      unit: p.unit?.short ?? lines[i].unit,
+      ...(String(lines[i].rateRs).trim() === "" && p.latestCostPaisa ? { rateRs: String(p.latestCostPaisa / 100) } : {}),
+    });
+  }
 
   const total = lines.reduce((s, l) => s + lineTotalPaisa(l), 0);
 
@@ -52,7 +95,12 @@ export function PurchaseOrderForm({
     e.preventDefault();
     setError(null);
     // Blank rows left at the bottom are ignored, not an error.
-    const filled = lines.filter((l) => String(l.description).trim() || String(l.qty).trim() || String(l.rateRs).trim());
+    const filled = lines.filter((l) => l.productId || String(l.description).trim() || String(l.qty).trim() || String(l.rateRs).trim());
+    const noColor = filled.find((l) => l.productId && !l.colorId && (products.find((p) => p.id === l.productId)?.colors?.length ?? 0) > 0);
+    if (noColor) {
+      setError(`Pick a color for ${noColor.description}.`);
+      return;
+    }
     start(async () => {
       const res = await savePurchaseOrder({ ...(id ? { id } : {}), ...v, lines: filled });
       if (res.ok) router.push(`/purchase-orders/${res.id}/print`);
@@ -66,6 +114,18 @@ export function PurchaseOrderForm({
         <h2 className="font-semibold text-ink">Party (vendor)</h2>
         <p className="mb-4 text-[13px] text-ink-muted">Printed on the left of the purchase order.</p>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <Label htmlFor="supplierId">Supplier</Label>
+            <Select id="supplierId" value={v.supplierId} onChange={(e) => pickSupplier(e.target.value)}>
+              <option value="">— not in the suppliers list —</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </Select>
+            <p className="mt-1.5 text-[13px] text-ink-muted">Needed to receive the order on credit. Fills the name and phone below.</p>
+          </div>
           <div>
             <Label htmlFor="vendorName">Party name</Label>
             <Input id="vendorName" value={v.vendorName} onChange={set("vendorName")} required />
@@ -97,10 +157,31 @@ export function PurchaseOrderForm({
           ))}
         </datalist>
         <div className="space-y-3">
-          {lines.map((l, i) => (
-            <div key={i} className="grid grid-cols-2 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_6rem_7rem_8rem_8rem_auto]">
+          {lines.map((l, i) => {
+            const product = l.productId ? products.find((p) => p.id === l.productId) : undefined;
+            return (
+            <div key={i} className="space-y-2 border-b border-line pb-3 last:border-b-0">
+            <div className="max-w-xl">
+              {i === 0 && <Label>Stock item</Label>}
+              <ProductPicker
+                products={products}
+                value={l.productId ?? ""}
+                onChange={(productId) => pickProduct(i, productId)}
+                placeholder="Pick from products (optional)…"
+              />
+            </div>
+            {product && (product.colors?.length ?? 0) > 0 && (
+              <LineColorSelect
+                product={product}
+                value={l.colorId ?? ""}
+                onChange={(colorId) =>
+                  patchLine(i, { colorId, description: productLabel(product, product.colors?.find((c) => c.id === colorId)?.name) })
+                }
+              />
+            )}
+            <div className="grid grid-cols-2 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_6rem_7rem_8rem_8rem_auto]">
               <div className="col-span-2 sm:col-span-1">
-                {i === 0 && <Label htmlFor={`d${i}`}>Item</Label>}
+                {i === 0 && <Label htmlFor={`d${i}`}>Item (printed)</Label>}
                 <Input id={`d${i}`} aria-label="Item" value={l.description} onChange={(e) => setLine(i, "description", e.target.value)} />
               </div>
               <div>
@@ -127,7 +208,9 @@ export function PurchaseOrderForm({
                 </button>
               </div>
             </div>
-          ))}
+            </div>
+            );
+          })}
         </div>
         <div className="mt-4">
           <Button type="button" variant="secondary" onClick={() => setLines((ls) => [...ls, blankLine()])}>

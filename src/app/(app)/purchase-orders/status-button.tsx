@@ -3,9 +3,10 @@
 import { useState, useTransition } from "react";
 import { setPurchaseOrderStatus } from "./actions";
 
-const LABEL = { OPEN: "Reopen", RECEIVED: "Mark received", CANCELLED: "Cancel order" } as const;
+const LABEL = { OPEN: "Reopen", CANCELLED: "Cancel order" } as const;
 
-export function StatusButton({ id, to }: { id: string; to: "OPEN" | "RECEIVED" | "CANCELLED" }) {
+// Received is not here: an order is received through "Receive into stock".
+export function StatusButton({ id, to }: { id: string; to: "OPEN" | "CANCELLED" }) {
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   return (

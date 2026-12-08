@@ -34,9 +34,12 @@ export default async function PurchaseDetailPage({
       supplier: true,
       items: { include: { product: { include: { ...PRODUCT_UNIT, ...PRODUCT_BRAND } }, color: { select: { name: true } } } },
       movements: true,
+      moneyMoves: { include: { account: { select: { name: true } } } },
+      purchaseOrder: { select: { id: true, number: true } },
     },
   });
   if (!purchase) notFound();
+  const paidOut = purchase.moneyMoves.reduce((s, m) => s - m.amountPaisa, 0);
 
   // The payable this purchase raised, if it was on credit. Read from the ledger
   // rather than recomputed, so what's shown is what the supplier balance uses.
@@ -95,8 +98,15 @@ export default async function PurchaseDetailPage({
         )}
         {purchase.onCredit ? (
           <Badge tone="amber">On credit — added to payables</Badge>
+        ) : purchase.paidFrom ? (
+          <Badge tone="green">Paid from {purchase.paidFrom === "CASH" ? "cash" : "bank"}</Badge>
         ) : (
-          <Badge tone="green">Paid / cash purchase</Badge>
+          <Badge tone="neutral">Paid — not recorded in cash/bank (old purchase)</Badge>
+        )}
+        {purchase.purchaseOrder && (
+          <Link href={`/purchase-orders/${purchase.purchaseOrder.id}/print`}>
+            <Badge tone="neutral">From PO-{purchase.purchaseOrder.number}</Badge>
+          </Link>
         )}
       </div>
 
@@ -209,9 +219,15 @@ export default async function PurchaseDetailPage({
                   Record a payment →
                 </Link>
               </>
+            ) : purchase.moneyMoves.length > 0 ? (
+              <Row
+                label={`Paid from ${purchase.moneyMoves[0].account.name}`}
+                value={formatPKR(paidOut)}
+              />
             ) : (
               <p className="text-ink-muted">
                 Not on credit — nothing was added to supplier payables.
+                {!purchase.paidFrom && " Entered before purchases were taken out of cash/bank."}
               </p>
             )}
 

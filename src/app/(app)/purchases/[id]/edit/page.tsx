@@ -61,7 +61,7 @@ export default async function EditPurchasePage({
           locationId: purchase.items[0]?.locationId,
           supplierId: purchase.supplierId ?? "",
           isImport: purchase.isImport,
-          onCredit: purchase.onCredit,
+          paidBy: purchase.onCredit ? "CREDIT" : (purchase.paidFrom ?? "NONE"),
           freightRs: String(purchase.freightPaisa / 100),
           dutyRs: String(purchase.dutyPaisa / 100),
           clearingRs: String(purchase.clearingPaisa / 100),

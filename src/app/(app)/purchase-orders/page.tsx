@@ -4,6 +4,7 @@ import { requirePage } from "@/lib/guards";
 import { formatPKR } from "@/lib/money";
 import { sumLines } from "@/lib/receivables";
 import { poLabel } from "@/lib/purchase-orders";
+import { can } from "@/lib/permissions";
 import {
   Badge,
   Button,
@@ -29,7 +30,8 @@ export default async function PurchaseOrdersPage({
 }: {
   searchParams: Promise<{ q?: string; from?: string; to?: string; page?: string }>;
 }) {
-  await requirePage("purchaseOrders");
+  const user = await requirePage("purchaseOrders");
+  const canReceive = can(user.access, "purchases");
   const sp = await searchParams;
   const page = Math.max(1, parseInt(sp.page ?? "1", 10) || 1);
 
@@ -58,7 +60,7 @@ export default async function PurchaseOrdersPage({
       orderBy: [{ date: "desc" }, { number: "desc" }],
       skip: (page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
-      include: { items: true },
+      include: { items: true, purchase: { select: { id: true, number: true } } },
     }),
     prisma.purchaseOrder.count({ where }),
   ]);
@@ -116,7 +118,7 @@ export default async function PurchaseOrdersPage({
                         {po.status === "OPEN" ? (
                           <Badge tone="amber">Open</Badge>
                         ) : po.status === "RECEIVED" ? (
-                          <Badge tone="green">Received</Badge>
+                          <Badge tone="green">Received{po.purchase ? ` · Purchase #${po.purchase.number}` : ""}</Badge>
                         ) : (
                           <Badge tone="red">Cancelled</Badge>
                         )}
@@ -130,9 +132,11 @@ export default async function PurchaseOrdersPage({
                           {po.status === "OPEN" ? (
                             <>
                               <Link href={`/purchase-orders/${po.id}/edit`}>Edit purchase order</Link>
-                              <StatusButton id={po.id} to="RECEIVED" />
+                              {canReceive && <Link href={`/purchase-orders/${po.id}/receive`}>Receive into stock</Link>}
                               <StatusButton id={po.id} to="CANCELLED" />
                             </>
+                          ) : po.purchase ? (
+                            canReceive && <Link href={`/purchases/${po.purchase.id}`}>Open purchase #{po.purchase.number}</Link>
                           ) : (
                             <StatusButton id={po.id} to="OPEN" />
                           )}

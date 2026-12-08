@@ -6,7 +6,9 @@ import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requireOwnerApi, requirePermApi } from "@/lib/guards";
-import { rupeesToPaisa } from "@/lib/money";
+import { formatPKR, rupeesToPaisa } from "@/lib/money";
+import { sumLines } from "@/lib/receivables";
+import { can } from "@/lib/permissions";
 import { audit } from "@/lib/audit";
 
 export type ActionResult = { ok: boolean; error?: string; message?: string };
@@ -198,18 +200,72 @@ const paymentSchema = z.object({
   note: z.string().optional(),
 });
 
-// Lump-sum payment against the customer's balance (spec feature 21). No bill matching.
+// Lump-sum payment against the customer's balance (spec feature 21).
+//
+// It may name the bills it was received against (client request 2026-12-08):
+// form fields `bill_<invoiceId>` = rupees for that bill. Whatever is not put
+// against a bill is an advance, which settles the oldest bills on its own.
 export async function recordCustomerPayment(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requirePermApi("customers");
+    const user = await requirePermApi("customers");
     const parsed = paymentSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const { customerId, amountRs, method, note } = parsed.data;
     const amountPaisa = rupeesToPaisa(amountRs);
 
-    await prisma.$transaction(async (tx) => {
-      await tx.payment.create({
-        data: { customerId, amountPaisa, method, note: note || "Payment received" },
+    const links: { invoiceId: string; amountPaisa: number }[] = [];
+    for (const [key, value] of formData.entries()) {
+      if (!key.startsWith("bill_")) continue;
+      const rs = Number(value);
+      if (!Number.isFinite(rs) || rs < 0) return { ok: false, error: "A bill amount is not a valid number." };
+      const paisa = rupeesToPaisa(rs);
+      if (paisa > 0) links.push({ invoiceId: key.slice(5), amountPaisa: paisa });
+    }
+    const linkedTotal = links.reduce((s, l) => s + l.amountPaisa, 0);
+    if (linkedTotal > amountPaisa) {
+      return { ok: false, error: `The bills add up to ${formatPKR(linkedTotal)}, more than the ${formatPKR(amountPaisa)} received.` };
+    }
+
+    let billNos: number[] = [];
+    if (links.length > 0) {
+      const bills = await prisma.invoice.findMany({
+        where: { id: { in: links.map((l) => l.invoiceId) } },
+        select: {
+          id: true,
+          number: true,
+          customerId: true,
+          status: true,
+          items: { select: { qtyMilli: true, ratePaisa: true, isSample: true } },
+          payments: { select: { amountPaisa: true } },
+          allocations: { select: { amountPaisa: true } },
+        },
+      });
+      const byId = new Map(bills.map((b) => [b.id, b]));
+      for (const l of links) {
+        const b = byId.get(l.invoiceId);
+        if (!b || b.customerId !== customerId) return { ok: false, error: "One of the bills is not this customer's. Refresh the page." };
+        if (b.status !== "ACTIVE") return { ok: false, error: `Bill #${b.number} is not an active bill.` };
+        // What the bill still owes before any unlinked advance is applied.
+        const owing =
+          sumLines(b.items) -
+          b.payments.reduce((s, p) => s + p.amountPaisa, 0) -
+          b.allocations.reduce((s, a) => s + a.amountPaisa, 0);
+        if (l.amountPaisa > owing) {
+          return { ok: false, error: `Bill #${b.number} only owes ${formatPKR(Math.max(0, owing))}.` };
+        }
+      }
+      billNos = links.map((l) => byId.get(l.invoiceId)!.number);
+    }
+
+    const payment = await prisma.$transaction(async (tx) => {
+      const payment = await tx.payment.create({
+        data: {
+          customerId,
+          amountPaisa,
+          method,
+          note: note || "Payment received",
+          allocations: { create: links },
+        },
       });
       // Cash/online receipts move money into an account (feature 24). Cheque payments
       // are tracked via the cheque register (Step 12) and clear later.
@@ -227,9 +283,102 @@ export async function recordCustomerPayment(formData: FormData): Promise<ActionR
           });
         }
       }
+      return payment;
     }, TX_OPTIONS);
 
+    const customer = await prisma.customer.findUnique({ where: { id: customerId }, select: { name: true } });
+    await audit(
+      user,
+      "PAYMENT_RECEIVE",
+      "Payment",
+      payment.id,
+      `${formatPKR(amountPaisa)} ${method.toLowerCase()} from ${customer?.name ?? "customer"}` +
+        (billNos.length ? ` against bill ${billNos.map((n) => `#${n}`).join(", ")}` : "") +
+        (amountPaisa > linkedTotal && billNos.length ? `, ${formatPKR(amountPaisa - linkedTotal)} advance` : "")
+    );
+
     revalidatePath("/customers");
+    revalidatePath(`/customers/${customerId}`);
+    revalidatePath("/aging");
+    revalidatePath("/billing");
     return { ok: true };
+}, (error) => ({ ok: false, error }));
+}
+
+const unlinkSchema = z.object({
+  allocationId: z.string().min(1),
+  mode: z.enum(["ADVANCE", "REDUCE"]),
+});
+
+// Take one bill off a payment (client request 2026-12-08), e.g. it was added by
+// mistake or twice. Chosen each time:
+//   ADVANCE — the customer really paid it; the money stays on their account and
+//             settles their oldest bills.
+//   REDUCE  — the customer didn't pay that part; the payment shrinks by the
+//             bill's share and, for cash/online, the money comes back out of
+//             Cash in Hand / Bank. Needs Cash & Bank access as well.
+export async function removeBillFromPayment(input: unknown): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requirePermApi("customers");
+    const parsed = unlinkSchema.safeParse(input);
+    if (!parsed.success) return { ok: false, error: "Invalid request." };
+    const { allocationId, mode } = parsed.data;
+    if (mode === "REDUCE" && !can(user.access, "cashBank")) {
+      return { ok: false, error: "Reducing a payment changes Cash & Bank. Ask the owner." };
+    }
+
+    const alloc = await prisma.paymentAllocation.findUnique({
+      where: { id: allocationId },
+      include: {
+        invoice: { select: { number: true } },
+        payment: { include: { customer: { select: { id: true, name: true } } } },
+      },
+    });
+    if (!alloc) return { ok: false, error: "That bill is no longer on this payment. Refresh the page." };
+    const { payment } = alloc;
+    const billNo = alloc.invoice.number;
+
+    await prisma.$transaction(async (tx) => {
+      await tx.paymentAllocation.delete({ where: { id: alloc.id } });
+      if (mode === "ADVANCE") return;
+
+      const left = payment.amountPaisa - alloc.amountPaisa;
+      if (left > 0) {
+        await tx.payment.update({ where: { id: payment.id }, data: { amountPaisa: left } });
+      } else {
+        await tx.payment.delete({ where: { id: payment.id } });
+      }
+      if (payment.method === "CASH" || payment.method === "ONLINE") {
+        const kind = payment.method === "CASH" ? "CASH" : "BANK";
+        const account = await tx.moneyAccount.findFirst({ where: { kind } });
+        if (account) {
+          await tx.moneyMovement.create({
+            data: {
+              accountId: account.id,
+              type: "CUSTOMER_PAYMENT",
+              amountPaisa: -alloc.amountPaisa,
+              note: `Payment reduced: bill #${billNo} taken off (${payment.customer.name})`,
+            },
+          });
+        }
+      }
+    }, TX_OPTIONS);
+
+    await audit(
+      user,
+      mode === "ADVANCE" ? "PAYMENT_UNLINK" : "PAYMENT_REDUCE",
+      "Payment",
+      payment.id,
+      mode === "ADVANCE"
+        ? `Took bill #${billNo} off ${payment.customer.name}'s payment of ${formatPKR(payment.amountPaisa)}; ${formatPKR(alloc.amountPaisa)} kept as advance`
+        : `Took bill #${billNo} off ${payment.customer.name}'s payment; payment reduced by ${formatPKR(alloc.amountPaisa)} to ${formatPKR(payment.amountPaisa - alloc.amountPaisa)}`
+    );
+
+    revalidatePath("/customers");
+    revalidatePath(`/customers/${payment.customer.id}`);
+    revalidatePath("/aging");
+    revalidatePath("/billing");
+    revalidatePath("/cash-bank");
+    return { ok: true, message: mode === "ADVANCE" ? "Bill taken off. The money stays as advance." : "Bill taken off and the payment reduced." };
 }, (error) => ({ ok: false, error }));
 }

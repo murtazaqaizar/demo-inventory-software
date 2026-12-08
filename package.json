@@ -15,6 +15,7 @@
     "db:import:dry": "tsx scripts/import-setup.mts --dry",
     "fixture:seed": "tsx scripts/seed-perf-fixture.mts",
     "verify:receivables": "tsx scripts/verify-receivables.mts",
+    "verify:payment-bills": "tsx scripts/verify-payment-bills.mts",
     "db:wipe": "tsx scripts/wipe-business-data.mts",
     "verify:reports": "tsx scripts/verify-reports.mts",
     "verify:import": "tsx scripts/verify-product-import.mts",
