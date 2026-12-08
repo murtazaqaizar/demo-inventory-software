@@ -2,7 +2,7 @@
 
 import { useActionState } from "react";
 import { createSupplier, recordSupplierPayment, restoreSupplier, type ActionResult } from "./actions";
-import { Button, Panel, Input, Label } from "@/components/ui";
+import { Button, Panel, Input, Label, Select } from "@/components/ui";
 
 export function AddSupplier() {
   const [state, formAction, pending] = useActionState(
@@ -54,6 +54,10 @@ export function SupplierPayment({ supplierId }: { supplierId: string }) {
         aria-label="Payment amount in rupees"
         required
       />
+      <Select name="method" defaultValue="CASH" className="w-24" aria-label="Paid from">
+        <option value="CASH">Cash</option>
+        <option value="BANK">Bank</option>
+      </Select>
       <Button type="submit" variant="secondary" disabled={pending} className="px-3 py-2">
         {pending ? "…" : "Pay"}
       </Button>

@@ -35,7 +35,15 @@ export default async function SuppliersPage({
     prisma.supplier.count({ where: { active: false } }),
   ]);
   const balances = await getSupplierBalances();
-  const totalPayable = suppliers.reduce((s, sup) => s + (balances.get(sup.id) ?? 0), 0);
+  // A supplier paid more than they billed holds an advance (negative balance).
+  // Keep it out of what we owe so it does not hide other suppliers' payables.
+  let totalPayable = 0;
+  let totalAdvance = 0;
+  for (const sup of suppliers) {
+    const bal = balances.get(sup.id) ?? 0;
+    if (bal > 0) totalPayable += bal;
+    else totalAdvance -= bal;
+  }
 
   return (
     <div>
@@ -87,18 +95,26 @@ export default async function SuppliersPage({
                   return (
                     <tr key={s.id} className={rowClass}>
                       <td className={`${tdClass} font-medium text-ink`} data-label="Supplier">
-                        {s.name}
+                        <Link href={`/suppliers/${s.id}`} className="underline-offset-2 hover:underline">
+                          {s.name}
+                        </Link>
                       </td>
                       <td className={`${tdClass} font-mono text-ink-muted`} data-label="Phone">
                         {s.phone ?? "—"}
                       </td>
                       <td className={tdNumClass} data-label="Payable">
                         <span className={bal > 0 ? "font-semibold text-ink" : "text-ink-muted"}>
-                          {bal > 0 ? formatPKR(bal) : "—"}
+                          {bal > 0 ? formatPKR(bal) : bal < 0 ? `${formatPKR(-bal)} advance` : "—"}
                         </span>
                       </td>
                       <td className={tdClass} data-label="Status">
-                        {bal > 0 ? <Badge tone="amber">Payable</Badge> : <Badge tone="green">Settled</Badge>}
+                        {bal > 0 ? (
+                          <Badge tone="amber">Payable</Badge>
+                        ) : bal < 0 ? (
+                          <Badge tone="neutral">Advance paid</Badge>
+                        ) : (
+                          <Badge tone="green">Settled</Badge>
+                        )}
                       </td>
                       <td className={tdClass} data-label="Payment">
                         {showHidden ? "—" : <SupplierPayment supplierId={s.id} />}
@@ -109,6 +125,7 @@ export default async function SuppliersPage({
                             <RestoreSupplier supplierId={s.id} />
                           ) : (
                             <>
+                              <Link href={`/suppliers/${s.id}`}>Statement / pay against purchases</Link>
                               <Link href={`/suppliers/${s.id}/edit`}>Edit supplier</Link>
                               <DeleteButton
                                 action={deleteSupplier}
@@ -136,6 +153,9 @@ export default async function SuppliersPage({
                     colSpan={4}
                   >
                     {formatPKR(totalPayable)}
+                    {totalAdvance > 0 && (
+                      <span className="ml-2 font-normal text-ink-muted">· advances paid {formatPKR(totalAdvance)}</span>
+                    )}
                   </td>
                 </tr>
               </tfoot>

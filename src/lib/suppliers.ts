@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
+import { settleBills } from "@/lib/receivables";
 
 // Payable balance to a supplier = charges (purchases on credit) − payments made.
 export async function getSupplierBalances(): Promise<Map<string, number>> {
@@ -48,4 +49,69 @@ export async function supplierHasHistory(
     tx.supplierLedgerEntry.count({ where: { supplierId } }),
   ]);
   return purchases + entries > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Credit purchases: paid / owing per purchase (client request 2026-12-08)
+//
+// A supplier payment may name the credit purchases it covers. Linked money
+// settles its own purchase first; the rest (unlinked payments, and links whose
+// purchase no longer owes) is free credit: it settles charges that belong to no
+// purchase first (old entries), then the oldest credit purchases. Same rule as
+// customer bills — see settleBills in src/lib/receivables.ts.
+// ---------------------------------------------------------------------------
+
+export type CreditPurchaseRow = {
+  id: string;
+  number: number;
+  date: Date;
+  chargePaisa: number;
+  paidPaisa: number;
+  owingPaisa: number;
+};
+
+export async function getCreditPurchases(supplierId: string): Promise<CreditPurchaseRow[]> {
+  const [entries, allocations] = await Promise.all([
+    prisma.supplierLedgerEntry.findMany({
+      where: { supplierId },
+      select: {
+        direction: true,
+        amountPaisa: true,
+        purchaseId: true,
+        purchase: { select: { number: true, date: true } },
+      },
+    }),
+    prisma.supplierPaymentAllocation.groupBy({
+      by: ["purchaseId"],
+      where: { entry: { supplierId } },
+      _sum: { amountPaisa: true },
+    }),
+  ]);
+
+  let otherCharges = 0;
+  let paidTotal = 0;
+  const byPurchase = new Map<string, { id: string; number: number; date: Date; chargePaisa: number }>();
+  for (const e of entries) {
+    if (e.direction === "PAYMENT") {
+      paidTotal += e.amountPaisa;
+    } else if (e.purchaseId && e.purchase) {
+      const row = byPurchase.get(e.purchaseId) ?? { id: e.purchaseId, number: e.purchase.number, date: e.purchase.date, chargePaisa: 0 };
+      row.chargePaisa += e.amountPaisa;
+      byPurchase.set(e.purchaseId, row);
+    } else {
+      otherCharges += e.amountPaisa;
+    }
+  }
+  const purchases = [...byPurchase.values()].sort((a, b) => a.date.getTime() - b.date.getTime() || a.number - b.number);
+  const linked = new Map(allocations.map((a) => [a.purchaseId, a._sum.amountPaisa ?? 0]));
+  const { paid } = settleBills(
+    otherCharges,
+    purchases.map((p) => ({ id: p.id, outstanding: p.chargePaisa })),
+    linked,
+    paidTotal
+  );
+  return purchases.map((p) => {
+    const paidPaisa = paid.get(p.id) ?? 0;
+    return { ...p, paidPaisa, owingPaisa: p.chargePaisa - paidPaisa };
+  });
 }

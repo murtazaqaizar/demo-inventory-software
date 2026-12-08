@@ -1,0 +1,256 @@
+"use client";
+
+// Money received or paid against documents (client request 2026-12-08):
+// customer payments against bills, supplier payments against credit purchases.
+// The same two widgets serve both; the server action decides what it means.
+
+import { useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { Button, Input, Label, Select } from "@/components/ui";
+import { formatPKR } from "@/lib/money";
+
+export type OpenDoc = { id: string; number: number; date: string; owingPaisa: number };
+type Result = { ok: boolean; error?: string };
+
+const toRs = (paisa: number) => String(paisa / 100);
+const toPaisa = (rs: string) => Math.round((Number(rs) || 0) * 100);
+
+export function PayAgainst({
+  hidden,
+  docs,
+  fieldPrefix,
+  docWord,
+  methods,
+  submitLabel,
+  action,
+}: {
+  /** Extra form fields, e.g. { customerId }. */
+  hidden: Record<string, string>;
+  docs: OpenDoc[];
+  /** Field name per document: `${fieldPrefix}${id}` = rupees. */
+  fieldPrefix: string;
+  /** "bill" / "purchase" — used in the labels. */
+  docWord: string;
+  methods: { value: string; label: string }[];
+  submitLabel: string;
+  action: (fd: FormData) => Promise<Result>;
+}) {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const [typedRs, setTypedRs] = useState("");
+  // Until an amount is typed, the amount is the total of the ticked documents.
+  const [typed, setTyped] = useState(false);
+  const [method, setMethod] = useState(methods[0]?.value ?? "");
+  const [note, setNote] = useState("");
+  // docId -> rupees put against that document; present = ticked.
+  const [picked, setPicked] = useState<Record<string, string>>({});
+
+  const linkedPaisa = Object.values(picked).reduce((s, v) => s + toPaisa(v), 0);
+  const amountRs = typed ? typedRs : linkedPaisa > 0 ? toRs(linkedPaisa) : "";
+  const amountPaisa = toPaisa(amountRs);
+  const advancePaisa = amountPaisa - linkedPaisa;
+
+  function toggle(d: OpenDoc, on: boolean) {
+    setPicked((prev) => {
+      const next = { ...prev };
+      if (!on) {
+        delete next[d.id];
+        return next;
+      }
+      // Fill with what it owes, or — once an amount is typed — with what is left
+      // of it (the full owing again if nothing is left, so the warning shows).
+      const used = Object.values(prev).reduce((s, v) => s + toPaisa(v), 0);
+      const left = typed ? Math.max(0, amountPaisa - used) : d.owingPaisa;
+      next[d.id] = toRs(Math.min(d.owingPaisa, left || d.owingPaisa));
+      return next;
+    });
+  }
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setDone(null);
+    if (advancePaisa < 0) {
+      setError(`The ${docWord}s add up to more than the amount.`);
+      return;
+    }
+    const fd = new FormData();
+    for (const [k, v] of Object.entries(hidden)) fd.set(k, v);
+    fd.set("amountRs", amountRs);
+    fd.set("method", method);
+    if (note) fd.set("note", note);
+    for (const [id, rs] of Object.entries(picked)) fd.set(`${fieldPrefix}${id}`, rs);
+    start(async () => {
+      const res = await action(fd);
+      if (!res.ok) {
+        setError(res.error ?? "Could not save the payment.");
+        return;
+      }
+      setDone(`Saved ${formatPKR(amountPaisa)}.`);
+      setTypedRs("");
+      setTyped(false);
+      setNote("");
+      setPicked({});
+      router.refresh();
+    });
+  }
+
+  return (
+    <form onSubmit={submit} className="no-print space-y-3">
+      <div className="grid grid-cols-[1fr_auto] gap-2">
+        <div>
+          <Label htmlFor="pay-amount">Amount (Rs)</Label>
+          <Input
+            id="pay-amount"
+            type="number"
+            step="0.01"
+            min={0}
+            value={amountRs}
+            onChange={(e) => {
+              setTyped(true);
+              setTypedRs(e.target.value);
+            }}
+            className="font-mono"
+            required
+          />
+        </div>
+        <div>
+          <Label htmlFor="pay-method">By</Label>
+          <Select id="pay-method" value={method} onChange={(e) => setMethod(e.target.value)}>
+            {methods.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label}
+              </option>
+            ))}
+          </Select>
+        </div>
+      </div>
+
+      {docs.length > 0 && (
+        <fieldset className="min-w-0">
+          <legend className="mb-1 text-[13px] font-medium text-ink-muted">Against {docWord}s (optional)</legend>
+          <div className="max-h-56 space-y-1.5 overflow-y-auto">
+            {docs.map((d) => {
+              const on = d.id in picked;
+              return (
+                <div key={d.id} className="flex items-center gap-2 text-[14px]">
+                  <label className="flex min-w-0 flex-1 items-center gap-2">
+                    <input type="checkbox" checked={on} onChange={(e) => toggle(d, e.target.checked)} />
+                    <span className="truncate">
+                      #{d.number} <span className="text-ink-muted">· {d.date} · owes {formatPKR(d.owingPaisa)}</span>
+                    </span>
+                  </label>
+                  {on && (
+                    // Fixed-width wrapper: Input carries w-full, so a width class on it
+                    // would lose to that and push the row past the card.
+                    <div className="w-28 shrink-0">
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        aria-label={`Amount for ${docWord} ${d.number}`}
+                        value={picked[d.id]}
+                        onChange={(e) => setPicked((p) => ({ ...p, [d.id]: e.target.value }))}
+                        className="text-right font-mono"
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {linkedPaisa > 0 && (
+            <p className={`mt-2 text-[13px] ${advancePaisa < 0 ? "text-bad" : "text-ink-muted"}`}>
+              Against {docWord}s {formatPKR(linkedPaisa)}
+              {advancePaisa > 0 && ` · advance ${formatPKR(advancePaisa)}`}
+              {advancePaisa < 0 && ` · ${formatPKR(-advancePaisa)} more than the amount`}
+            </p>
+          )}
+        </fieldset>
+      )}
+
+      <div>
+        <Label htmlFor="pay-note">Note</Label>
+        <Input id="pay-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" />
+      </div>
+      <Button type="submit" className="w-full" disabled={pending}>
+        {pending ? "Saving…" : submitLabel}
+      </Button>
+      {error && <p className="text-[13px] text-bad">{error}</p>}
+      {done && <p className="text-[13px] text-ok">{done}</p>}
+    </form>
+  );
+}
+
+// One document on a payment, with "Remove": asks whether the money stays as
+// advance or comes off the payment, every time.
+export function LinkedDocRow({
+  allocationId,
+  label,
+  amountPaisa,
+  canReduce,
+  remove,
+}: {
+  allocationId: string;
+  label: string;
+  amountPaisa: number;
+  canReduce: boolean;
+  remove: (input: { allocationId: string; mode: "ADVANCE" | "REDUCE" }) => Promise<Result>;
+}) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [pending, start] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+
+  function run(mode: "ADVANCE" | "REDUCE") {
+    setError(null);
+    start(async () => {
+      const res = await remove({ allocationId, mode });
+      if (!res.ok) setError(res.error ?? "Could not remove it.");
+      else {
+        setOpen(false);
+        router.refresh();
+      }
+    });
+  }
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <span>{label}</span>
+        <span className="flex items-baseline gap-3">
+          <span className="font-mono text-ink-muted">{formatPKR(amountPaisa)}</span>
+          {!open && (
+            <button type="button" className="text-[13px] text-ink-muted underline hover:text-bad" onClick={() => setOpen(true)}>
+              Remove
+            </button>
+          )}
+        </span>
+      </div>
+      {open && (
+        <div className="mt-1 rounded-control border border-line bg-surface-alt p-2 text-[13px]">
+          <p className="mb-2 text-ink">
+            Take {label} ({formatPKR(amountPaisa)}) off this payment. What happens to the money?
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="secondary" className="px-2.5 py-1 text-[13px]" disabled={pending} onClick={() => run("ADVANCE")}>
+              {pending ? "Saving…" : "Keep as advance"}
+            </Button>
+            {canReduce && (
+              <Button type="button" variant="secondary" className="px-2.5 py-1 text-[13px] text-bad" disabled={pending} onClick={() => run("REDUCE")}>
+                Reduce the payment
+              </Button>
+            )}
+            <Button type="button" variant="quiet" className="px-2.5 py-1 text-[13px]" disabled={pending} onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+          </div>
+          {!canReduce && <p className="mt-1.5 text-ink-muted">Reducing the payment needs Cash &amp; Bank access.</p>}
+          {error && <p className="mt-1.5 text-bad">{error}</p>}
+        </div>
+      )}
+    </div>
+  );
+}

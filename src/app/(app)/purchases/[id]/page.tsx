@@ -6,7 +6,7 @@ import { PRODUCT_BRAND, PRODUCT_UNIT } from "@/lib/products";
 import { productDetails } from "@/lib/product-label";
 import { formatQtyTotals, formatQtyUnit, lineAmount, unitOf } from "@/lib/qty";
 import { formatPKR } from "@/lib/money";
-import { getSupplierBalance } from "@/lib/suppliers";
+import { getCreditPurchases, getSupplierBalance } from "@/lib/suppliers";
 import { Badge, Button, Panel, PageHeader } from "@/components/ui";
 
 function Row({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
@@ -69,6 +69,11 @@ export default async function PurchaseDetailPage({
   const supplierBalance = purchase.supplierId
     ? await getSupplierBalance(purchase.supplierId)
     : 0;
+  // Paid / owing on this one purchase (supplier payments can name it).
+  const creditRow =
+    purchase.onCredit && purchase.supplierId
+      ? (await getCreditPurchases(purchase.supplierId)).find((p) => p.id === purchase.id)
+      : undefined;
 
   return (
     <div>
@@ -212,11 +217,17 @@ export default async function PurchaseDetailPage({
                   label={`Owed to ${purchase.supplier.name} now`}
                   value={supplierBalance > 0 ? formatPKR(supplierBalance) : "Settled"}
                 />
+                {creditRow && (
+                  <>
+                    <Row label="Paid on this purchase" value={formatPKR(creditRow.paidPaisa)} />
+                    <Row label="Still owing on it" value={creditRow.owingPaisa > 0 ? formatPKR(creditRow.owingPaisa) : "Paid"} />
+                  </>
+                )}
                 <Link
-                  href="/suppliers"
+                  href={`/suppliers/${purchase.supplier.id}`}
                   className="mt-2 inline-block text-ink-muted underline hover:text-ink"
                 >
-                  Record a payment →
+                  Pay the supplier →
                 </Link>
               </>
             ) : purchase.moneyMoves.length > 0 ? (

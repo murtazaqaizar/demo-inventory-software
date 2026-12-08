@@ -280,6 +280,8 @@ Once you add a second location (Categories → Stock locations), these choices a
 **To**, and add the products. The stock shown is what's in the "from" place — you can't move
 more than is there. Saving gives a numbered **transfer slip** to print and send with the goods
 (with *Sent by* / *Received by* lines). A transfer never changes your total stock — only where it is.
+The **Transfers** page lists every old voucher with the items moved. Search by product, voucher
+number or note, filter by location, or pick a date range.
 
 **On a bill**, if the chosen location is short, the warning says where else it is:
 *"only 5 pcs in Shop — Warehouse has 200 pcs: transfer it first, or sell from there."*
@@ -464,9 +466,17 @@ udhaar bill and every payment in order, and the closing balance.
 
 - Add a supplier with the **Add supplier** form.
 - Each supplier shows the **payable** — what you currently owe them.
-- To record a payment, type the amount in their row and tap **Pay**. The payable drops and
-  your cash reduces.
-- The bottom row shows your **total payable** across all suppliers.
+- To record a quick payment, type the amount in their row, pick **Cash** or **Bank**, and tap
+  **Pay**. The payable drops and that account reduces.
+- Tap a supplier's name for their **statement**: every credit purchase with what is paid and
+  still owing on it, a running balance, and **Print / PDF**.
+- On the statement, **Pay supplier** lets you tick which credit purchases the payment is for.
+  Money not against a purchase is an advance and settles the oldest purchases first.
+- Ticked the wrong purchase? Under **Payments made**, tap **Remove** next to it and choose:
+  **Keep as advance** (the money stays paid to the supplier) or **Reduce the payment** (the
+  money goes back into cash or bank).
+- A supplier you paid more than you owe shows **Advance paid**.
+- The bottom row shows your **total payable** across all suppliers, with any advances beside it.
 
 ---
 
