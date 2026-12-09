@@ -26,7 +26,7 @@ let current: Tx | null = null;
 });
 
 const { writeSaleStock, writeInvoicePayments, voidInvoiceTx } = await import("../src/lib/billing-effects.js");
-const { getCustomerBalance, getLaterPaidByInvoice, getAging, sumLines } = await import("../src/lib/receivables.js");
+const { getCustomerBalance, getLaterPaidByInvoice, sumLines } = await import("../src/lib/receivables.js");
 const { recordCustomerPaymentTx, reverseCustomerPaymentTx, removeBillFromPaymentTx, addBillToPaymentTx, billsOwingBeforeAdvance } = await import("../src/lib/customer-payments.js");
 const { buildStatement } = await import("../src/lib/statement.js");
 
@@ -52,7 +52,6 @@ try {
         if (!(await tx.moneyAccount.findFirst({ where: { kind } }))) await tx.moneyAccount.create({ data: { name: kind, kind } });
       }
       const cash = await tx.moneyAccount.findFirstOrThrow({ where: { kind: "CASH" } });
-      const bank = await tx.moneyAccount.findFirstOrThrow({ where: { kind: "BANK" } });
       const product = await tx.product.create({ data: { code: "VPAB-P", name: "verify-pab product", latestCostPaisa: 100 * RS } });
 
       let seq = 0;
