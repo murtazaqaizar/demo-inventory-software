@@ -1,7 +1,7 @@
 "use server";
 
 import { z } from "zod";
-import { revalidatePath } from "next/cache";
+import { refresh, revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
@@ -10,6 +10,7 @@ import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
 import { getCustomerBalance, paymentCounts, sumLines, sumPaid } from "@/lib/receivables";
 import {
+  addBillToPaymentTx,
   overpaymentWarning,
   recordCustomerPaymentTx,
   removeBillFromPaymentTx,
@@ -339,5 +340,44 @@ export async function removeBillFromPayment(input: unknown): Promise<ActionResul
       ok: true,
       message: mode === "ADVANCE" ? "Bill taken off. The money stays as advance." : "Bill taken off: payment reversed and re-entered smaller.",
     };
+}, (error) => ({ ok: false, error }));
+}
+
+const linkSchema = z.object({
+  paymentId: z.string().min(1),
+  invoiceId: z.string().min(1),
+  amountRs: z.coerce.number().positive("Enter an amount more than zero."),
+});
+
+// Put a payment's advance against a bill (client request 2026-12-09): for money
+// saved without ticking a bill. Only the link is added, no money moves and the
+// payment keeps its date, so any login may do it. See addBillToPaymentTx.
+export async function addBillToPayment(input: unknown): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requireUserApi();
+    const parsed = linkSchema.safeParse(input);
+    if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid request." };
+    const { paymentId, invoiceId, amountRs } = parsed.data;
+
+    const result = await prisma.$transaction(
+      (tx) => addBillToPaymentTx(tx, { paymentId, invoiceId, amountPaisa: rupeesToPaisa(amountRs) }),
+      TX_OPTIONS
+    );
+    if (!result.ok) return { ok: false, error: result.error };
+
+    await audit(
+      { id: user.id, username: user.username },
+      "PAYMENT_LINK",
+      "Payment",
+      paymentId,
+      `Put ${formatPKR(result.amountPaisa)} of ${result.customerName}'s payment of ${formatPKR(result.paymentPaisa)} against bill #${result.billNo}`
+    );
+
+    revalidatePath("/customers");
+    revalidatePath(`/customers/${result.customerId}`);
+    revalidatePath("/aging");
+    revalidatePath("/billing");
+    refresh();
+    return { ok: true, message: `Put against bill #${result.billNo}.` };
 }, (error) => ({ ok: false, error }));
 }

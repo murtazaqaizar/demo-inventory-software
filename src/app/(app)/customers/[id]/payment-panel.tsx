@@ -3,8 +3,8 @@
 // Receiving money against bills, and taking a bill back off a payment
 // (client request 2026-12-08). The widgets live in src/components/pay-against.tsx.
 
-import { LinkedDocRow, PayAgainst, type OpenDoc } from "@/components/pay-against";
-import { recordCustomerPayment, removeBillFromPayment } from "../actions";
+import { AdvanceRow, LinkedDocRow, PayAgainst, type OpenDoc } from "@/components/pay-against";
+import { addBillToPayment, recordCustomerPayment, removeBillFromPayment } from "../actions";
 
 const METHODS = [
   { value: "CASH", label: "Cash" },
@@ -50,4 +50,8 @@ export function LinkedBillRow({
       remove={removeBillFromPayment}
     />
   );
+}
+
+export function AdvanceBillRow({ paymentId, advancePaisa, bills }: { paymentId: string; advancePaisa: number; bills: OpenDoc[] }) {
+  return <AdvanceRow paymentId={paymentId} advancePaisa={advancePaisa} docs={bills} docWord="bill" link={addBillToPayment} />;
 }

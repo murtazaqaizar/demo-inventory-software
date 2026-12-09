@@ -42,6 +42,7 @@
     "verify:accounting": "tsx scripts/verify-accounting.mts",
     "verify:money-links": "tsx scripts/verify-money-links.mts",
     "verify:money-account-required": "tsx scripts/verify-money-account-required.mts",
+    "verify:put-against-bill": "tsx scripts/verify-put-against-bill.mts",
     "db:backup": "tsx scripts/backup-db.mts",
     "demo:seed": "tsx scripts/seed-demo.mts"
   },

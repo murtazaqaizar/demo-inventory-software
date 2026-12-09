@@ -24,7 +24,8 @@ import {
 import { PrintButton } from "@/components/print-button";
 import { WhatsAppButton } from "@/components/whatsapp-button";
 import { paymentCounts } from "@/lib/receivables";
-import { LinkedBillRow, ReceivePayment } from "./payment-panel";
+import { AdvanceBillRow, LinkedBillRow, ReceivePayment } from "./payment-panel";
+import { billsOwingBeforeAdvance } from "@/lib/customer-payments";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -70,6 +71,11 @@ export default async function CustomerStatementPage({
     .filter((b) => b.owing > 0)
     .sort((a, b) => a.date.getTime() - b.date.getTime() || a.number - b.number)
     .map((b) => ({ id: b.id, number: b.number, date: b.date.toLocaleDateString("en-PK"), owingPaisa: b.owing }));
+  // Bills an advance can be put against: what each owes before any advance is
+  // applied, so a bill the advance has quietly settled is still offered.
+  const linkableBills = (await billsOwingBeforeAdvance(prisma, id))
+    .filter((b) => b.owingPaisa > 0)
+    .map((b) => ({ id: b.id, number: b.number, date: b.date.toLocaleDateString("en-PK"), owingPaisa: b.owingPaisa }));
   // Payments that still count (not reversed, cheque not bounced), newest first.
   const countedPayments = statement.payments.filter(paymentCounts).reverse();
   const oldestOwing = bills.filter((b) => b.owing > 0).at(-1);
@@ -284,9 +290,8 @@ export default async function CustomerStatementPage({
                               </li>
                             ))}
                             {p.amountPaisa > linked && (
-                              <li className="flex justify-between text-ink-muted">
-                                <span>Advance (not against a bill)</span>
-                                <span className="font-mono">{formatPKR(p.amountPaisa - linked)}</span>
+                              <li>
+                                <AdvanceBillRow paymentId={p.id} advancePaisa={p.amountPaisa - linked} bills={linkableBills} />
                               </li>
                             )}
                           </ul>

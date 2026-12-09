@@ -6,6 +6,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { formatPKR } from "@/lib/money";
 import { requireMoneyAccountId } from "@/lib/money-accounts";
 import { refundClearedCheques } from "@/lib/billing-effects";
+import { paymentCounts, sumLines, sumPaid } from "@/lib/receivables";
 
 type Tx = Prisma.TransactionClient;
 
@@ -175,4 +176,81 @@ export async function removeBillFromPaymentTx(
     newPaymentId = created.id;
   }
   return { ok: true, ...base, newPaymentId };
+}
+
+// What each of a customer's ACTIVE bills still owes before any unlinked advance
+// is applied: its lines, less money taken at billing (bounced cheques excluded),
+// less links from payments that still count. The same rule recordCustomerPayment
+// checks, so a bill an advance has quietly settled can still be picked here.
+// Oldest bill first.
+export async function billsOwingBeforeAdvance(tx: Tx, customerId: string, invoiceIds?: string[]) {
+  const bills = await tx.invoice.findMany({
+    where: { customerId, status: "ACTIVE", ...(invoiceIds ? { id: { in: invoiceIds } } : {}) },
+    orderBy: [{ date: "asc" }, { number: "asc" }],
+    select: {
+      id: true,
+      number: true,
+      date: true,
+      items: { select: { qtyMilli: true, ratePaisa: true, isSample: true } },
+      payments: { select: { amountPaisa: true, cheque: { select: { status: true } } } },
+      allocations: {
+        select: { amountPaisa: true, payment: { select: { amountPaisa: true, reversedAt: true, cheque: { select: { status: true } } } } },
+      },
+    },
+  });
+  return bills.map((b) => ({
+    id: b.id,
+    number: b.number,
+    date: b.date,
+    owingPaisa:
+      sumLines(b.items) -
+      sumPaid(b.payments) -
+      b.allocations.filter((a) => paymentCounts(a.payment)).reduce((s, a) => s + a.amountPaisa, 0),
+  }));
+}
+
+// Put part of a payment's advance against one bill (client request 2026-12-09):
+// a payment saved without ticking a bill can be tied to the bill it was for.
+// Only the link is added; no money moves and the payment keeps its date, so any
+// login may do it (like "Keep as advance", its opposite). A link to the same
+// bill again adds to the amount already linked.
+export async function addBillToPaymentTx(
+  tx: Tx,
+  input: { paymentId: string; invoiceId: string; amountPaisa: number }
+): Promise<
+  | { ok: true; customerId: string; customerName: string; billNo: number; amountPaisa: number; paymentPaisa: number }
+  | { ok: false; error: string }
+> {
+  if (!Number.isInteger(input.amountPaisa) || input.amountPaisa <= 0) return { ok: false, error: "Enter an amount more than zero." };
+  const payment = await tx.payment.findUnique({
+    where: { id: input.paymentId },
+    include: { customer: { select: { name: true } }, cheque: { select: { status: true } }, allocations: { select: { amountPaisa: true } } },
+  });
+  if (!payment) return { ok: false, error: "Payment not found. Refresh the page." };
+  if (payment.reversedAt) return { ok: false, error: "This payment was reversed, so it can't be put against a bill." };
+  if (!paymentCounts(payment)) return { ok: false, error: "This cheque bounced, so the payment doesn't count against any bill." };
+
+  const advance = payment.amountPaisa - payment.allocations.reduce((s, a) => s + a.amountPaisa, 0);
+  if (input.amountPaisa > advance) {
+    return { ok: false, error: `Only ${formatPKR(Math.max(0, advance))} of this payment is advance (not against a bill).` };
+  }
+  const [bill] = await billsOwingBeforeAdvance(tx, payment.customerId, [input.invoiceId]);
+  if (!bill) return { ok: false, error: "That bill is not one of this customer's active bills. Refresh the page." };
+  if (input.amountPaisa > bill.owingPaisa) {
+    return { ok: false, error: `Bill #${bill.number} only owes ${formatPKR(Math.max(0, bill.owingPaisa))} after the payments already against it.` };
+  }
+
+  await tx.paymentAllocation.upsert({
+    where: { paymentId_invoiceId: { paymentId: payment.id, invoiceId: bill.id } },
+    create: { paymentId: payment.id, invoiceId: bill.id, amountPaisa: input.amountPaisa },
+    update: { amountPaisa: { increment: input.amountPaisa } },
+  });
+  return {
+    ok: true,
+    customerId: payment.customerId,
+    customerName: payment.customer.name,
+    billNo: bill.number,
+    amountPaisa: input.amountPaisa,
+    paymentPaisa: payment.amountPaisa,
+  };
 }

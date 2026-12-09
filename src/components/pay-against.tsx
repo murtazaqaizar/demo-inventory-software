@@ -301,3 +301,100 @@ export function LinkedDocRow({
     </div>
   );
 }
+
+// The advance part of a payment (money not against any document), with "Put
+// against bill": ties it to a document the customer still owes on (client
+// request 2026-12-09). No money moves and the payment keeps its date.
+export function AdvanceRow({
+  paymentId,
+  advancePaisa,
+  docs,
+  docWord,
+  link,
+}: {
+  paymentId: string;
+  advancePaisa: number;
+  /** Documents that can take money: what each owes before any advance. */
+  docs: OpenDoc[];
+  /** "bill" / "purchase" — used in the labels. */
+  docWord: string;
+  link: (input: { paymentId: string; invoiceId: string; amountRs: number }) => Promise<Result>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pending, start] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  const [docId, setDocId] = useState(docs[0]?.id ?? "");
+  const fits = (id: string) => Math.min(advancePaisa, docs.find((d) => d.id === id)?.owingPaisa ?? 0);
+  const [amountRs, setAmountRs] = useState(toRs(fits(docs[0]?.id ?? "")));
+
+  function pick(id: string) {
+    setDocId(id);
+    setAmountRs(toRs(fits(id)));
+  }
+
+  function save() {
+    setError(null);
+    start(async () => {
+      const res = await link({ paymentId, invoiceId: docId, amountRs: Number(amountRs) });
+      // The action refreshes the page itself (next/cache refresh()).
+      if (!res.ok) setError(res.error ?? "Could not save it.");
+      else setOpen(false);
+    });
+  }
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-baseline justify-between gap-2 text-ink-muted">
+        <span>Advance (not against a {docWord})</span>
+        <span className="flex items-baseline gap-3">
+          <span className="font-mono">{formatPKR(advancePaisa)}</span>
+          {!open && docs.length > 0 && (
+            <button type="button" className="text-[13px] underline hover:text-ink" onClick={() => setOpen(true)}>
+              Put against {docWord}
+            </button>
+          )}
+        </span>
+      </div>
+      {open && (
+        <div className="mt-1 rounded-control border border-line bg-surface-alt p-2 text-[13px]">
+          <p className="mb-2 text-ink">
+            Which {docWord} was this money for? The payment keeps its date; no money moves.
+          </p>
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-0 flex-1">
+              <Label htmlFor={`link-doc-${paymentId}`}>{docWord[0].toUpperCase() + docWord.slice(1)}</Label>
+              <Select id={`link-doc-${paymentId}`} value={docId} onChange={(e) => pick(e.target.value)}>
+                {docs.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    #{d.number} · {d.date} · owes {formatPKR(d.owingPaisa)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="w-32 shrink-0">
+              <Label htmlFor={`link-amt-${paymentId}`}>Amount (Rs)</Label>
+              <Input
+                id={`link-amt-${paymentId}`}
+                type="number"
+                step="0.01"
+                min={0}
+                value={amountRs}
+                onChange={(e) => setAmountRs(e.target.value)}
+                className="text-right font-mono"
+              />
+            </div>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button type="button" className="px-2.5 py-1 text-[13px]" disabled={pending || !docId} onClick={save}>
+              {pending ? "Saving…" : "Save"}
+            </Button>
+            <Button type="button" variant="quiet" className="px-2.5 py-1 text-[13px]" disabled={pending} onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+          </div>
+          {error && <p className="mt-1.5 text-bad">{error}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
