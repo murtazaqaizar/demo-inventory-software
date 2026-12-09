@@ -351,10 +351,10 @@ const linkSchema = z.object({
 
 // Put a payment's advance against a bill (client request 2026-12-09): for money
 // saved without ticking a bill. Only the link is added, no money moves and the
-// payment keeps its date, so any login may do it. See addBillToPaymentTx.
+// payment keeps its date, so anyone with Customers access may do it. See addBillToPaymentTx.
 export async function addBillToPayment(input: unknown): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireUserApi();
+    const user = await requirePermApi("customers");
     const parsed = linkSchema.safeParse(input);
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid request." };
     const { paymentId, invoiceId, amountRs } = parsed.data;
