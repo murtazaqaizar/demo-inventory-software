@@ -16,6 +16,7 @@ import {
 } from "@/components/ui";
 import { ExpenseForm } from "./expense-form";
 import { getExpenseHeads } from "@/lib/expense-heads";
+import { VoidExpense } from "./void-expense";
 
 export default async function ExpensesPage({
   searchParams,
@@ -27,14 +28,20 @@ export default async function ExpensesPage({
   const sp = await searchParams;
   const group = sp.group === "cat" ? "cat" : "month";
 
-  const heads = await getExpenseHeads();
+  const [heads, accounts] = await Promise.all([
+    getExpenseHeads(),
+    prisma.moneyAccount.findMany({ orderBy: [{ kind: "asc" }, { createdAt: "asc" }] }),
+  ]);
 
   const expenses = await prisma.expense.findMany({
     orderBy:
       group === "cat" ? [{ category: "asc" }, { date: "desc" }] : { date: "desc" },
     take: 100,
+    include: { paidFrom: true },
   });
-  const total = expenses.reduce((s, e) => s + e.amountPaisa, 0);
+  // Voided expenses stay listed (struck through) but never count.
+  const live = (e: (typeof expenses)[number]) => (e.voidedAt ? 0 : e.amountPaisa);
+  const total = expenses.reduce((s, e) => s + live(e), 0);
 
   const rows = expenses.map((e) => ({
     e,
@@ -59,7 +66,7 @@ export default async function ExpensesPage({
       />
 
       <div className="mb-6">
-        <ExpenseForm heads={heads} />
+        <ExpenseForm heads={heads} accounts={accounts.map((a) => ({ id: a.id, name: a.name, kind: a.kind }))} />
       </div>
 
       {expenses.length === 0 ? (
@@ -85,18 +92,22 @@ export default async function ExpensesPage({
                 <tr>
                   <th className={thClass}>{group === "cat" ? "Date" : "Category"}</th>
                   <th className={thClass}>Note</th>
+                  <th className={thClass}>Paid from</th>
                   <th className={thNumClass}>Amount</th>
+                  <th className={thNumClass}>
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {groups.map((g) => {
-                  const sum = g.items.reduce((s, r) => s + r.e.amountPaisa, 0);
+                  const sum = g.items.reduce((s, r) => s + live(r.e), 0);
                   return (
                     <GroupRow
                       key={g.key}
                       label={g.key}
                       labelSpan={1}
-                      aggregateSpan={2}
+                      aggregateSpan={4}
                       aggregate={
                         <>
                           {g.items.length} item{g.items.length > 1 ? "s" : ""} ·{" "}
@@ -105,7 +116,7 @@ export default async function ExpensesPage({
                       }
                     >
                       {g.items.map(({ e }) => (
-                        <tr key={e.id} className={rowClass}>
+                        <tr key={e.id} className={`${rowClass} ${e.voidedAt ? "opacity-60" : ""}`}>
                           {/* Never repeat the grouping key in a column. */}
                           <td
                             className={`${tdClass} ${group === "cat" ? "font-mono text-ink-muted" : "font-medium"}`}
@@ -115,9 +126,24 @@ export default async function ExpensesPage({
                           </td>
                           <td className={`${tdClass} text-ink-muted`} data-label="Note">
                             {e.note ?? "—"}
+                            {e.voidedAt && (
+                              <span className="mt-0.5 block text-[13px] font-medium text-bad">
+                                Voided {e.voidedAt.toLocaleDateString("en-PK")}
+                                {e.voidReason ? ` — ${e.voidReason}` : ""} · money returned
+                              </span>
+                            )}
                           </td>
-                          <td className={`${tdNumClass} font-medium`} data-label="Amount">
+                          <td className={`${tdClass} text-ink-muted`} data-label="Paid from">
+                            {e.paidFrom?.name ?? "Cash"}
+                          </td>
+                          <td
+                            className={`${tdNumClass} font-medium ${e.voidedAt ? "line-through" : ""}`}
+                            data-label="Amount"
+                          >
                             {formatPKR(e.amountPaisa)}
+                          </td>
+                          <td className={`${tdNumClass} whitespace-nowrap`} data-label="">
+                            {!e.voidedAt && <VoidExpense expenseId={e.id} />}
                           </td>
                         </tr>
                       ))}
@@ -129,13 +155,14 @@ export default async function ExpensesPage({
                 <tr>
                   <td
                     className="border-t border-line-strong bg-surface-alt px-4 py-3 text-[13px] font-semibold uppercase tracking-[0.08em] text-ink-muted"
-                    colSpan={2}
+                    colSpan={3}
                   >
-                    Total (last {expenses.length})
+                    Total (last {expenses.length}, voided not counted)
                   </td>
                   <td className="border-t border-line-strong bg-surface-alt px-4 py-3 text-right font-mono font-semibold text-ink">
                     {formatPKR(total)}
                   </td>
+                  <td className="border-t border-line-strong bg-surface-alt" />
                 </tr>
               </tfoot>
             </table>

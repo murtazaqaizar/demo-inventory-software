@@ -155,10 +155,13 @@ export async function GET(
     }
 
     case "expenses": {
-      const expenses = await prisma.expense.findMany({ orderBy: { date: "desc" } });
-      rows = [["Date", "Category", "Note", "Amount (Rs)"]];
+      const expenses = await prisma.expense.findMany({ orderBy: { date: "desc" }, include: { paidFrom: true } });
+      rows = [["Date", "Category", "Note", "Paid from", "Amount (Rs)", "Status", "Void reason"]];
       for (const e of expenses) {
-        rows.push([e.date.toISOString().slice(0, 10), e.category, e.note ?? "", rs(e.amountPaisa)]);
+        rows.push([
+          e.date.toISOString().slice(0, 10), e.category, e.note ?? "", e.paidFrom?.name ?? "Cash",
+          rs(e.amountPaisa), e.voidedAt ? "VOIDED" : "ACTIVE", e.voidReason ?? "",
+        ]);
       }
       break;
     }

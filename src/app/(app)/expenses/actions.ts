@@ -7,7 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requirePermApi } from "@/lib/guards";
-import { rupeesToPaisa } from "@/lib/money";
+import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
 import { isBuiltIn, isKnownHead } from "@/lib/expense-heads";
 
@@ -18,6 +18,7 @@ const expenseSchema = z.object({
   amountRs: z.coerce.number().positive("Enter an amount"),
   date: z.string().optional(),
   note: z.string().optional(),
+  accountId: z.string().optional(), // Cash or Bank; blank means Cash
 });
 
 // Record a running expense (spec feature 26) and reduce cash so money stays accurate.
@@ -39,16 +40,36 @@ export async function createExpense(formData: FormData): Promise<ActionResult> {
     const closed = await closedPeriodError(when, "An expense");
     if (closed) return { ok: false, error: closed };
 
+    // The money has to leave an account, or Cash & Bank would show more money
+    // than the shop has. Refuse rather than save an expense nothing paid for.
+    const account = d.accountId
+      ? await prisma.moneyAccount.findUnique({ where: { id: d.accountId } })
+      : await prisma.moneyAccount.findFirst({ where: { kind: "CASH" }, orderBy: { createdAt: "asc" } });
+    if (!account) {
+      return {
+        ok: false,
+        error: d.accountId
+          ? "That account no longer exists."
+          : "There is no Cash account to pay this from. Set one up on the Cash & Bank page first.",
+      };
+    }
+
+    const note = d.note?.trim() || null;
     await prisma.$transaction(async (tx) => {
-      await tx.expense.create({
-        data: { category: d.category, amountPaisa, note: d.note || null, date: when },
+      const expense = await tx.expense.create({
+        data: { category: d.category, amountPaisa, note, date: when, paidFromId: account.id },
       });
-      const cash = await tx.moneyAccount.findFirst({ where: { kind: "CASH" } });
-      if (cash) {
-        await tx.moneyMovement.create({
-          data: { accountId: cash.id, type: "EXPENSE", amountPaisa: -amountPaisa, note: d.category, date: when },
-        });
-      }
+      await tx.moneyMovement.create({
+        data: {
+          accountId: account.id,
+          type: "EXPENSE",
+          amountPaisa: -amountPaisa,
+          // Head and note together, so the line in Cash & Bank says what it was for.
+          note: movementNote(d.category, note),
+          date: when,
+          expenseId: expense.id,
+        },
+      });
     }, TX_OPTIONS);
 
     revalidatePath("/expenses");
@@ -56,6 +77,75 @@ export async function createExpense(formData: FormData): Promise<ActionResult> {
     revalidatePath("/reports");
     return { ok: true };
 }, (error) => ({ ok: false, error }));
+}
+
+function movementNote(category: string, note: string | null): string {
+  return note ? `${category} — ${note}` : category;
+}
+
+// Void an expense entered by mistake (accounting rule: nothing is deleted). The
+// expense stays on the list marked voided and stops counting in totals and
+// profit; a reversing movement dated today puts the money back into the account
+// it came from. Like voiding a purchase, it needs the same access as recording one.
+export async function voidExpense(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requirePermApi("expenses");
+    const id = String(formData.get("expenseId") ?? "");
+    const reason = String(formData.get("reason") ?? "").trim();
+    if (!id) return { ok: false, error: "Missing expense" };
+    if (!reason) return { ok: false, error: "Give a reason for voiding." };
+
+    const expense = await prisma.expense.findUnique({
+      where: { id },
+      include: { movements: true },
+    });
+    if (!expense) return { ok: false, error: "Expense not found" };
+    if (expense.voidedAt) return { ok: false, error: "Already voided" };
+    const closed = await closedPeriodError(expense.date, "This expense");
+    if (closed) return { ok: false, error: closed };
+
+    // Put back exactly what left each account for this expense. An expense
+    // entered before expenses were tied to their movement has none linked; those
+    // were always paid from Cash.
+    const out = new Map<string, number>();
+    for (const m of expense.movements) out.set(m.accountId, (out.get(m.accountId) ?? 0) + m.amountPaisa);
+    if (expense.movements.length === 0) {
+      const cashId =
+        expense.paidFromId ??
+        (await prisma.moneyAccount.findFirst({ where: { kind: "CASH" }, orderBy: { createdAt: "asc" } }))?.id;
+      if (cashId) out.set(cashId, -expense.amountPaisa);
+    }
+
+    const now = new Date();
+    const label = `Expense voided — ${movementNote(expense.category, expense.note)} (${reason})`;
+    await prisma.$transaction(async (tx) => {
+      // Guard against two voids racing: only the one that flips voidedAt goes on.
+      const flipped = await tx.expense.updateMany({
+        where: { id, voidedAt: null },
+        data: { voidedAt: now, voidedById: user.id, voidReason: reason },
+      });
+      if (flipped.count === 0) throw new Error("Already voided");
+      for (const [accountId, sum] of out) {
+        if (sum === 0) continue;
+        await tx.moneyMovement.create({
+          data: { accountId, type: "EXPENSE", amountPaisa: -sum, note: label, date: now, expenseId: id },
+        });
+      }
+    }, TX_OPTIONS);
+
+    await audit(
+      user,
+      "EXPENSE_VOID",
+      "Expense",
+      id,
+      `Voided expense ${expense.category} ${formatPKR(expense.amountPaisa)}${expense.note ? ` (${expense.note})` : ""}: ${reason}`
+    );
+
+    revalidatePath("/expenses");
+    revalidatePath("/cash-bank");
+    revalidatePath("/reports");
+    return { ok: true };
+  }, (error) => ({ ok: false, error }));
 }
 
 // --- Expense heads the shop adds itself ------------------------------------

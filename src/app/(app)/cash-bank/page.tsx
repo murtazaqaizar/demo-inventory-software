@@ -18,6 +18,11 @@ import {
   thNumClass,
 } from "@/components/ui";
 import { CashForms } from "./cash-forms";
+import { SearchBar, Pagination } from "@/components/list-controls";
+import { dayEnd, dayStart } from "@/lib/dates";
+import type { Prisma } from "@/generated/prisma/client";
+
+const PAGE_SIZE = 50;
 
 const typeLabel: Record<string, string> = {
   SALE_RECEIPT: "Sale receipt",
@@ -33,15 +38,58 @@ const typeLabel: Record<string, string> = {
   PURCHASE_PAYMENT: "Purchase paid",
 };
 
-export default async function CashBankPage() {
+// The full statement: every movement, newest first, filterable by account,
+// dates and note, in pages. With one account picked it shows the running
+// balance after each line, like a bank statement.
+export default async function CashBankPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ account?: string; q?: string; from?: string; to?: string; page?: string }>;
+}) {
   await requirePage("cashBank");
+  const sp = await searchParams;
+  const page = Math.max(1, parseInt(sp.page ?? "1", 10) || 1);
 
   const accounts = await getAccountBalances();
-  const movements = await prisma.moneyMovement.findMany({
-    orderBy: { date: "desc" },
-    take: 25,
-    include: { account: true },
-  });
+  const account = accounts.find((a) => a.id === sp.account);
+
+  const where: Prisma.MoneyMovementWhereInput = {};
+  if (account) where.accountId = account.id;
+  if (sp.q?.trim()) where.note = { contains: sp.q.trim(), mode: "insensitive" };
+  if (sp.from || sp.to) {
+    where.date = {};
+    if (sp.from) where.date.gte = dayStart(sp.from);
+    if (sp.to) where.date.lte = dayEnd(sp.to);
+  }
+  // Same order everywhere below, so the running balance lines up with the rows.
+  const orderBy: Prisma.MoneyMovementOrderByWithRelationInput[] = [{ date: "desc" }, { id: "desc" }];
+  const skip = (page - 1) * PAGE_SIZE;
+
+  const [movements, total] = await Promise.all([
+    prisma.moneyMovement.findMany({ where, orderBy, skip, take: PAGE_SIZE, include: { account: true } }),
+    prisma.moneyMovement.count({ where }),
+  ]);
+
+  // Running balance (one account, no note search): the balance at the end of
+  // the period, less every newer movement shown before each row.
+  let balances: Map<string, number> | null = null;
+  if (account && !sp.q?.trim()) {
+    const [closing, newer] = await Promise.all([
+      prisma.moneyMovement.aggregate({
+        where: { accountId: account.id, ...(sp.to ? { date: { lte: dayEnd(sp.to) } } : {}) },
+        _sum: { amountPaisa: true },
+      }),
+      skip > 0
+        ? prisma.moneyMovement.aggregate({ where, orderBy, take: skip, _sum: { amountPaisa: true } })
+        : Promise.resolve({ _sum: { amountPaisa: 0 } }),
+    ]);
+    let bal = (closing._sum.amountPaisa ?? 0) - (newer._sum.amountPaisa ?? 0);
+    balances = new Map();
+    for (const m of movements) {
+      balances.set(m.id, bal);
+      bal -= m.amountPaisa;
+    }
+  }
 
   const combined = accounts.reduce((s, a) => s + a.balancePaisa, 0);
 
@@ -61,9 +109,36 @@ export default async function CashBankPage() {
           </div>
 
           <Panel>
-            <PanelHeader title="Recent money movements" />
+            <PanelHeader title={account ? `${account.name} statement` : "Money movements"} />
+            <SearchBar
+              action="/cash-bank"
+              q={sp.q}
+              from={sp.from}
+              to={sp.to}
+              placeholder="Search notes, e.g. a bill number or expense"
+              withDates
+            >
+              <div>
+                <label htmlFor="account" className="mb-1.5 block text-[13px] font-medium text-ink-muted">
+                  Account
+                </label>
+                <select
+                  id="account"
+                  name="account"
+                  defaultValue={account?.id ?? ""}
+                  className="h-10 rounded-control border border-line-strong bg-surface px-3 text-[15px] text-ink"
+                >
+                  <option value="">All accounts</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </SearchBar>
             {movements.length === 0 ? (
-              <EmptyState>No movements yet.</EmptyState>
+              <EmptyState>{sp.q || sp.from || sp.to || account ? "Nothing matches." : "No movements yet."}</EmptyState>
             ) : (
               <div className="tablewrap">
                 <table className={tableClass}>
@@ -74,6 +149,7 @@ export default async function CashBankPage() {
                       <th className={thClass}>Type</th>
                       <th className={thClass}>Note</th>
                       <th className={thNumClass}>Amount</th>
+                      {balances && <th className={thNumClass}>Balance</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -103,12 +179,24 @@ export default async function CashBankPage() {
                           {m.amountPaisa < 0 ? "−" : "+"}
                           {formatPKR(Math.abs(m.amountPaisa))}
                         </td>
+                        {balances && (
+                          <td className={`${tdNumClass} font-mono`} data-label="Balance">
+                            {formatPKR(balances.get(m.id) ?? 0)}
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             )}
+            <Pagination
+              basePath="/cash-bank"
+              page={page}
+              pageSize={PAGE_SIZE}
+              total={total}
+              params={{ account: account?.id, q: sp.q, from: sp.from, to: sp.to }}
+            />
           </Panel>
         </div>
 

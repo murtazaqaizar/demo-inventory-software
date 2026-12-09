@@ -1,17 +1,29 @@
 "use client";
 
-import { useActionState, useState, useTransition } from "react";
+import { useActionState, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { addExpenseHead, createExpense, removeExpenseHead, type ActionResult } from "./actions";
 import type { ExpenseHead } from "@/lib/expense-heads";
 import { Button, Panel, Input, Label, Select, numInputClass } from "@/components/ui";
 
-export function ExpenseForm({ heads }: { heads: ExpenseHead[] }) {
+type Account = { id: string; name: string; kind: "CASH" | "BANK" };
+
+export function ExpenseForm({ heads, accounts }: { heads: ExpenseHead[]; accounts: Account[] }) {
   const router = useRouter();
+  const formRef = useRef<HTMLFormElement>(null);
+  // `n` counts saves, so two saves in a row each clear the form.
   const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => createExpense(fd),
-    { ok: false }
+    async (p: ActionResult & { n: number }, fd: FormData) => ({ ...(await createExpense(fd)), n: p.n + 1 }),
+    { ok: false, n: 0 }
   );
+
+  // After a save: clear the form and say so, so it is plain the expense went in.
+  useEffect(() => {
+    if (state.ok) {
+      formRef.current?.reset();
+      router.refresh();
+    }
+  }, [state, router]);
 
   // The head list is managed inline rather than on a separate screen: you notice
   // a head is missing at the moment you are trying to file an expense under it.
@@ -48,7 +60,7 @@ export function ExpenseForm({ heads }: { heads: ExpenseHead[] }) {
         </Button>
       </div>
 
-      <form action={formAction} className="grid grid-cols-1 gap-3 sm:grid-cols-4 sm:items-end">
+      <form ref={formRef} action={formAction} className="grid grid-cols-1 gap-3 sm:grid-cols-5 sm:items-end">
         <div>
           <Label htmlFor="e-cat">Head</Label>
           <Select id="e-cat" name="category" defaultValue="Electricity">
@@ -72,6 +84,16 @@ export function ExpenseForm({ heads }: { heads: ExpenseHead[] }) {
           />
         </div>
         <div>
+          <Label htmlFor="e-acct">Paid from</Label>
+          <Select id="e-acct" name="accountId" defaultValue={accounts.find((a) => a.kind === "CASH")?.id}>
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div>
           <Label htmlFor="e-date">Date</Label>
           <Input id="e-date" name="date" type="date" className="font-mono" />
         </div>
@@ -80,11 +102,16 @@ export function ExpenseForm({ heads }: { heads: ExpenseHead[] }) {
             {pending ? "…" : "Add expense"}
           </Button>
         </div>
-        <div className="sm:col-span-4">
-          <Input name="note" placeholder="Note (optional)" />
+        <div className="sm:col-span-5">
+          <Input name="note" placeholder="Note (optional) — what it was for" />
         </div>
       </form>
       {state.error && <p className="mt-2 text-sm text-bad">{state.error}</p>}
+      {state.ok && !pending && (
+        <p className="mt-2 text-sm text-ok" role="status">
+          Expense saved and taken out of the account.
+        </p>
+      )}
 
       {managing && (
         <div className="mt-5 border-t border-line pt-4">

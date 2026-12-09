@@ -697,6 +697,7 @@ model MoneyAccount {
   createdAt DateTime    @default(now())
 
   movements MoneyMovement[]
+  expenses  Expense[]
 }
 
 enum MoneyMovementType {
@@ -728,11 +729,16 @@ model MoneyMovement {
   // Set on SUPPLIER_PAYMENT rows, so changing the payment changes the money too.
   supplierEntryId String?
   supplierEntry   SupplierLedgerEntry? @relation(fields: [supplierEntryId], references: [id], onDelete: Cascade)
+  // Set on EXPENSE rows (the payment and, when voided, its reversal), so the
+  // expense and the cash or bank movement stay tied together.
+  expenseId   String?
+  expense     Expense?          @relation(fields: [expenseId], references: [id], onDelete: SetNull)
 
   @@index([accountId])
   @@index([type])
   @@index([purchaseId])
   @@index([supplierEntryId])
+  @@index([expenseId])
 }
 
 // ---------------------------------------------------------------------------
@@ -746,6 +752,17 @@ model Expense {
   note        String?
   date        DateTime @default(now())
   createdAt   DateTime @default(now())
+  // Which account paid it: Cash or Bank. Empty on expenses entered before this
+  // was asked; those were always taken from Cash.
+  paidFromId  String?
+  paidFrom    MoneyAccount? @relation(fields: [paidFromId], references: [id])
+  // Voided, never deleted: the expense stays on record and a reversing
+  // movement dated the day of the void puts the money back.
+  voidedAt    DateTime?
+  voidedById  String?
+  voidReason  String?
+
+  movements MoneyMovement[]
 
   @@index([category])
   @@index([date])

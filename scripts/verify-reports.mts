@@ -94,7 +94,7 @@ async function oldIncomeStatement(from: Date, to: Date) {
       where: { creditNote: { date: { gte: from, lte: to } } },
       include: { product: { select: { code: true, name: true, category: { select: { unit: { select: { short: true } } } } } } },
     }),
-    prisma.expense.aggregate({ _sum: { amountPaisa: true }, where: { date: { gte: from, lte: to } } }),
+    prisma.expense.aggregate({ _sum: { amountPaisa: true }, where: { date: { gte: from, lte: to }, voidedAt: null } }),
   ]);
 
   let salesPaisa = 0;

@@ -118,7 +118,7 @@ export async function getIncomeStatement(from: Date, to: Date): Promise<{
         AND i."date" >= ${from} AND i."date" <= ${to}
         AND it."isSample" = true
     `,
-    prisma.expense.aggregate({ _sum: { amountPaisa: true }, where: { date: { gte: from, lte: to } } }),
+    prisma.expense.aggregate({ _sum: { amountPaisa: true }, where: { date: { gte: from, lte: to }, voidedAt: null } }),
   ]);
 
   let salesPaisa = 0;
