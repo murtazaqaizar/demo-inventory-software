@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
+import { requireMoneyAccountId } from "@/lib/money-accounts";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requirePermApi } from "@/lib/guards";
@@ -69,17 +70,14 @@ export async function setChequeStatus(formData: FormData): Promise<ActionResult>
       });
       if (status === "CLEARED") {
         // Cash the cheque into hand, or deposit it to the bank — the owner chooses.
-        const account = await tx.moneyAccount.findFirst({ where: { kind: destination } });
-        if (account) {
-          await tx.moneyMovement.create({
-            data: {
-              accountId: account.id,
-              type: "CHEQUE_CLEAR",
-              amountPaisa: cheque.direction === "RECEIVED" ? cheque.amountPaisa : -cheque.amountPaisa,
-              note: `Cheque ${cheque.number} (${cheque.direction}) → ${destination === "CASH" ? "cash" : "bank"}`,
-            },
-          });
-        }
+        await tx.moneyMovement.create({
+          data: {
+            accountId: await requireMoneyAccountId(tx, destination),
+            type: "CHEQUE_CLEAR",
+            amountPaisa: cheque.direction === "RECEIVED" ? cheque.amountPaisa : -cheque.amountPaisa,
+            note: `Cheque ${cheque.number} (${cheque.direction}) → ${destination === "CASH" ? "cash" : "bank"}`,
+          },
+        });
       }
     }, TX_OPTIONS);
     revalidatePath("/cheques");

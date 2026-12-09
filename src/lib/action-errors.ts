@@ -10,6 +10,7 @@
 // to show inline, with the entered data still on screen.
 
 import { ForbiddenError } from "@/lib/guards";
+import { MissingMoneyAccountError } from "@/lib/money-accounts";
 
 // Prisma's known error codes. Only the ones that can realistically happen here
 // get their own wording; anything else falls through to the generic message.
@@ -41,6 +42,7 @@ export function describeActionError(e: unknown): string {
   if (e instanceof ForbiddenError) {
     return "You don't have permission to do that. Ask the owner.";
   }
+  if (e instanceof MissingMoneyAccountError) return e.message;
 
   const code = prismaCode(e);
   if (code) {

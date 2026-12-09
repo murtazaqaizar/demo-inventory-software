@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
+import { requireMoneyAccountId } from "@/lib/money-accounts";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requirePermApi } from "@/lib/guards";
@@ -203,18 +204,15 @@ export async function recordSupplierPayment(formData: FormData): Promise<ActionR
         },
       });
       // ... and take the money out of the account it was paid from (feature 24).
-      const account = await tx.moneyAccount.findFirst({ where: { kind: method }, orderBy: { createdAt: "asc" } });
-      if (account) {
-        await tx.moneyMovement.create({
-          data: {
-            accountId: account.id,
-            type: "SUPPLIER_PAYMENT",
-            amountPaisa: -amountPaisa,
-            note: `Paid ${supplierName}${againstWords}`,
-            supplierEntryId: entry.id,
-          },
-        });
-      }
+      await tx.moneyMovement.create({
+        data: {
+          accountId: await requireMoneyAccountId(tx, method),
+          type: "SUPPLIER_PAYMENT",
+          amountPaisa: -amountPaisa,
+          note: `Paid ${supplierName}${againstWords}`,
+          supplierEntryId: entry.id,
+        },
+      });
       return entry;
     }, TX_OPTIONS);
 
@@ -280,17 +278,14 @@ export async function removePurchaseFromSupplierPayment(input: unknown): Promise
       } else {
         // A payment from before movements were linked: put the money back with a
         // new movement in the account it was paid from (older payments = cash).
-        const account = await tx.moneyAccount.findFirst({ where: { kind: entry.method ?? "CASH" }, orderBy: { createdAt: "asc" } });
-        if (account) {
-          await tx.moneyMovement.create({
-            data: {
-              accountId: account.id,
-              type: "SUPPLIER_PAYMENT",
-              amountPaisa: alloc.amountPaisa,
-              note: `Supplier payment reduced: purchase #${alloc.purchase.number} taken off (${entry.supplier.name})`,
-            },
-          });
-        }
+        await tx.moneyMovement.create({
+          data: {
+            accountId: await requireMoneyAccountId(tx, entry.method ?? "CASH"),
+            type: "SUPPLIER_PAYMENT",
+            amountPaisa: alloc.amountPaisa,
+            note: `Supplier payment reduced: purchase #${alloc.purchase.number} taken off (${entry.supplier.name})`,
+          },
+        });
       }
       if (left <= 0) await tx.supplierLedgerEntry.delete({ where: { id: entry.id } });
     }, TX_OPTIONS);

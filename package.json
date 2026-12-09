@@ -40,6 +40,8 @@
     "verify:ledger": "tsx scripts/verify-ledger.mts",
     "verify:generated": "tsx scripts/verify-generated.mts",
     "verify:accounting": "tsx scripts/verify-accounting.mts",
+    "verify:money-links": "tsx scripts/verify-money-links.mts",
+    "verify:money-account-required": "tsx scripts/verify-money-account-required.mts",
     "db:backup": "tsx scripts/backup-db.mts",
     "demo:seed": "tsx scripts/seed-demo.mts"
   },

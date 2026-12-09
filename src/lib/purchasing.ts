@@ -8,6 +8,7 @@
 
 import { Prisma } from "@/generated/prisma/client";
 import { MILLI, lineAmount } from "@/lib/qty";
+import { requireMoneyAccountId } from "@/lib/money-accounts";
 import { SHOP_LOCATION_ID, locStockKey } from "@/lib/locations";
 
 type Tx = Prisma.TransactionClient;
@@ -284,12 +285,11 @@ export async function applyPurchaseEffects(
 
   // Paid on the spot (client request 2026-12-08): the money leaves Cash in Hand or the Bank.
   if (!purchase.onCredit && purchase.paidFrom) {
-    const account = await tx.moneyAccount.findFirst({ where: { kind: purchase.paidFrom }, orderBy: { createdAt: "asc" } });
     const paid = paidOnSpotPaisa(totalValuePaisa, purchase);
-    if (account && paid > 0) {
+    if (paid > 0) {
       await tx.moneyMovement.create({
         data: {
-          accountId: account.id,
+          accountId: await requireMoneyAccountId(tx, purchase.paidFrom),
           type: "PURCHASE_PAYMENT",
           amountPaisa: -paid,
           note: `Purchase #${purchase.number}`,

@@ -4,6 +4,7 @@
 
 import type { Prisma } from "@/generated/prisma/client";
 import { formatPKR } from "@/lib/money";
+import { requireMoneyAccountId } from "@/lib/money-accounts";
 import { refundClearedCheques } from "@/lib/billing-effects";
 
 type Tx = Prisma.TransactionClient;
@@ -54,12 +55,10 @@ export async function recordCustomerPaymentTx(tx: Tx, p: CustomerPaymentInput) {
   });
 
   if (p.method !== "CHEQUE") {
-    const account = await tx.moneyAccount.findFirst({ where: { kind: p.method === "CASH" ? "CASH" : "BANK" } });
-    if (account) {
-      await tx.moneyMovement.create({
-        data: { accountId: account.id, type: "CUSTOMER_PAYMENT", amountPaisa: p.amountPaisa, note: `Payment from ${p.customerName}` },
-      });
-    }
+    const accountId = await requireMoneyAccountId(tx, p.method === "CASH" ? "CASH" : "BANK");
+    await tx.moneyMovement.create({
+      data: { accountId, type: "CUSTOMER_PAYMENT", amountPaisa: p.amountPaisa, note: `Payment from ${p.customerName}` },
+    });
   }
   return payment;
 }
@@ -101,12 +100,10 @@ export async function reverseCustomerPaymentTx(
     }
   } else {
     if (payment.method === "CASH" || payment.method === "ONLINE") {
-      const account = await tx.moneyAccount.findFirst({ where: { kind: payment.method === "CASH" ? "CASH" : "BANK" } });
-      if (account) {
-        await tx.moneyMovement.create({
-          data: { accountId: account.id, type: "CUSTOMER_PAYMENT", amountPaisa: -payment.amountPaisa, note },
-        });
-      }
+      const accountId = await requireMoneyAccountId(tx, payment.method === "CASH" ? "CASH" : "BANK");
+      await tx.moneyMovement.create({
+        data: { accountId, type: "CUSTOMER_PAYMENT", amountPaisa: -payment.amountPaisa, note },
+      });
     }
   }
   return { ok: true, customerId: payment.customerId, amountPaisa: payment.amountPaisa, method: payment.method };

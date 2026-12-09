@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
+import { requireMoneyAccountId } from "@/lib/money-accounts";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requirePermApi } from "@/lib/guards";
@@ -147,17 +148,14 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
       // Cash refund physically pays money out. Account credit just reduces the balance
       // (handled by the receivables engine, no money movement needed).
       if (d.refundMethod === "CASH_REFUND" && total > 0) {
-        const cash = await tx.moneyAccount.findFirst({ where: { kind: "CASH" } });
-        if (cash) {
-          await tx.moneyMovement.create({
-            data: {
-              accountId: cash.id,
-              type: "REFUND",
-              amountPaisa: -total,
-              note: `Refund on credit note #${note.number}`,
-            },
-          });
-        }
+        await tx.moneyMovement.create({
+          data: {
+            accountId: await requireMoneyAccountId(tx, "CASH"),
+            type: "REFUND",
+            amountPaisa: -total,
+            note: `Refund on credit note #${note.number}`,
+          },
+        });
       }
 
       return { id: note.id, number: note.number };
