@@ -1,4 +1,6 @@
+import Link from "next/link";
 import { prisma } from "@/lib/prisma";
+import { can } from "@/lib/permissions";
 import { PRODUCT_BRAND, PRODUCT_UNIT, listLocations } from "@/lib/products";
 import { productLabel } from "@/lib/product-label";
 import { formatQty, formatQtyTotals, formatQtyUnit, lineAmount, unitOf } from "@/lib/qty";
@@ -24,7 +26,7 @@ export default async function ReportsPage({
 }: {
   searchParams: Promise<{ month?: string; year?: string }>;
 }) {
-  await requirePage("reports");
+  const user = await requirePage("reports");
   const sp = await searchParams;
   const period = resolvePeriod(sp);
   const { statement, perProduct } = await getIncomeStatement(period.from, period.to);
@@ -106,6 +108,21 @@ export default async function ReportsPage({
           <span className="ml-auto text-sm font-medium text-ink-muted">Showing: {period.label}</span>
         </form>
       </Panel>
+
+      {/* Printable reports (client request 2026-12-10) */}
+      {can(user.access, "aging") && (
+      <Panel className="mb-6 p-4">
+        <p className="mb-2 text-sm font-medium text-ink">Print</p>
+        <div className="flex flex-wrap gap-2 text-sm">
+          <Link
+            href="/aging/bills"
+            className="rounded-control border border-line-strong px-3 py-1.5 text-ink-muted hover:bg-surface-alt"
+          >
+            Outstanding bills (party-wise, bill-wise)
+          </Link>
+        </div>
+      </Panel>
+      )}
 
       {/* Exports (improvement 9) */}
       <Panel className="mb-6 p-4">

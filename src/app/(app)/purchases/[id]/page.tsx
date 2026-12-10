@@ -104,12 +104,12 @@ export default async function PurchaseDetailPage({
 
       {purchase.status === "VOIDED" ? (
         <p className="mb-4 border border-bad/40 bg-bad-soft px-3 py-2 text-sm font-semibold text-bad">
-          VOIDED{purchase.voidReason ? ` — ${purchase.voidReason}` : ""}. Its stock and supplier charge were reversed;
+          VOIDED{purchase.voidReason ? ` — ${purchase.voidReason}` : ""}. Its {purchase.noStock ? "" : "stock and "}supplier charge were reversed;
           the record is kept for history.
         </p>
       ) : (
         <div className="mb-4">
-          <VoidPurchase purchaseId={purchase.id} number={purchase.number} />
+          <VoidPurchase purchaseId={purchase.id} number={purchase.number} noStock={purchase.noStock} />
         </div>
       )}
 
@@ -119,6 +119,7 @@ export default async function PurchaseDetailPage({
         ) : (
           <Badge tone="neutral">Local purchase</Badge>
         )}
+        {purchase.noStock && <Badge tone="neutral">Not added to stock — bought for outside sale</Badge>}
         {purchase.onCredit ? (
           <Badge tone="amber">On credit — added to payables</Badge>
         ) : purchase.paidFrom ? (
@@ -272,8 +273,8 @@ export default async function PurchaseDetailPage({
             )}
 
             <div className="mt-4 border-t border-line pt-3">
-              <Row label="Added to stock" value={totalQty} />
-              {voided && <Row label="Taken back out when voided" value={totalQty} />}
+              <Row label="Added to stock" value={purchase.noStock ? "Nothing (bought for outside sale)" : totalQty} />
+              {voided && !purchase.noStock && <Row label="Taken back out when voided" value={totalQty} />}
               <Row
                 label="Stock movements recorded"
                 value={String(purchase.movements.length)}

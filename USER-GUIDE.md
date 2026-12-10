@@ -432,6 +432,9 @@ udhaar bill and every payment in order, and the closing balance.
 
 ---
 
+### Printing a list of who owes you (bill by bill)
+Money → Who owes me → **Bill-wise list / Print** (also under Reports → Print). Each customer is listed with every unpaid bill: bill date, bill number, bill amount, balance still due and how many days since the bill. Each customer has a total and the list ends with a grand total. Pick one customer, or only bills older than so many days, then press **Print / PDF**.
+
 ## 11. Buying stock (Purchases)
 
 *Owner only.* Go to **Purchases** → **+ New purchase**.
@@ -459,6 +462,9 @@ udhaar bill and every payment in order, and the closing balance.
 > Rs 50 to the second (Rs 55/pc landed) — in proportion to their value.
 
 ---
+
+### Goods bought for an outside sale (not into stock)
+Bought something only to pass straight on to a customer? On the purchase form, set **Receive into** to **Don't add to stock (bought for outside sale)**. The purchase is still recorded: the supplier's balance (on credit) or your cash/bank (paid) changes as normal, but your stock does not. When you bill the customer, add it as a **Custom item — not from stock** and fill in its cost, so your profit is right.
 
 ## 12. Suppliers you owe (Payables)
 

@@ -63,6 +63,7 @@ export default async function EditPurchasePage({
           id: purchase.id,
           // A purchase is received into one location; its lines all carry it.
           locationId: purchase.items[0]?.locationId,
+          noStock: purchase.noStock,
           supplierId: purchase.supplierId ?? "",
           isImport: purchase.isImport,
           paidBy: purchase.onCredit ? "CREDIT" : (purchase.paidFrom ?? "NONE"),
@@ -86,7 +87,7 @@ export default async function EditPurchasePage({
           Void this purchase. It stays on record marked VOIDED; the stock it brought in is taken back
           out and any supplier charge it raised is cancelled. Blocked if the goods have already been sold.
         </p>
-        <VoidPurchase purchaseId={purchase.id} number={purchase.number} />
+        <VoidPurchase purchaseId={purchase.id} number={purchase.number} noStock={purchase.noStock} />
       </Panel>
     </div>
   );

@@ -381,24 +381,65 @@ function bucketFor(days: number): keyof Omit<AgingBuckets, "total"> {
   return "d90";
 }
 
-type OpenInvoiceRow = { id: string; customerId: string; date: Date; outstanding: number | string };
+type OpenInvoiceRow = {
+  id: string;
+  customerId: string;
+  number: number;
+  date: Date;
+  isOld: boolean;
+  oldBillNo: string | null;
+  total: number | string;
+  outstanding: number | string;
+};
 
-export async function getAging(asOf: Date = new Date()): Promise<CustomerAging[]> {
+// ---------------------------------------------------------------------------
+// Outstanding bills, bill by bill (client request 2026-12-10)
+//
+// "Who owes me" party-wise, one row per unpaid bill: date, number, amount, what
+// is still owed and how many days it has been out. The same settling as aging
+// (linked payments first, then opening balance, then oldest bills), so the two
+// always agree; getAging below buckets these same rows.
+// ---------------------------------------------------------------------------
+
+export type OutstandingBill = {
+  id: string;
+  number: number;
+  isOld: boolean;
+  oldBillNo: string | null;
+  date: Date;
+  totalPaisa: number; // the bill's amount
+  balancePaisa: number; // still owed on it
+  days: number; // days since the bill date
+};
+
+export type CustomerOutstanding = {
+  customerId: string;
+  name: string;
+  phone: string | null;
+  creditLimitPaisa: number;
+  openingLeftPaisa: number; // opening balance not yet paid off
+  bills: OutstandingBill[]; // oldest first
+  totalPaisa: number;
+};
+
+export async function getOutstandingBills(asOf: Date = new Date()): Promise<CustomerOutstanding[]> {
   const [customers, openInvoices, payments, creditNotes, linked] = await Promise.all([
     prisma.customer.findMany({
       where: { isCashCustomer: false },
       select: { id: true, name: true, phone: true, openingBalancePaisa: true, creditLimitPaisa: true },
     }),
     // One row per *still-unpaid* bill, already netted off in Postgres. Bills that
-    // were fully paid at billing time were skipped by the old loop too, so they
-    // never need to leave the database.
+    // were fully paid at billing time never need to leave the database.
     prisma.$queryRaw<OpenInvoiceRow[]>`
-      SELECT x."id", x."customerId", x."date", x."outstanding"
+      SELECT x."id", x."customerId", x."number", x."date", x."isOld", x."oldBillNo", x."total", x."outstanding"
       FROM (
         SELECT i."id",
                i."customerId",
                i."date",
                i."number",
+               i."isOld",
+               i."oldBillNo",
+               COALESCE(t."total", 0) AS "total",
                COALESCE(t."total", 0) - COALESCE(p."paid", 0) AS "outstanding"
         FROM "Invoice" i
         JOIN "Customer" c ON c."id" = i."customerId" AND c."isCashCustomer" = false
@@ -444,12 +485,8 @@ export async function getAging(asOf: Date = new Date()): Promise<CustomerAging[]
     invByCustomer.set(inv.customerId, arr);
   }
 
-  const result: CustomerAging[] = [];
-
+  const result: CustomerOutstanding[] = [];
   for (const c of customers) {
-    const buckets: AgingBuckets = { current: 0, d30: 0, d60: 0, d90: 0, total: 0 };
-    let oldestDays: number | null = null;
-
     // Bills a payment was received against first, then opening balance, then oldest bills.
     const invoices = invByCustomer.get(c.id) ?? [];
     const { paid, openingLeft } = settleBills(
@@ -458,36 +495,62 @@ export async function getAging(asOf: Date = new Date()): Promise<CustomerAging[]
       linked,
       unallocated.get(c.id) ?? 0
     );
-    if (openingLeft > 0) {
-      buckets.d90 += openingLeft;
-      oldestDays = 999;
-    }
 
+    const bills: OutstandingBill[] = [];
     for (const inv of invoices) {
-      const outstanding = num(inv.outstanding) - (paid.get(inv.id) ?? 0);
-      if (outstanding <= 0) continue;
-
-      const days = Math.max(
-        0,
-        Math.floor((asOf.getTime() - inv.date.getTime()) / 86_400_000)
-      );
-      buckets[bucketFor(days)] += outstanding;
-      if (oldestDays === null || days > oldestDays) oldestDays = days;
+      const balancePaisa = num(inv.outstanding) - (paid.get(inv.id) ?? 0);
+      if (balancePaisa <= 0) continue;
+      bills.push({
+        id: inv.id,
+        number: inv.number,
+        isOld: inv.isOld,
+        oldBillNo: inv.oldBillNo,
+        date: inv.date,
+        totalPaisa: num(inv.total),
+        balancePaisa,
+        days: Math.max(0, Math.floor((asOf.getTime() - inv.date.getTime()) / 86_400_000)),
+      });
     }
 
-    buckets.total = buckets.current + buckets.d30 + buckets.d60 + buckets.d90;
-    if (buckets.total === 0) continue; // only show customers who owe
+    const totalPaisa = openingLeft + bills.reduce((s, b) => s + b.balancePaisa, 0);
+    if (totalPaisa === 0) continue; // only customers who owe
 
     result.push({
       customerId: c.id,
       name: c.name,
       phone: c.phone,
       creditLimitPaisa: c.creditLimitPaisa,
+      openingLeftPaisa: openingLeft,
+      bills,
+      totalPaisa,
+    });
+  }
+  return result;
+}
+
+export async function getAging(asOf: Date = new Date()): Promise<CustomerAging[]> {
+  const owing = await getOutstandingBills(asOf);
+  const result: CustomerAging[] = owing.map((c) => {
+    const buckets: AgingBuckets = { current: 0, d30: 0, d60: 0, d90: 0, total: 0 };
+    let oldestDays: number | null = null;
+    if (c.openingLeftPaisa > 0) {
+      buckets.d90 += c.openingLeftPaisa;
+      oldestDays = 999;
+    }
+    for (const b of c.bills) {
+      buckets[bucketFor(b.days)] += b.balancePaisa;
+      if (oldestDays === null || b.days > oldestDays) oldestDays = b.days;
+    }
+    buckets.total = buckets.current + buckets.d30 + buckets.d60 + buckets.d90;
+    return {
+      customerId: c.customerId,
+      name: c.name,
+      phone: c.phone,
+      creditLimitPaisa: c.creditLimitPaisa,
       overLimit: c.creditLimitPaisa > 0 && buckets.total > c.creditLimitPaisa,
       oldestDays,
       ...buckets,
-    });
-  }
-
+    };
+  });
   return result.sort((a, b) => b.total - a.total);
 }

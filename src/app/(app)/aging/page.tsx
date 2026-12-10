@@ -4,6 +4,7 @@ import { getAging } from "@/lib/receivables";
 import { formatPKR } from "@/lib/money";
 import {
   Badge,
+  Button,
   EmptyState,
   Panel,
   PageHeader,
@@ -40,6 +41,11 @@ export default async function AgingPage() {
       <PageHeader
         title="Who owes me"
         description="Outstanding udhaar broken down by how old it is. Chase the right-hand columns first."
+        action={
+          <Link href="/aging/bills">
+            <Button>Bill-wise list / Print</Button>
+          </Link>
+        }
       />
 
       <div className="flex flex-col gap-6 lg:flex-row lg:items-start">

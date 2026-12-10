@@ -43,7 +43,13 @@ export type PurchaseInitial = {
   notes: string;
   lines: Line[];
   locationId?: string; // where it was received (client C); blank = Shop
+  // Bought for an outside sale (client request 2026-12-10): recorded as a
+  // purchase (supplier, money) but adds nothing to stock.
+  noStock?: boolean;
 };
+
+// The "Receive into" choice that means: don't add these goods to stock.
+const NO_STOCK = "__no_stock__";
 
 // A half-entered purchase is real work — a stray refresh, a closed tab or a
 // dead battery used to throw it away and drop you back on an empty form. The
@@ -85,7 +91,10 @@ export function PurchaseBuilder({
   const [clearingRs, setClearingRs] = useState(initial?.clearingRs ?? "0");
   const [transportRs, setTransportRs] = useState(initial?.transportRs ?? "0");
   const [notes, setNotes] = useState(initial?.notes ?? "");
-  const [locationId, setLocationId] = useState(initial?.locationId ?? SHOP_LOCATION_ID);
+  const [locationId, setLocationId] = useState(
+    initial?.noStock ? NO_STOCK : (initial?.locationId ?? SHOP_LOCATION_ID)
+  );
+  const noStock = locationId === NO_STOCK;
   const [lines, setLines] = useState<Line[]>(
     initial?.lines?.length ? initial.lines : [{ productId: "", colorId: "", qty: "", unitCostRs: "" }]
   );
@@ -235,7 +244,8 @@ export function PurchaseBuilder({
       clearingRs: Number(clearingRs) || 0,
       transportRs: Number(transportRs) || 0,
       notes: notes || undefined,
-      locationId,
+      locationId: noStock ? undefined : locationId,
+      noStock,
       items,
     };
     startTransition(async () => {
@@ -304,19 +314,28 @@ export function PurchaseBuilder({
                   : `${formatPKR(totalValuePaisa + extrasPaisa)} comes out of ${paidBy === "CASH" ? "Cash in Hand" : "the Bank"}.`}
             </p>
           </div>
-          {locations.length > 1 && (
-            <div>
-              <Label htmlFor="receive-into">Receive into</Label>
-              <Select id="receive-into" value={locationId} onChange={(e) => setLocationId(e.target.value)}>
-                {locations.map((l) => (
+          <div>
+            <Label htmlFor="receive-into">Receive into</Label>
+            <Select id="receive-into" value={locationId} onChange={(e) => setLocationId(e.target.value)}>
+              {locations.length > 0 ? (
+                locations.map((l) => (
                   <option key={l.id} value={l.id}>
                     {l.name}
                   </option>
-                ))}
-              </Select>
-              <p className="mt-1.5 text-[13px] text-ink-muted">The stock lands here. Move it later with a transfer.</p>
-            </div>
-          )}
+                ))
+              ) : (
+                <option value={SHOP_LOCATION_ID}>Shop</option>
+              )}
+              <option value={NO_STOCK}>Don&apos;t add to stock (bought for outside sale)</option>
+            </Select>
+            <p className="mt-1.5 text-[13px] text-ink-muted">
+              {noStock
+                ? "Recorded for the supplier and the money only: stock does not change. When you sell it, use a custom item (from outside) on the bill and put this cost on it."
+                : locations.length > 1
+                  ? "The stock lands here. Move it later with a transfer."
+                  : "The stock is added to the shop."}
+            </p>
+          </div>
         </div>
 
         {isImport && (
@@ -353,7 +372,7 @@ export function PurchaseBuilder({
 
       <Panel pad>
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="font-semibold text-ink">Items received</h2>
+          <h2 className="font-semibold text-ink">{noStock ? "Items bought (not added to stock)" : "Items received"}</h2>
           <Button type="button" variant="secondary" onClick={addLine} className="px-3 py-1.5">
             + Add line
           </Button>
@@ -461,7 +480,7 @@ export function PurchaseBuilder({
             Cancel
           </Button>
           <Button type="button" onClick={submit} disabled={pending}>
-            {pending ? "Saving…" : isEdit ? "Save changes" : purchaseOrder ? `Receive ${purchaseOrder.label} into stock` : "Save purchase"}
+            {pending ? "Saving…" : isEdit ? "Save changes" : purchaseOrder ? (noStock ? `Save ${purchaseOrder.label} as received (not into stock)` : `Receive ${purchaseOrder.label} into stock`) : "Save purchase"}
           </Button>
         </div>
       </StickyActionBar>

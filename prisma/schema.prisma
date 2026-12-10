@@ -332,6 +332,10 @@ model Purchase {
   clearingPaisa  Int       @default(0)
   transportPaisa Int       @default(0)
   notes          String?
+  // Bought for an outside sale (client request 2026-12-10): the purchase is
+  // recorded (supplier payable, cash/bank) but writes no stock and leaves the
+  // average cost alone. Its lines still name products, for the record.
+  noStock        Boolean   @default(false)
   createdAt      DateTime  @default(now())
   // A wrong purchase is VOIDED, not deleted (accounting P1): the record stays and
   // reversing stock and supplier-ledger entries cancel its effect.

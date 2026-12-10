@@ -182,6 +182,7 @@ export default async function PurchasesPage({
                             <td className={`${tdClass} space-x-1`} data-label="Flags">
                               {p.status === "VOIDED" && <Badge tone="red">Voided</Badge>}
                               {p.isImport && <Badge tone="neutral">Import</Badge>}
+                              {p.noStock && <Badge tone="neutral">Not in stock</Badge>}
                               {p.onCredit ? <Badge tone="amber">Credit</Badge> : p.paidFrom === "BANK" ? <Badge tone="neutral">Bank</Badge> : null}
                             </td>
                             <td className={`${tdClass} text-right`} data-label="Actions">
@@ -190,7 +191,7 @@ export default async function PurchasesPage({
                                 {p.status === "ACTIVE" && isToday(p.createdAt) && (
                                   <Link href={`/purchases/${p.id}/edit`}>Edit purchase</Link>
                                 )}
-                                {p.status === "ACTIVE" && <VoidPurchase purchaseId={p.id} number={p.number} compact />}
+                                {p.status === "ACTIVE" && <VoidPurchase purchaseId={p.id} number={p.number} noStock={p.noStock} compact />}
                               </RowMenu>
                             </td>
                           </tr>

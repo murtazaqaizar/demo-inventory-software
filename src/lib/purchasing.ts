@@ -118,12 +118,14 @@ export async function voidPurchaseEffects(
     id: string;
     number: number;
     supplierId: string | null;
+    noStock?: boolean;
     items: { productId: string; colorId: string | null; locationId: string; qtyMilli: number; landedUnitCostPaisa: number }[];
   },
   reason: string
 ) {
   const note = `Purchase #${purchase.number} voided`;
-  await tx.stockMovement.createMany({
+  // A purchase that never added stock has no stock to take back out.
+  if (!purchase.noStock) await tx.stockMovement.createMany({
     data: purchase.items.map((it) => ({
       productId: it.productId,
       type: "ADJUST" as const,
@@ -226,6 +228,7 @@ type PurchaseForEffects = {
   number: number;
   supplierId: string | null;
   onCredit: boolean;
+  noStock?: boolean; // bought for an outside sale: no stock-in
   date?: Date;
   paidFrom?: "CASH" | "BANK" | null;
   freightPaisa?: number;
@@ -257,7 +260,8 @@ export async function applyPurchaseEffects(
 
   // Stock in (feature 7) at the true landed cost. One insert for every line —
   // a create per line is what pushed this transaction past its time limit.
-  await tx.stockMovement.createMany({
+  // Not for goods bought for an outside sale (client request 2026-12-10).
+  if (!purchase.noStock) await tx.stockMovement.createMany({
     data: computed.map((c) => ({
       productId: c.productId,
       type: "PURCHASE_IN" as const,

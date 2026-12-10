@@ -58,6 +58,8 @@ const purchaseSchema = z.object({
   notes: z.string().optional(),
   // Where the goods arrive (client C). Blank = Shop.
   locationId: z.string().optional(),
+  // Bought for an outside sale (client request 2026-12-10): no stock, no cost change.
+  noStock: z.boolean().default(false),
   items: z.array(itemSchema).min(1, "Add at least one line"),
 });
 
@@ -160,11 +162,13 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
           clearingPaisa: rupeesToPaisa(d.clearingRs),
           transportPaisa: rupeesToPaisa(d.transportRs),
           notes: d.notes || (po ? `From ${poLabel(po.number)}` : null),
+          noStock: d.noStock,
         },
       });
 
       // Average cost first: it reads the units on hand before this purchase adds any.
-      await applyAverageCost(tx, [], costLines(computed));
+      // Goods that never enter stock leave the average alone.
+      if (!d.noStock) await applyAverageCost(tx, [], costLines(computed));
       await applyPurchaseEffects(tx, purchase, computed, totalValue, location.id);
       if (po) {
         // Guarded on OPEN so two people receiving the same order can't both win.
@@ -183,7 +187,7 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
       "Purchase",
       created.id,
       `Recorded purchase #${created.number} — ${computed.length} line(s), goods value ${formatPKR(totalValue)}, ${PAID_WORD[d.paidBy]}` +
-        (location.id !== SHOP_LOCATION_ID ? `, received into ${location.name}` : "") +
+        (d.noStock ? ", not added to stock (outside sale)" : location.id !== SHOP_LOCATION_ID ? `, received into ${location.name}` : "") +
         (po ? `, from ${poLabel(po.number)}` : "")
     );
 
@@ -234,7 +238,8 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
     const { lines: computed, totalValuePaisa: totalValue } = computeLines(d);
 
     // Old lines come out of where they were received; new lines go into `location`.
-    const delta = stockDelta(existing.items, computed, location.id);
+    // A no-stock purchase (before or after) has no stock on that side.
+    const delta = stockDelta(existing.noStock ? [] : existing.items, d.noStock ? [] : computed, location.id);
     const short = await findShortProducts(prisma, delta);
     if (short.length > 0) {
       return {
@@ -246,7 +251,11 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
     await prisma.$transaction(async (tx) => {
       // Take the old lines out of the average and put the new ones in, before the
       // stock rows change (applyAverageCost reads units on hand).
-      await applyAverageCost(tx, costLines(existing.items), costLines(computed));
+      await applyAverageCost(
+        tx,
+        existing.noStock ? [] : costLines(existing.items),
+        d.noStock ? [] : costLines(computed)
+      );
       await reversePurchaseEffects(tx, existing);
 
       const purchase = await tx.purchase.update({
@@ -260,6 +269,7 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
           clearingPaisa: rupeesToPaisa(d.clearingRs),
           transportPaisa: rupeesToPaisa(d.transportRs),
           notes: d.notes || null,
+          noStock: d.noStock,
         },
       });
 
@@ -271,7 +281,8 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
       "PURCHASE_EDIT",
       "Purchase",
       d.purchaseId,
-      `Edited purchase #${existing.number} — now ${computed.length} line(s), goods value ${formatPKR(totalValue)}, ${PAID_WORD[d.paidBy]}`
+      `Edited purchase #${existing.number} — now ${computed.length} line(s), goods value ${formatPKR(totalValue)}, ${PAID_WORD[d.paidBy]}` +
+        (d.noStock ? ", not added to stock (outside sale)" : "")
     );
 
     revalidatePath("/purchases");
@@ -304,7 +315,7 @@ export async function voidPurchase(formData: FormData): Promise<ActionResult> {
     const closed = await closedPeriodError(purchase.date, `Purchase #${purchase.number}`);
     if (closed) return { ok: false, error: closed };
 
-    const delta = stockDelta(purchase.items);
+    const delta = stockDelta(purchase.noStock ? [] : purchase.items);
     const short = await findShortProducts(prisma, delta);
     if (short.length > 0) {
       return {
@@ -314,7 +325,7 @@ export async function voidPurchase(formData: FormData): Promise<ActionResult> {
     }
 
     await prisma.$transaction(async (tx) => {
-      await applyAverageCost(tx, costLines(purchase.items), []);
+      if (!purchase.noStock) await applyAverageCost(tx, costLines(purchase.items), []);
       // Stock back out of where it was received, the supplier charge and any
       // cash/bank payment reversed, and a purchase order it came from re-opened.
       await voidPurchaseEffects(tx, purchase, reason);

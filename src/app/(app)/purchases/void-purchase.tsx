@@ -7,7 +7,17 @@ import { Input } from "@/components/ui";
 
 // Void with a reason (accounting P1: nothing is deleted — the purchase stays on
 // record as VOIDED and reversing entries cancel its stock and supplier charge).
-export function VoidPurchase({ purchaseId, number, compact = false }: { purchaseId: string; number: number; compact?: boolean }) {
+export function VoidPurchase({
+  purchaseId,
+  number,
+  compact = false,
+  noStock = false,
+}: {
+  purchaseId: string;
+  number: number;
+  compact?: boolean;
+  noStock?: boolean; // bought for an outside sale: there is no stock to reverse
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [state, formAction, pending] = useActionState(
@@ -40,7 +50,7 @@ export function VoidPurchase({ purchaseId, number, compact = false }: { purchase
         disabled={pending}
         className="inline-flex h-[34px] items-center rounded-control bg-bad px-3.5 text-sm font-semibold text-white transition-[filter] duration-150 hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-45"
       >
-        {pending ? "Voiding…" : "Void and reverse the stock"}
+        {pending ? "Voiding…" : noStock ? "Void and reverse it" : "Void and reverse the stock"}
       </button>
       <button type="button" onClick={() => setOpen(false)} className="text-sm font-medium text-ink-muted transition-colors duration-150 hover:text-ink">
         Cancel
