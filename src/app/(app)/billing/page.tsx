@@ -77,6 +77,7 @@ export default async function BillingPage({
   ]);
 
   const owner = user.role === "OWNER";
+  const canOldBill = can(user.access, "oldBills");
   // Money paid on the customer's account after billing, applied oldest bill first.
   const laterPaid = await getLaterPaidByInvoice(invoices.map((i) => i.customerId));
 
@@ -112,7 +113,7 @@ export default async function BillingPage({
         description="Every bill is saved here. Search by customer, bill number or old bill number."
         action={
           <div className="flex flex-wrap gap-2.5">
-            {can(user.access, "oldBills") && (
+            {canOldBill && (
               <>
                 <Link href="/billing/import">
                   <Button variant="secondary">Import old bills</Button>
@@ -238,15 +239,17 @@ export default async function BillingPage({
                               <RowMenu>
                                 <Link href={`/billing/${inv.id}/print`}>Print invoice</Link>
                                 <Link href={`/billing/${inv.id}/challan`}>Print challan</Link>
+                                {/* Anyone with Billing may edit a bill the day it was entered (an old
+                                    bill needs Old bills too), as the edit page and action allow.
+                                    Re-issuing and voiding stay with the owner. */}
+                                {!voided && isToday(inv.createdAt) && (!inv.isOld || canOldBill) && (
+                                  <Link href={`/billing/${inv.id}/edit`}>Edit bill</Link>
+                                )}
+                                {owner && !voided && !isToday(inv.createdAt) && (
+                                  <Link href={`/billing/${inv.id}/reissue`}>Re-issue bill</Link>
+                                )}
                                 {owner && !voided && (
-                                  <>
-                                    {isToday(inv.createdAt) ? (
-                                      <Link href={`/billing/${inv.id}/edit`}>Edit bill</Link>
-                                    ) : (
-                                      <Link href={`/billing/${inv.id}/reissue`}>Re-issue bill</Link>
-                                    )}
-                                    <VoidButton invoiceId={inv.id} number={inv.number} paidLaterPaisa={laterPaid.get(inv.id) ?? 0} />
-                                  </>
+                                  <VoidButton invoiceId={inv.id} number={inv.number} paidLaterPaisa={laterPaid.get(inv.id) ?? 0} />
                                 )}
                               </RowMenu>
                             </td>
