@@ -123,7 +123,7 @@ export default async function DashboardPage() {
         title="Today at the counter"
         description={`Welcome, ${user.name}. Signed in as ${user.role}.`}
         action={
-          seeBills ? (
+          can(user.access, "billMake") ? (
             <Link href="/billing/new">
               <Button>+ New bill</Button>
             </Link>

@@ -16,6 +16,7 @@ export default async function EditBillPage({
   params: Promise<{ id: string }>;
 }) {
   const user = await requirePage("billing");
+  if (!can(user.access, "billEdit")) redirect("/billing");
   const canOldBill = can(user.access, "oldBills");
   const { id } = await params;
 

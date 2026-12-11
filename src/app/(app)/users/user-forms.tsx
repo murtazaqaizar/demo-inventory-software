@@ -1,8 +1,8 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { changePassword, createUser, setPermissions, toggleUserActive, type ActionResult } from "./actions";
-import { PERMISSIONS } from "@/lib/permissions";
+import { NEEDS, PERMISSIONS, type Permission } from "@/lib/permissions";
 import { Button, Panel, Input, Label, Select } from "@/components/ui";
 import { PasswordInput } from "@/components/password-input";
 
@@ -109,25 +109,40 @@ export function PermissionsForm({
     async (_p: ActionResult, fd: FormData) => setPermissions(fd),
     { ok: false }
   );
+  // Pages switched off on the form right now: the switches inside them (NEEDS)
+  // are greyed out, and a greyed-out box is saved as off.
+  const [off, setOff] = useState<Permission[]>(() =>
+    PERMISSIONS.map((p) => p.key).filter((k) => !permissions.includes(k))
+  );
   return (
     <form action={formAction} className="mb-5 rounded-control border border-line bg-surface-alt px-4 py-4">
       <input type="hidden" name="userId" value={userId} />
       <p className="mb-3 text-[13px] font-medium text-ink-muted">
-        Pages {username} can open. Unticked pages are hidden from the menu and refused by the server.
+        What {username} can open and do. Unticked pages are hidden from the menu and refused by the server.
       </p>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         {GROUPS.map((g) => (
           <fieldset key={g}>
             <legend className="mb-1.5 text-[13px] font-semibold uppercase tracking-wide text-ink-muted">{g}</legend>
             <div className="flex flex-col gap-1.5">
-              {PERMISSIONS.filter((p) => p.group === g).map((p) => (
-                <label key={p.key} className="flex cursor-pointer items-start gap-2 text-[15px] text-ink">
+              {PERMISSIONS.filter((p) => p.group === g).map((p) => {
+                const page = NEEDS[p.key];
+                const disabled = !!page && off.includes(page);
+                return (
+                <label
+                  key={p.key}
+                  className={`flex items-start gap-2 text-[15px] text-ink ${page ? "ml-6" : ""} ${disabled ? "cursor-not-allowed opacity-45" : "cursor-pointer"}`}
+                >
                   <input
                     type="checkbox"
                     name="perm"
                     value={p.key}
                     defaultChecked={permissions.includes(p.key)}
-                    className="mt-1 h-4 w-4 accent-[var(--color-accent)]"
+                    disabled={disabled}
+                    onChange={(e) =>
+                      setOff(e.target.checked ? off.filter((k) => k !== p.key) : [...off, p.key])
+                    }
+                    className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-accent)]"
                   />
                   <span>
                     {p.label}
@@ -136,7 +151,8 @@ export function PermissionsForm({
                     )}
                   </span>
                 </label>
-              ))}
+                );
+              })}
             </div>
           </fieldset>
         ))}

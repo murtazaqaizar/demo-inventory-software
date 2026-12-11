@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
-import { requireUserApi, requireOwnerApi, requirePermApi } from "@/lib/guards";
+import { requireUserApi, requirePermApi } from "@/lib/guards";
 import { rupeesToPaisa, formatPKR } from "@/lib/money";
 import { dateFromInput } from "@/lib/dates";
 import { getLocationStockMap, getStockAtLocation } from "@/lib/stock";
@@ -83,7 +83,7 @@ const invoiceSchema = z.object({
   // Where the stock comes out of (client C). Blank = Shop.
   locationId: z.string().optional(),
   // Re-issue (createInvoice only): this new bill replaces that one, which is
-  // voided in the same transaction. Owner only.
+  // voided in the same transaction. Needs the Re-issue bills switch.
   replacesInvoiceId: z.string().optional(),
   // Why the owner is selling more than is in stock (required with confirmShortStock).
   shortStockReason: z.string().trim().max(200).optional(),
@@ -180,6 +180,12 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
       return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
     }
     const d = parsed.data;
+    // Which switch this bill needs: a re-issue, an old paper bill, or a new bill.
+    if (d.replacesInvoiceId) {
+      if (!can(user.access, "billReissue")) return { ok: false, error: "You don't have permission to re-issue bills. Ask the owner." };
+    } else if (!d.isOld && !can(user.access, "billMake")) {
+      return { ok: false, error: "You don't have permission to make new bills. Ask the owner." };
+    }
     const oldProblem = oldBillProblem(d, can(user.access, "oldBills"));
     if (oldProblem) return { ok: false, error: oldProblem };
     if (d.isOld && d.quotationId) return { ok: false, error: "A bill made from a quotation can't be an old bill." };
@@ -211,9 +217,11 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
       ? await prisma.invoice.findUnique({ where: { id: d.replacesInvoiceId }, include: { quotation: { select: { id: true } } } })
       : null;
     if (d.replacesInvoiceId) {
-      if (user.role !== "OWNER") return { ok: false, error: "Only the owner can re-issue a bill." };
       // A record-only old bill (RECORD) can be re-issued too; only a voided one cannot.
       if (!replaced || replaced.status === "VOIDED") return { ok: false, error: "The bill being re-issued is not active any more." };
+      if (replaced.isOld && !can(user.access, "oldBills")) {
+        return { ok: false, error: "You don't have permission to change old bills. Ask the owner." };
+      }
       const blocked = (await voidBlocker(prisma, replaced.id)) ?? (await closedPeriodError(replaced.date, `Bill #${replaced.number}`));
       if (blocked) return { ok: false, error: blocked };
     }
@@ -356,7 +364,7 @@ const editInvoiceSchema = invoiceSchema.extend({ invoiceId: z.string().min(1) })
 
 export async function editInvoice(input: unknown): Promise<InvoiceResult> {
   return safeAction(async () => {
-    const user = await requirePermApi("billing");
+    const user = await requirePermApi("billEdit");
     const parsed = editInvoiceSchema.safeParse(input);
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
     const d = parsed.data;
@@ -527,10 +535,14 @@ const voidSchema = z.object({
 
 export async function voidInvoice(formData: FormData): Promise<{ ok: boolean; error?: string }> {
   return safeAction(async () => {
-    const user = await requireOwnerApi(); // only the owner may cancel a bill
+    const user = await requirePermApi("billVoid");
     const parsed = voidSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const { invoiceId, reason } = parsed.data;
+    if (!can(user.access, "oldBills")) {
+      const bill = await prisma.invoice.findUnique({ where: { id: invoiceId }, select: { isOld: true } });
+      if (bill?.isOld) return { ok: false, error: "You don't have permission to change old bills. Ask the owner." };
+    }
 
     // Stock back (not for an old bill: it never took any), money reversed (dated
     // to the bill's day), cheques handled, the source quotation re-opened — or

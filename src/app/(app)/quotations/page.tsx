@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { dayEnd, dayStart } from "@/lib/dates";
 import { formatPKR } from "@/lib/money";
 import { sumLines } from "@/lib/receivables";
@@ -29,7 +30,9 @@ export default async function QuotationsPage({
 }: {
   searchParams: Promise<{ q?: string; from?: string; to?: string; page?: string }>;
 }) {
-  await requirePage("quotations");
+  const user = await requirePage("quotations");
+  const canMakeBill = can(user.access, "billMake");
+  const canSeeBill = can(user.access, "billing");
   const sp = await searchParams;
   const page = Math.max(1, parseInt(sp.page ?? "1", 10) || 1);
 
@@ -125,12 +128,12 @@ export default async function QuotationsPage({
                           <Link href={`/quotations/${q.id}/print`}>Print quotation</Link>
                           {q.status === "OPEN" && (
                             <>
-                              <Link href={`/quotations/${q.id}/convert`}>Accept — make bill</Link>
+                              {canMakeBill && <Link href={`/quotations/${q.id}/convert`}>Accept — make bill</Link>}
                               <Link href={`/quotations/${q.id}/edit`}>Edit quotation</Link>
                               <RejectButton quotationId={q.id} />
                             </>
                           )}
-                          {q.status === "ACCEPTED" && q.invoice && (
+                          {canSeeBill && q.status === "ACCEPTED" && q.invoice && (
                             <Link href={`/billing/${q.invoice.id}/print`}>Open bill #{q.invoice.number}</Link>
                           )}
                           {q.status === "REJECTED" && <RejectButton quotationId={q.id} reopen />}

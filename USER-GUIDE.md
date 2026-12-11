@@ -88,6 +88,20 @@ Quotations, Returns, Purchase Orders, Products / Stock, Stock ledger, Transfers,
 Purchases, Customer Credit, Who owes me, Suppliers, Cheques, Cash & Bank, Expenses, Reports —
 and **See cost prices & profit**. Press **Save permissions**.
 
+**Choosing what they can do with bills.** Under **Billing** there are five more ticks:
+
+| Tick | What it lets them do |
+|---|---|
+| **Billing** | Open Billing, see bills, print bills and challans |
+| **Make bills** | Make new bills, and turn a quotation into a bill |
+| **Edit bills** | Change a bill, only on the day it was made |
+| **Void bills** | Cancel a bill; its stock and money are reversed |
+| **Re-issue bills** | Replace a bill from an earlier day (the old one is voided) |
+| **Old bills** | Enter and import old paper bills; also needed to change one |
+
+The five work only while **Billing** is ticked. A new staff login starts with Billing, Make
+bills and Edit bills. Every void and re-issue is recorded in the Activity log with the person's name.
+
 - An unticked page disappears from that person's menu, and the system refuses it even if they
   type its address.
 - It takes effect on their next click; they don't need to log out.

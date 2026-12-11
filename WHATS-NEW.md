@@ -3,6 +3,14 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Choose what each staff login can do with bills (2026-12-11)
+
+- **Users** now has separate ticks under **Billing**: **Make bills**, **Edit bills**, **Void
+  bills** and **Re-issue bills** (plus **Old bills**, as before). Staff who had Billing keep making
+  and editing bills; voiding and re-issuing stay off until the owner ticks them.
+- Fixed: staff with Billing did not see **Edit bill** in the list.
+- Staff who can't make bills no longer see **Accept — make bill** on a quotation.
+
 ## Staff permissions, old bills, stock ledger by brand (2026-12-05)
 
 - **Staff permissions** (Owner): on **Users**, tick which pages each staff login can open —

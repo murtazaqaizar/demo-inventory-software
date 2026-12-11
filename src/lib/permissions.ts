@@ -12,7 +12,11 @@
 import type { Role } from "@/generated/prisma/enums";
 
 export const PERMISSIONS = [
-  { key: "billing", label: "Billing", group: "Sell", hint: "Make, edit and print bills and challans" },
+  { key: "billing", label: "Billing", group: "Sell", hint: "Open bills, print bills and challans" },
+  { key: "billMake", label: "Make bills", group: "Sell", hint: "New bills, and bills from a quotation" },
+  { key: "billEdit", label: "Edit bills", group: "Sell", hint: "Only on the day the bill was made" },
+  { key: "billVoid", label: "Void bills", group: "Sell", hint: "Cancel a bill: its stock and money are reversed" },
+  { key: "billReissue", label: "Re-issue bills", group: "Sell", hint: "Replace a bill from an earlier day: the old one is voided" },
   { key: "oldBills", label: "Old bills", group: "Sell", hint: "Enter old paper bills that don't change stock" },
   { key: "quotations", label: "Quotations", group: "Sell" },
   { key: "returns", label: "Returns", group: "Sell" },
@@ -37,12 +41,27 @@ export type Permission = (typeof PERMISSIONS)[number]["key"];
 export const PERMISSION_KEYS: Permission[] = PERMISSIONS.map((p) => p.key);
 
 /**
+ * Switches inside a page (client request 2026-12-11: "they choose what things
+ * in billing they can give"). Each one counts only while its page is on too.
+ */
+export const NEEDS: Partial<Record<Permission, Permission>> = {
+  billMake: "billing",
+  billEdit: "billing",
+  billVoid: "billing",
+  billReissue: "billing",
+  oldBills: "billing",
+};
+
+/**
  * What a new staff login gets, and what existing staff were given when
  * permissions arrived: exactly the pages staff could open before (migration
- * 21_staff_permissions writes the same list). Keep the two in step.
+ * 21_staff_permissions writes the same list; 29_billing_permissions adds the
+ * two bill switches, which used to be part of Billing). Keep them in step.
  */
 export const DEFAULT_STAFF_PERMISSIONS: Permission[] = [
   "billing",
+  "billMake",
+  "billEdit",
   "quotations",
   "returns",
   "purchaseOrders",
@@ -67,7 +86,12 @@ export type Access = {
   permissions: Permission[];
 };
 
-/** The one rule: the owner can do everything, staff only what is ticked. */
+/**
+ * The one rule: the owner can do everything, staff only what is ticked — and a
+ * switch inside a page (NEEDS) only while that page is ticked as well.
+ */
 export function can(access: Access, key: Permission): boolean {
-  return access.role === "OWNER" || access.permissions.includes(key);
+  if (access.role === "OWNER") return true;
+  const page = NEEDS[key];
+  return access.permissions.includes(key) && (!page || access.permissions.includes(page));
 }

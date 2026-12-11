@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { PRODUCT_BRAND } from "@/lib/products";
 import { productDetails } from "@/lib/product-label";
 import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { formatPKR } from "@/lib/money";
 import { formatQtyUnit } from "@/lib/qty";
 import { lineTotal, sumLines } from "@/lib/receivables";
@@ -24,7 +25,7 @@ export default async function QuotationPrintPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requirePage("quotations");
+  const user = await requirePage("quotations");
   const { id } = await params;
 
   const settings = await getBusinessSettings();
@@ -53,7 +54,7 @@ export default async function QuotationPrintPage({
           ← Back to quotations
         </a>
         <div className="flex items-center gap-2">
-          {quote.status === "OPEN" && (
+          {quote.status === "OPEN" && can(user.access, "billMake") && (
             <a href={`/quotations/${quote.id}/convert`} className="text-sm font-medium text-ink underline">
               Accept — make bill
             </a>

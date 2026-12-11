@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
 import { can } from "@/lib/permissions";
@@ -15,7 +16,10 @@ export default async function NewBillPage({
 }) {
   const user = await requirePage("billing");
   const canOldBill = can(user.access, "oldBills");
-  const startOld = canOldBill && (await searchParams).old === "1";
+  const canMake = can(user.access, "billMake");
+  // Old bills alone opens this form for an old bill only.
+  if (!canMake && !canOldBill) redirect("/billing");
+  const startOld = canOldBill && (!canMake || (await searchParams).old === "1");
 
   const [products, customers] = await Promise.all([
     prisma.product.findMany({ where: { active: true }, include: PRODUCT_INCLUDE, orderBy: { code: "asc" } }),
