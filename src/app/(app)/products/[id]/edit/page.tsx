@@ -12,7 +12,7 @@ export default async function EditProductPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const user = await requirePage("products");
+  const user = await requirePage("productEdit");
   const canSeeCost = can(user.access, "costs");
   const { id } = await params;
 

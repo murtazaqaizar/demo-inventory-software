@@ -3,6 +3,16 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Choose what each staff login can do on every page (2026-12-11)
+
+- **Users** now has separate ticks under seven more pages, the same way as Billing:
+  **Products / Stock**, **Purchases**, **Customer Credit**, **Suppliers**, **Cheques**, **Cash & Bank**
+  and **Expenses**. For example, a person can take customer payments but not add customers, or
+  add expenses but not void them. With only the page ticked, they can look but not change anything.
+- Staff keep everything they could do before. Four things only the owner could do can now be
+  given to staff, and start off: **Delete products**, **Import products**, **Reverse payments** and
+  **Delete customers**.
+
 ## Choose what each staff login can do with bills (2026-12-11)
 
 - **Users** now has separate ticks under **Billing**: **Make bills**, **Edit bills**, **Void

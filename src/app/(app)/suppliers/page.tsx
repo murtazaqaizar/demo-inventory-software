@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { getSupplierBalances } from "@/lib/suppliers";
 import { formatPKR } from "@/lib/money";
 import {
@@ -25,7 +26,10 @@ export default async function SuppliersPage({
 }: {
   searchParams: Promise<{ show?: string }>;
 }) {
-  await requirePage("suppliers"); // money side: owner, or staff ticked for it
+  const user = await requirePage("suppliers"); // money side: owner, or staff ticked for it
+  const canEdit = can(user.access, "supplierEdit");
+  const canPay = can(user.access, "supplierPay");
+  const canDelete = can(user.access, "supplierDelete");
 
   const sp = await searchParams;
   const showHidden = sp.show === "hidden";
@@ -62,14 +66,16 @@ export default async function SuppliersPage({
         }
       />
 
-      <div className="mb-6">
-        <AddSupplier />
-      </div>
+      {canEdit && (
+        <div className="mb-6">
+          <AddSupplier />
+        </div>
+      )}
 
       {showHidden && (
         <p className="mb-4 max-w-[72ch] text-[15px] text-ink-muted">
           These suppliers were hidden (they had purchases or payments). Their history is
-          intact. Restore any of them below.
+          intact.{canDelete && " Restore any of them below."}
         </p>
       )}
 
@@ -85,7 +91,7 @@ export default async function SuppliersPage({
                   <th className={thClass}>Phone</th>
                   <th className={thNumClass}>Payable</th>
                   <th className={thClass}>Status</th>
-                  <th className={thClass}>Record payment</th>
+                  {canPay && <th className={thClass}>Record payment</th>}
                   <th className={thClass} />
                 </tr>
               </thead>
@@ -116,22 +122,29 @@ export default async function SuppliersPage({
                           <Badge tone="green">Settled</Badge>
                         )}
                       </td>
-                      <td className={tdClass} data-label="Payment">
-                        {showHidden ? "—" : <SupplierPayment supplierId={s.id} />}
-                      </td>
+                      {canPay && (
+                        <td className={tdClass} data-label="Payment">
+                          {showHidden ? "—" : <SupplierPayment supplierId={s.id} />}
+                        </td>
+                      )}
                       <td className={`${tdClass} text-right`} data-label="Actions">
                         <RowMenu>
                           {showHidden ? (
-                            <RestoreSupplier supplierId={s.id} />
+                            <>
+                              <Link href={`/suppliers/${s.id}`}>Statement</Link>
+                              {canDelete && <RestoreSupplier supplierId={s.id} />}
+                            </>
                           ) : (
                             <>
-                              <Link href={`/suppliers/${s.id}`}>Statement / pay against purchases</Link>
-                              <Link href={`/suppliers/${s.id}/edit`}>Edit supplier</Link>
-                              <DeleteButton
-                                action={deleteSupplier}
-                                hidden={{ supplierId: s.id }}
-                                label="Delete / hide"
-                              />
+                              <Link href={`/suppliers/${s.id}`}>{canPay ? "Statement / pay against purchases" : "Statement"}</Link>
+                              {canEdit && <Link href={`/suppliers/${s.id}/edit`}>Edit supplier</Link>}
+                              {canDelete && (
+                                <DeleteButton
+                                  action={deleteSupplier}
+                                  hidden={{ supplierId: s.id }}
+                                  label="Delete / hide"
+                                />
+                              )}
                             </>
                           )}
                         </RowMenu>
@@ -150,7 +163,7 @@ export default async function SuppliersPage({
                   </td>
                   <td
                     className="border-t border-line-strong bg-surface-alt px-4 py-3 font-mono font-semibold text-ink" data-label="Total payable"
-                    colSpan={4}
+                    colSpan={canPay ? 4 : 3}
                   >
                     {formatPKR(totalPayable)}
                     {totalAdvance > 0 && (

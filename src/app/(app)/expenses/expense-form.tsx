@@ -8,7 +8,18 @@ import { Button, Panel, Input, Label, Select, numInputClass } from "@/components
 
 type Account = { id: string; name: string; kind: "CASH" | "BANK" };
 
-export function ExpenseForm({ heads, accounts }: { heads: ExpenseHead[]; accounts: Account[] }) {
+export function ExpenseForm({
+  heads,
+  accounts,
+  canAdd,
+  canManageHeads,
+}: {
+  heads: ExpenseHead[];
+  accounts: Account[];
+  /** "Add expenses" / "Manage heads" ticked; the page shows this with at least one. */
+  canAdd: boolean;
+  canManageHeads: boolean;
+}) {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
   // `n` counts saves, so two saves in a row each clear the form.
@@ -27,7 +38,7 @@ export function ExpenseForm({ heads, accounts }: { heads: ExpenseHead[]; account
 
   // The head list is managed inline rather than on a separate screen: you notice
   // a head is missing at the moment you are trying to file an expense under it.
-  const [managing, setManaging] = useState(false);
+  const [managing, setManaging] = useState(!canAdd);
   const [headError, setHeadError] = useState<string | null>(null);
   const [headPending, startHeadTransition] = useTransition();
 
@@ -49,7 +60,8 @@ export function ExpenseForm({ heads, accounts }: { heads: ExpenseHead[]; account
   return (
     <Panel pad>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold text-ink">Record expense</h2>
+        <h2 className="font-semibold text-ink">{canAdd ? "Record expense" : "Expense heads"}</h2>
+        {canAdd && canManageHeads && (
         <Button
           type="button"
           variant="quiet"
@@ -58,8 +70,10 @@ export function ExpenseForm({ heads, accounts }: { heads: ExpenseHead[]; account
         >
           {managing ? "Done" : "Manage heads"}
         </Button>
+        )}
       </div>
 
+      {canAdd && (
       <form ref={formRef} action={formAction} className="grid grid-cols-1 gap-3 sm:grid-cols-5 sm:items-end">
         <div>
           <Label htmlFor="e-cat">Head</Label>
@@ -106,6 +120,7 @@ export function ExpenseForm({ heads, accounts }: { heads: ExpenseHead[]; account
           <Input name="note" placeholder="Note (optional) — what it was for" />
         </div>
       </form>
+      )}
       {state.error && <p className="mt-2 text-sm text-bad">{state.error}</p>}
       {state.ok && !pending && (
         <p className="mt-2 text-sm text-ok" role="status">
@@ -113,12 +128,12 @@ export function ExpenseForm({ heads, accounts }: { heads: ExpenseHead[]; account
         </p>
       )}
 
-      {managing && (
+      {canManageHeads && managing && (
         <div className="mt-5 border-t border-line pt-4">
           <h3 className="text-[15px] font-medium text-ink">Your own heads</h3>
           <p className="mb-3 text-[13px] text-ink-muted">
             The seven built-in heads are always available. Anything you add here joins the list
-            above. Removing a head you have already used keeps the old expenses and just takes it
+            on the expense form. Removing a head you have already used keeps the old expenses and just takes it
             off the form.
           </p>
 

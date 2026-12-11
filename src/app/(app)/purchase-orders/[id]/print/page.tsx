@@ -21,7 +21,8 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 
 export default async function PurchaseOrderPrintPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePage("purchaseOrders");
-  const canReceive = can(user.access, "purchases");
+  const canReceive = can(user.access, "purchaseAdd");
+  const canOpenPurchase = can(user.access, "purchases");
   const { id } = await params;
 
   const settings = await getBusinessSettings();
@@ -97,7 +98,7 @@ export default async function PurchaseOrderPrintPage({ params }: { params: Promi
           <p className="no-print mt-4 border border-line-strong px-3 py-2 text-center text-sm font-semibold">
             {po.status === "RECEIVED" ? (
               po.purchase ? (
-                canReceive ? (
+                canOpenPurchase ? (
                   <a href={`/purchases/${po.purchase.id}`} className="underline">
                     Received as purchase #{po.purchase.number}
                   </a>

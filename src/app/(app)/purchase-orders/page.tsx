@@ -31,7 +31,8 @@ export default async function PurchaseOrdersPage({
   searchParams: Promise<{ q?: string; from?: string; to?: string; page?: string }>;
 }) {
   const user = await requirePage("purchaseOrders");
-  const canReceive = can(user.access, "purchases");
+  const canReceive = can(user.access, "purchaseAdd");
+  const canOpenPurchase = can(user.access, "purchases");
   const sp = await searchParams;
   const page = Math.max(1, parseInt(sp.page ?? "1", 10) || 1);
 
@@ -136,7 +137,7 @@ export default async function PurchaseOrdersPage({
                               <StatusButton id={po.id} to="CANCELLED" />
                             </>
                           ) : po.purchase ? (
-                            canReceive && <Link href={`/purchases/${po.purchase.id}`}>Open purchase #{po.purchase.number}</Link>
+                            canOpenPurchase && <Link href={`/purchases/${po.purchase.id}`}>Open purchase #{po.purchase.number}</Link>
                           ) : (
                             <StatusButton id={po.id} to="OPEN" />
                           )}

@@ -30,7 +30,7 @@ const customerSchema = z.object({
 
 export async function createCustomer(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requirePermApi("customers"); // staff can add customers
+    const user = await requirePermApi("customerEdit");
     const parsed = customerSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
 
@@ -61,7 +61,7 @@ const editSchema = z.object({
 
 export async function updateCustomer(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requirePermApi("customers");
+    const user = await requirePermApi("customerEdit");
     const parsed = editSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const d = parsed.data;
@@ -92,7 +92,7 @@ export async function updateCustomer(formData: FormData): Promise<ActionResult> 
 // history (and your ledger) would be broken.
 export async function deleteCustomer(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requireOwnerApi();
+    await requirePermApi("customerDelete");
     const customerId = String(formData.get("customerId") ?? "");
     if (!customerId) return { ok: false, error: "Missing customer" };
 
@@ -124,7 +124,7 @@ export async function deleteCustomer(formData: FormData): Promise<ActionResult> 
 // Bring a hidden customer back.
 export async function restoreCustomer(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requireOwnerApi();
+    await requirePermApi("customerDelete");
     const customerId = String(formData.get("customerId") ?? "");
     if (!customerId) return { ok: false, error: "Missing customer" };
     await prisma.customer.update({ where: { id: customerId }, data: { active: true } });
@@ -172,7 +172,7 @@ const paymentSchema = z.object({
 // against a bill is an advance, which settles the oldest bills on its own.
 export async function recordCustomerPayment(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requirePermApi("customers");
+    const user = await requirePermApi("customerPay");
     const parsed = paymentSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const { customerId, amountRs, method, note, chequeNumber, chequeBank, confirmOverpay } = parsed.data;
@@ -267,11 +267,11 @@ export async function recordCustomerPayment(formData: FormData): Promise<ActionR
 }, (error) => ({ ok: false, error }));
 }
 
-// Undo a lump-sum payment entered by mistake (owner only) — the money goes back
+// Undo a lump-sum payment entered by mistake (Reverse payments) — the money goes back
 // out of its account and the customer owes it again. See reverseCustomerPaymentTx.
 export async function reverseCustomerPayment(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireOwnerApi();
+    const user = await requirePermApi("customerReverse");
     const paymentId = String(formData.get("paymentId") ?? "");
     if (!paymentId) return { ok: false, error: "Payment not found" };
     const reason = String(formData.get("reason") ?? "").trim();
@@ -303,15 +303,16 @@ const unlinkSchema = z.object({
 });
 
 // Take one bill off a payment (client request 2026-12-08). "Keep as advance"
-// only moves which bill the money settles, so any login may do it. "Reduce"
-// reverses the payment and re-enters it smaller (money goes back out), so it is
-// owner only, like reversing a payment. See removeBillFromPaymentTx.
+// only moves which bill the money settles, so anyone who takes payments may do
+// it. "Reduce" reverses the payment and re-enters it smaller (money goes back
+// out), so it needs Reverse payments too. See removeBillFromPaymentTx.
 export async function removeBillFromPayment(input: unknown): Promise<ActionResult> {
   return safeAction(async () => {
     const parsed = unlinkSchema.safeParse(input);
     if (!parsed.success) return { ok: false, error: "Invalid request." };
     const { allocationId, mode } = parsed.data;
-    const user = mode === "REDUCE" ? await requireOwnerApi() : await requirePermApi("customers");
+    const user = await requirePermApi("customerPay");
+    if (mode === "REDUCE") await requirePermApi("customerReverse");
 
     const result = await prisma.$transaction(
       (tx) => removeBillFromPaymentTx(tx, allocationId, mode, { userId: user.id }),
@@ -351,10 +352,10 @@ const linkSchema = z.object({
 
 // Put a payment's advance against a bill (client request 2026-12-09): for money
 // saved without ticking a bill. Only the link is added, no money moves and the
-// payment keeps its date, so anyone with Customers access may do it. See addBillToPaymentTx.
+// payment keeps its date, so anyone who takes payments may do it. See addBillToPaymentTx.
 export async function addBillToPayment(input: unknown): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requirePermApi("customers");
+    const user = await requirePermApi("customerPay");
     const parsed = linkSchema.safeParse(input);
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid request." };
     const { paymentId, invoiceId, amountRs } = parsed.data;

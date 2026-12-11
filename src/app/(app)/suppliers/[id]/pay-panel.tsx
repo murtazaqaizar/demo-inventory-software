@@ -29,11 +29,13 @@ export function LinkedPurchaseRow({
   allocationId,
   purchaseNo,
   amountPaisa,
+  canRemove,
   canReduce,
 }: {
   allocationId: string;
   purchaseNo: number;
   amountPaisa: number;
+  canRemove: boolean;
   canReduce: boolean;
 }) {
   return (
@@ -41,6 +43,7 @@ export function LinkedPurchaseRow({
       allocationId={allocationId}
       label={`Purchase #${purchaseNo}`}
       amountPaisa={amountPaisa}
+      canRemove={canRemove}
       canReduce={canReduce}
       remove={removePurchaseFromSupplierPayment}
     />

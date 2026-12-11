@@ -65,6 +65,7 @@ export default async function SupplierStatementPage({ params }: { params: Promis
   const charged = entries.filter((e) => e.direction === "CHARGE").reduce((s, e) => s + e.amountPaisa, 0);
   const paidTotal = charged - payable;
   const payments = entries.filter((e) => e.direction === "PAYMENT").reverse();
+  const canPay = can(user.access, "supplierPay");
   const canReduce = can(user.access, "cashBank");
   const openPurchases = purchases
     .filter((p) => p.owingPaisa > 0)
@@ -77,9 +78,11 @@ export default async function SupplierStatementPage({ params }: { params: Promis
         description={[supplier.phone, "Supplier statement"].filter(Boolean).join(" · ")}
         action={
           <div className="no-print flex flex-wrap gap-2.5">
-            <Link href={`/suppliers/${supplier.id}/edit`}>
-              <Button variant="secondary">Edit supplier</Button>
-            </Link>
+            {can(user.access, "supplierEdit") && (
+              <Link href={`/suppliers/${supplier.id}/edit`}>
+                <Button variant="secondary">Edit supplier</Button>
+              </Link>
+            )}
             <PrintButton label="Print / PDF" />
           </div>
         }
@@ -209,6 +212,7 @@ export default async function SupplierStatementPage({ params }: { params: Promis
                                   allocationId={a.id}
                                   purchaseNo={a.purchase.number}
                                   amountPaisa={a.amountPaisa}
+                                  canRemove={canPay}
                                   canReduce={canReduce}
                                 />
                               </li>
@@ -237,7 +241,7 @@ export default async function SupplierStatementPage({ params }: { params: Promis
             </p>
             {payable < 0 && <p className="mt-1 text-[13px] text-ink-muted">Paid in advance</p>}
           </RailBlock>
-          {supplier.active && (
+          {supplier.active && canPay && (
             <RailBlock title="Pay supplier">
               <PaySupplier supplierId={supplier.id} purchases={openPurchases} />
             </RailBlock>

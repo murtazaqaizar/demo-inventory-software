@@ -9,7 +9,7 @@ export default async function EditCustomerPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const user = await requirePage("customers");
+  const user = await requirePage("customerEdit");
   const { id } = await params;
 
   const customer = await prisma.customer.findUnique({ where: { id } });

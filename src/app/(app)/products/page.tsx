@@ -51,8 +51,12 @@ export default async function ProductsPage({
   // Cost columns: the owner, or staff with "See cost prices & profit".
   const seeCost = can(user.access, "costs");
   const seeLedger = can(user.access, "stockLedger");
-  // Import and delete stay owner-only.
-  const owner = user.role === "OWNER";
+  // The switches inside Products / Stock.
+  const canEdit = can(user.access, "productEdit");
+  const canStock = can(user.access, "productStock");
+  const canDelete = can(user.access, "productDelete");
+  const canImport = can(user.access, "productImport");
+  const hasMenu = seeLedger || canEdit || canDelete;
   const sp = await searchParams;
   const page = Math.max(1, parseInt(sp.page ?? "1", 10) || 1);
 
@@ -153,14 +157,16 @@ export default async function ProductsPage({
         description="Catalogue with sizes & variants, live stock levels and low-stock alerts."
         action={
           <div className="flex flex-wrap gap-2.5">
-            {owner && (
+            {canImport && (
               <Link href="/products/import">
                 <Button variant="secondary">Import from Excel</Button>
               </Link>
             )}
-            <Link href="/products/new">
-              <Button>+ New product</Button>
-            </Link>
+            {canEdit && (
+              <Link href="/products/new">
+                <Button>+ New product</Button>
+              </Link>
+            )}
           </div>
         }
       />
@@ -251,7 +257,7 @@ export default async function ProductsPage({
                   <th className={thClass}>Product</th>
                   <th className={thNumClass}>{picked ? `In ${picked.name}` : "Stock"}</th>
                   {seeCost && <th className={thNumClass}>Avg cost</th>}
-                  <th className={thClass}>Adjust</th>
+                  {canStock && <th className={thClass}>Adjust</th>}
                   <th className={thClass} />
                 </tr>
               </thead>
@@ -314,23 +320,27 @@ export default async function ProductsPage({
                           {formatPKR(p.latestCostPaisa)}
                         </td>
                       )}
-                      <td className={tdClass} data-label="Adjust">
-                        {hasColors ? (
-                          <span className="text-[13px] text-ink-muted">Per color below</span>
-                        ) : (
-                          <StockAdjuster productId={p.id} unit={unit} locations={locations} defaultLocationId={picked?.id} />
+                      {canStock && (
+                        <td className={tdClass} data-label="Adjust">
+                          {hasColors ? (
+                            <span className="text-[13px] text-ink-muted">Per color below</span>
+                          ) : (
+                            <StockAdjuster productId={p.id} unit={unit} locations={locations} defaultLocationId={picked?.id} />
+                          )}
+                        </td>
+                      )}
+                      <td className={`${tdClass} text-right`} data-label={hasMenu ? "Actions" : undefined}>
+                        {hasMenu && (
+                          <RowMenu>
+                            {seeLedger && (
+                              <Link href={`/products/${p.id}/ledger${picked ? `?location=${picked.id}` : ""}`}>Stock ledger</Link>
+                            )}
+                            {canEdit && <Link href={`/products/${p.id}/edit`}>Edit product</Link>}
+                            {canDelete && (
+                              <DeleteButton action={deleteProduct} hidden={{ productId: p.id }} />
+                            )}
+                          </RowMenu>
                         )}
-                      </td>
-                      <td className={`${tdClass} text-right`} data-label="Actions">
-                        <RowMenu>
-                          {seeLedger && (
-                            <Link href={`/products/${p.id}/ledger${picked ? `?location=${picked.id}` : ""}`}>Stock ledger</Link>
-                          )}
-                          <Link href={`/products/${p.id}/edit`}>Edit product</Link>
-                          {owner && (
-                            <DeleteButton action={deleteProduct} hidden={{ productId: p.id }} />
-                          )}
-                        </RowMenu>
                       </td>
                     </tr>
                     {colors.map((c) => (
@@ -352,9 +362,11 @@ export default async function ProductsPage({
                           )}
                         </td>
                         {seeCost && <td className={tdClass} />}
-                        <td className={tdClass} data-label="Adjust">
-                          <StockAdjuster productId={p.id} colorId={c.id} unit={unit} locations={locations} defaultLocationId={picked?.id} />
-                        </td>
+                        {canStock && (
+                          <td className={tdClass} data-label="Adjust">
+                            <StockAdjuster productId={p.id} colorId={c.id} unit={unit} locations={locations} defaultLocationId={picked?.id} />
+                          </td>
+                        )}
                         <td className={tdClass} />
                       </tr>
                     ))}

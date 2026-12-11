@@ -13,9 +13,9 @@ import { PurchaseBuilder } from "../../../purchases/new/purchase-builder";
 // Receiving a purchase order (client request 2026-12-08): the purchase form,
 // filled from the order. Saving makes a real purchase — stock in, and paid from
 // cash/bank or posted to the supplier — and marks the order received.
-// Needs the Purchases switch, because it shows costs and moves money.
+// Needs Purchases + Add purchases, because it shows costs and moves money.
 export default async function ReceivePurchaseOrderPage({ params }: { params: Promise<{ id: string }> }) {
-  await requirePage("purchases");
+  await requirePage("purchaseAdd");
   const { id } = await params;
 
   const po = await prisma.purchaseOrder.findUnique({

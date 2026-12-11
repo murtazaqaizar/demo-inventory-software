@@ -66,9 +66,11 @@ export default async function ProductLedgerPage({
         description={[product.code, locationName, period].filter(Boolean).join(" · ")}
         action={
           <div className="no-print flex flex-wrap gap-2.5">
-            <Link href={`/products/${product.id}/edit`}>
-              <Button variant="secondary">Edit product</Button>
-            </Link>
+            {can(user.access, "productEdit") && (
+              <Link href={`/products/${product.id}/edit`}>
+                <Button variant="secondary">Edit product</Button>
+              </Link>
+            )}
             <PrintButton label="Print / PDF" />
           </div>
         }

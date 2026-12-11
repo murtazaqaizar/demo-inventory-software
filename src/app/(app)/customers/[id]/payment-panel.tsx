@@ -31,12 +31,14 @@ export function LinkedBillRow({
   allocationId,
   billNo,
   amountPaisa,
+  canRemove,
   canReduce,
   reduceNote,
 }: {
   allocationId: string;
   billNo: number;
   amountPaisa: number;
+  canRemove: boolean;
   canReduce: boolean;
   reduceNote?: string;
 }) {
@@ -45,6 +47,7 @@ export function LinkedBillRow({
       allocationId={allocationId}
       label={`Bill #${billNo}`}
       amountPaisa={amountPaisa}
+      canRemove={canRemove}
       canReduce={canReduce}
       reduceNote={reduceNote}
       remove={removeBillFromPayment}
@@ -52,6 +55,16 @@ export function LinkedBillRow({
   );
 }
 
-export function AdvanceBillRow({ paymentId, advancePaisa, bills }: { paymentId: string; advancePaisa: number; bills: OpenDoc[] }) {
-  return <AdvanceRow paymentId={paymentId} advancePaisa={advancePaisa} docs={bills} docWord="bill" link={addBillToPayment} />;
+export function AdvanceBillRow({
+  canLink,
+  paymentId,
+  advancePaisa,
+  bills,
+}: {
+  canLink: boolean;
+  paymentId: string;
+  advancePaisa: number;
+  bills: OpenDoc[];
+}) {
+  return <AdvanceRow canLink={canLink} paymentId={paymentId} advancePaisa={advancePaisa} docs={bills} docWord="bill" link={addBillToPayment} />;
 }

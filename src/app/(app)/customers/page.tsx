@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { getCustomerBalances, getTotalReceivable } from "@/lib/customers";
 import { formatPKR } from "@/lib/money";
 import {
@@ -30,6 +31,9 @@ export default async function CustomersPage({
   searchParams: Promise<{ q?: string; page?: string; show?: string }>;
 }) {
   const user = await requirePage("customers");
+  const canEdit = can(user.access, "customerEdit");
+  const canPay = can(user.access, "customerPay");
+  const canDelete = can(user.access, "customerDelete");
   const sp = await searchParams;
   const page = Math.max(1, parseInt(sp.page ?? "1", 10) || 1);
   const showHidden = sp.show === "hidden";
@@ -74,14 +78,16 @@ export default async function CustomersPage({
         }
       />
 
-      <div className="mb-6">
-        <AddCustomer canSetOpening={user.role === "OWNER"} />
-      </div>
+      {canEdit && (
+        <div className="mb-6">
+          <AddCustomer canSetOpening={user.role === "OWNER"} />
+        </div>
+      )}
 
       {showHidden && (
         <p className="mb-4 max-w-[72ch] text-[15px] text-ink-muted">
-          These customers were hidden (they had bills). Their history is intact. Restore any
-          of them below.
+          These customers were hidden (they had bills). Their history is intact.
+          {canDelete && " Restore any of them below."}
         </p>
       )}
 
@@ -105,7 +111,7 @@ export default async function CustomersPage({
                   <th className={thClass}>Phone</th>
                   <th className={thNumClass}>Balance (owes)</th>
                   <th className={thClass}>Status</th>
-                  <th className={thClass}>Record payment</th>
+                  {canPay && <th className={thClass}>Record payment</th>}
                   <th className={thClass} />
                 </tr>
               </thead>
@@ -152,20 +158,20 @@ export default async function CustomersPage({
                           <Badge tone="green">Settled</Badge>
                         )}
                       </td>
-                      <td className={tdClass} data-label="Payment">
-                        <CustomerPayment customerId={c.id} />
-                      </td>
+                      {canPay && (
+                        <td className={tdClass} data-label="Payment">
+                          <CustomerPayment customerId={c.id} />
+                        </td>
+                      )}
                       <td className={`${tdClass} text-right`} data-label="Actions">
                         <RowMenu>
                           <Link href={`/customers/${c.id}`}>Open ledger</Link>
                           {showHidden ? (
-                            user.role === "OWNER" && (
-                              <RestoreCustomer customerId={c.id} />
-                            )
+                            canDelete && <RestoreCustomer customerId={c.id} />
                           ) : (
                             <>
-                              <Link href={`/customers/${c.id}/edit`}>Edit customer</Link>
-                              {user.role === "OWNER" && (
+                              {canEdit && <Link href={`/customers/${c.id}/edit`}>Edit customer</Link>}
+                              {canDelete && (
                                 <DeleteButton
                                   action={deleteCustomer}
                                   hidden={{ customerId: c.id }}
@@ -190,7 +196,7 @@ export default async function CustomersPage({
                   </td>
                   <td
                     className="border-t border-line-strong bg-surface-alt px-4 py-3 font-mono font-semibold text-ink" data-label="Total receivable"
-                    colSpan={4}
+                    colSpan={canPay ? 4 : 3}
                   >
                     {formatPKR(totalReceivable)}
                   </td>

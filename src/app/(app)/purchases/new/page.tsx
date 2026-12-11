@@ -6,7 +6,7 @@ import { PageHeader } from "@/components/ui";
 import { PurchaseBuilder } from "./purchase-builder";
 
 export default async function NewPurchasePage() {
-  await requirePage("purchases");
+  await requirePage("purchaseAdd");
 
   const [products, suppliers] = await Promise.all([
     prisma.product.findMany({ where: { active: true }, include: PRODUCT_INCLUDE, orderBy: { code: "asc" } }),

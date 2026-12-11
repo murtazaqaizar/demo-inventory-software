@@ -6,7 +6,7 @@ import { ProductForm } from "./product-form";
 
 export default async function NewProductPage() {
   const [user, categories, brands, colors, locations] = await Promise.all([
-    requirePage("products"),
+    requirePage("productEdit"),
     listCategories(),
     listBrands(),
     listColors(),
@@ -17,6 +17,7 @@ export default async function NewProductPage() {
       <PageHeader title="New product" description="Add a product with its brand, model, size and units." />
       <ProductForm
         canSeeCost={can(user.access, "costs")}
+        canSetStock={can(user.access, "productStock")}
         categories={categories}
         brands={brands}
         colors={colors}

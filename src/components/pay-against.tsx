@@ -232,6 +232,7 @@ export function LinkedDocRow({
   allocationId,
   label,
   amountPaisa,
+  canRemove,
   canReduce,
   reduceNote,
   remove,
@@ -239,6 +240,8 @@ export function LinkedDocRow({
   allocationId: string;
   label: string;
   amountPaisa: number;
+  /** May take it off the payment at all; without it the row is only shown. */
+  canRemove: boolean;
   canReduce: boolean;
   /** Why "Reduce" is missing, or what it does. */
   reduceNote?: string;
@@ -267,7 +270,7 @@ export function LinkedDocRow({
         <span>{label}</span>
         <span className="flex items-baseline gap-3">
           <span className="font-mono text-ink-muted">{formatPKR(amountPaisa)}</span>
-          {!open && (
+          {canRemove && !open && (
             <button type="button" className="text-[13px] text-ink-muted underline hover:text-bad" onClick={() => setOpen(true)}>
               Remove
             </button>
@@ -306,12 +309,15 @@ export function LinkedDocRow({
 // against bill": ties it to a document the customer still owes on (client
 // request 2026-12-09). No money moves and the payment keeps its date.
 export function AdvanceRow({
+  canLink,
   paymentId,
   advancePaisa,
   docs,
   docWord,
   link,
 }: {
+  /** May put it against a document; without it the row is only shown. */
+  canLink: boolean;
   paymentId: string;
   advancePaisa: number;
   /** Documents that can take money: what each owes before any advance. */
@@ -348,7 +354,7 @@ export function AdvanceRow({
         <span>Advance (not against a {docWord})</span>
         <span className="flex items-baseline gap-3">
           <span className="font-mono">{formatPKR(advancePaisa)}</span>
-          {!open && docs.length > 0 && (
+          {canLink && !open && docs.length > 0 && (
             <button type="button" className="text-[13px] underline hover:text-ink" onClick={() => setOpen(true)}>
               Put against {docWord}
             </button>

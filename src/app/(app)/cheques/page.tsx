@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { formatPKR } from "@/lib/money";
 import {
   Badge,
@@ -25,7 +26,9 @@ export default async function ChequesPage({
 }: {
   searchParams: Promise<{ group?: string }>;
 }) {
-  await requirePage("cheques");
+  const user = await requirePage("cheques");
+  const canAdd = can(user.access, "chequeAdd");
+  const canSetStatus = can(user.access, "chequeStatus");
 
   const sp = await searchParams;
   const group = sp.group === "month" ? "month" : "status";
@@ -59,9 +62,11 @@ export default async function ChequesPage({
         description="Track every cheque — received and issued — through pending → cleared / bounced. Clearing a cheque moves money in/out of the bank."
       />
 
-      <div className="mb-6">
-        <AddCheque />
-      </div>
+      {canAdd && (
+        <div className="mb-6">
+          <AddCheque />
+        </div>
+      )}
 
       {cheques.length === 0 ? (
         <Panel>
@@ -90,7 +95,7 @@ export default async function ChequesPage({
                   <th className={thClass}>Party</th>
                   <th className={thClass}>{group === "month" ? "Status" : "Date"}</th>
                   <th className={thNumClass}>Amount</th>
-                  <th className={thClass}>Action</th>
+                  {canSetStatus && <th className={thClass}>Action</th>}
                 </tr>
               </thead>
               <tbody>
@@ -101,7 +106,7 @@ export default async function ChequesPage({
                       key={g.key}
                       label={g.key}
                       labelSpan={4}
-                      aggregateSpan={3}
+                      aggregateSpan={canSetStatus ? 3 : 2}
                       aggregate={
                         <>
                           {g.items.length} cheque{g.items.length > 1 ? "s" : ""} ·{" "}
@@ -139,13 +144,15 @@ export default async function ChequesPage({
                           <td className={`${tdNumClass} font-medium`} data-label="Amount">
                             {formatPKR(c.amountPaisa)}
                           </td>
-                          <td className={tdClass} data-label="Action">
-                            {c.status === "PENDING" ? (
-                              <ChequeStatusButtons chequeId={c.id} direction={c.direction} />
-                            ) : (
-                              <span className="text-ink-faint">—</span>
-                            )}
-                          </td>
+                          {canSetStatus && (
+                            <td className={tdClass} data-label="Action">
+                              {c.status === "PENDING" ? (
+                                <ChequeStatusButtons chequeId={c.id} direction={c.direction} />
+                              ) : (
+                                <span className="text-ink-faint">—</span>
+                              )}
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </GroupRow>

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { PRODUCT_BRAND, PRODUCT_UNIT } from "@/lib/products";
 import { productDetails } from "@/lib/product-label";
 import { formatQtyTotals, formatQtyUnit, lineAmount, unitOf } from "@/lib/qty";
@@ -27,7 +28,7 @@ export default async function PurchaseDetailPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requirePage("purchases"); // money side: owner, or staff ticked for it
+  const user = await requirePage("purchases"); // money side: owner, or staff ticked for it
   const { id } = await params;
 
   const purchase = await prisma.purchase.findUnique({
@@ -93,7 +94,7 @@ export default async function PurchaseDetailPage({
             <Link href="/purchases">
               <Button variant="secondary">← All purchases</Button>
             </Link>
-            {purchase.status === "ACTIVE" && isToday(purchase.createdAt) && (
+            {can(user.access, "purchaseEdit") && purchase.status === "ACTIVE" && isToday(purchase.createdAt) && (
               <Link href={`/purchases/${purchase.id}/edit`}>
                 <Button>Edit</Button>
               </Link>
@@ -108,9 +109,11 @@ export default async function PurchaseDetailPage({
           the record is kept for history.
         </p>
       ) : (
-        <div className="mb-4">
-          <VoidPurchase purchaseId={purchase.id} number={purchase.number} noStock={purchase.noStock} />
-        </div>
+        can(user.access, "purchaseVoid") && (
+          <div className="mb-4">
+            <VoidPurchase purchaseId={purchase.id} number={purchase.number} noStock={purchase.noStock} />
+          </div>
+        )
       )}
 
       <div className="mb-6 flex flex-wrap gap-2">
@@ -150,12 +153,18 @@ export default async function PurchaseDetailPage({
             {purchase.items.map((it) => (
               <tr key={it.id}>
                 <td className="h-11 px-4 py-3" data-label="Product">
-                  <Link
-                    href={`/products/${it.productId}/edit`}
-                    className="font-medium text-ink underline-offset-2 hover:underline"
-                  >
-                    {it.product.code} — {it.product.name}
-                  </Link>
+                  {can(user.access, "productEdit") ? (
+                    <Link
+                      href={`/products/${it.productId}/edit`}
+                      className="font-medium text-ink underline-offset-2 hover:underline"
+                    >
+                      {it.product.code} — {it.product.name}
+                    </Link>
+                  ) : (
+                    <span className="font-medium text-ink">
+                      {it.product.code} — {it.product.name}
+                    </span>
+                  )}
                   {productDetails(it.product, it.color?.name) && (
                     <span className="text-ink-muted"> {productDetails(it.product, it.color?.name)}</span>
                   )}

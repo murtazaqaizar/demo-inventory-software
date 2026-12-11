@@ -9,7 +9,7 @@ export default async function EditSupplierPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requirePage("suppliers"); // money side: owner, or staff ticked for it
+  await requirePage("supplierEdit"); // money side: owner, or staff ticked for it
   const { id } = await params;
 
   const supplier = await prisma.supplier.findUnique({ where: { id } });

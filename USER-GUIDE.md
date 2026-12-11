@@ -102,6 +102,23 @@ and **See cost prices & profit**. Press **Save permissions**.
 The five work only while **Billing** is ticked. A new staff login starts with Billing, Make
 bills and Edit bills. Every void and re-issue is recorded in the Activity log with the person's name.
 
+**The same for the other pages.** These pages also have ticks under them. With only the page
+ticked, the person can look but not change anything.
+
+| Page | Ticks under it |
+|---|---|
+| **Products / Stock** | Add and edit products · Change stock · Delete products · Import products |
+| **Purchases** | Add purchases · Edit purchases · Void purchases |
+| **Customer Credit** | Add and edit customers · Take payments · Reverse payments · Delete customers |
+| **Suppliers** | Add and edit suppliers · Pay suppliers · Delete suppliers |
+| **Cheques** | Add cheques · Mark cleared or bounced |
+| **Cash & Bank** | Drawings and transfers · Adjust balances |
+| **Expenses** | Add expenses · Void expenses · Manage heads |
+
+A new staff login starts with Add and edit products, Change stock, Add and edit customers and
+Take payments. Receiving a purchase order into stock needs **Add purchases**. A customer's
+opening udhaar and credit limit are always owner-only.
+
 - An unticked page disappears from that person's menu, and the system refuses it even if they
   type its address.
 - It takes effect on their next click; they don't need to log out.

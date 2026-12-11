@@ -123,7 +123,7 @@ async function lineUnitError(items: { productId: string; qty: number; colorId?: 
 
 export async function createPurchase(input: unknown): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requirePermApi("purchases"); // money side: owner, or staff ticked for it
+    const user = await requirePermApi("purchaseAdd"); // also covers receiving a purchase order
     const parsed = purchaseSchema.safeParse(input);
     if (!parsed.success) {
       return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
@@ -204,7 +204,7 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
 // so stock, landed cost and the payable all end up matching the corrected entry.
 export async function updatePurchase(input: unknown): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requirePermApi("purchases");
+    const user = await requirePermApi("purchaseEdit");
     const parsed = editPurchaseSchema.safeParse(input);
     if (!parsed.success) {
       return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
@@ -300,7 +300,7 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
 // deleted. Refused when those goods are already sold, or the books are closed.
 export async function voidPurchase(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requirePermApi("purchases");
+    const user = await requirePermApi("purchaseVoid");
     const purchaseId = String(formData.get("purchaseId") ?? "");
     const reason = String(formData.get("reason") ?? "").trim();
     if (!purchaseId) return { ok: false, error: "Missing purchase" };

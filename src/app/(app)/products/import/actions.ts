@@ -14,7 +14,7 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { safeAction } from "@/lib/action-errors";
-import { requireOwnerApi } from "@/lib/guards";
+import { requirePermApi } from "@/lib/guards";
 import { audit } from "@/lib/audit";
 import { planImport, MAX_ROWS, type ImportPlan, type Sheet } from "@/lib/product-import";
 import { applyImport, checkUndo, loadCatalog, undoImport, type ImportResult, type UndoBlocker } from "@/lib/product-import-db";
@@ -45,7 +45,7 @@ function parseSheet(input: unknown): Sheet | null {
 
 export async function previewImport(input: unknown): Promise<PreviewResult> {
   return safeAction(async (): Promise<PreviewResult> => {
-    await requireOwnerApi();
+    await requirePermApi("productImport");
     const sheet = parseSheet(input);
     if (!sheet) return { ok: false, error: "That file couldn't be read. Save it again as .xlsx or .csv and retry." };
     return { ok: true, plan: planImport(sheet, await loadCatalog()) };
@@ -54,7 +54,7 @@ export async function previewImport(input: unknown): Promise<PreviewResult> {
 
 export async function runImport(input: unknown, fileName: unknown): Promise<RunResult> {
   return safeAction(async (): Promise<RunResult> => {
-    const user = await requireOwnerApi();
+    const user = await requirePermApi("productImport");
     const sheet = parseSheet(input);
     if (!sheet) return { ok: false, error: "That file couldn't be read. Save it again as .xlsx or .csv and retry." };
     const name = typeof fileName === "string" && fileName.trim() ? fileName.trim().slice(0, 200) : "(unnamed file)";
@@ -108,7 +108,7 @@ const importIdSchema = z.string().min(1).max(64);
 /** Can it be undone? Saves nothing — lets the page say why not before anyone clicks. */
 export async function checkUndoAction(importId: unknown): Promise<UndoActionResult> {
   return safeAction(async (): Promise<UndoActionResult> => {
-    await requireOwnerApi();
+    await requirePermApi("productImport");
     const id = importIdSchema.safeParse(importId);
     if (!id.success) return { ok: false, error: "Unknown import." };
     const check = await checkUndo(id.data);
@@ -120,7 +120,7 @@ export async function checkUndoAction(importId: unknown): Promise<UndoActionResu
 
 export async function undoImportAction(importId: unknown): Promise<UndoActionResult> {
   return safeAction(async (): Promise<UndoActionResult> => {
-    const user = await requireOwnerApi();
+    const user = await requirePermApi("productImport");
     const id = importIdSchema.safeParse(importId);
     if (!id.success) return { ok: false, error: "Unknown import." };
 

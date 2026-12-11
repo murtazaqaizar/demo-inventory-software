@@ -29,6 +29,7 @@ export type ProductInitial = {
 
 export function ProductForm({
   canSeeCost,
+  canSetStock = true,
   categories,
   brands,
   colors,
@@ -36,6 +37,8 @@ export function ProductForm({
   locations = [],
 }: {
   canSeeCost: boolean;
+  /** Opening stock boxes: only with "Change stock" ticked. */
+  canSetStock?: boolean;
   categories: CategoryOption[];
   brands: BrandOption[];
   colors: ColorOption[];
@@ -217,6 +220,7 @@ export function ProductForm({
             {/* Opening stock: a row per color (one row without colors) × a box per
                 location (client C). With only Shop it's one box per color, as before.
                 Field names come from openingField() so the server reads the same ones. */}
+            {canSetStock && (
             <div className={multiLoc ? "sm:col-span-2" : ""}>
               <fieldset className="space-y-2">
                 <legend className="mb-1.5 block text-[13px] font-medium text-ink-muted">
@@ -274,6 +278,7 @@ export function ProductForm({
                 </p>
               )}
             </div>
+            )}
             {canSeeCost && (
               <div>
                 <Label htmlFor="initialCostRs">Cost per {per} (Rs)</Label>

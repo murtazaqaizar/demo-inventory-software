@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { getAccountBalances } from "@/lib/money-accounts";
 import { formatPKR } from "@/lib/money";
 import {
@@ -46,7 +47,9 @@ export default async function CashBankPage({
 }: {
   searchParams: Promise<{ account?: string; q?: string; from?: string; to?: string; page?: string }>;
 }) {
-  await requirePage("cashBank");
+  const user = await requirePage("cashBank");
+  const canMove = can(user.access, "cashMove");
+  const canAdjust = can(user.access, "cashAdjust");
   const sp = await searchParams;
   const page = Math.max(1, parseInt(sp.page ?? "1", 10) || 1);
 
@@ -102,11 +105,15 @@ export default async function CashBankPage({
 
       <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
         <div className="min-w-0 flex-1">
-          <div className="mb-6">
-            <CashForms
-              accounts={accounts.map((a) => ({ id: a.id, name: a.name, kind: a.kind }))}
-            />
-          </div>
+          {(canMove || canAdjust) && (
+            <div className="mb-6">
+              <CashForms
+                accounts={accounts.map((a) => ({ id: a.id, name: a.name, kind: a.kind }))}
+                canMove={canMove}
+                canAdjust={canAdjust}
+              />
+            </div>
+          )}
 
           <Panel>
             <PanelHeader title={account ? `${account.name} statement` : "Money movements"} />

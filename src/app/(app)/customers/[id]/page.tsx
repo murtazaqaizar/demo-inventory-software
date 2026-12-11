@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { docTitle } from "@/lib/doc-title";
 import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { formatPKR } from "@/lib/money";
 import { buildStatement } from "@/lib/statement";
 import { ReversePayment } from "../customer-forms";
@@ -41,7 +42,8 @@ export default async function CustomerStatementPage({
   searchParams: Promise<{ from?: string; to?: string; voided?: string }>;
 }) {
   const user = await requirePage("customers");
-  const owner = user.role === "OWNER";
+  const canPay = can(user.access, "customerPay");
+  const canReverse = can(user.access, "customerReverse");
   const { id } = await params;
   const { from, to, voided } = await searchParams;
   // The user's choice: voided bills are left off the statement unless ticked.
@@ -88,9 +90,11 @@ export default async function CustomerStatementPage({
         description={[customer.phone, periodLabel].filter(Boolean).join(" · ")}
         action={
           <div className="no-print flex flex-wrap gap-2.5">
-            <Link href={`/customers/${customer.id}/edit`}>
-              <Button variant="secondary">Edit customer</Button>
-            </Link>
+            {can(user.access, "customerEdit") && (
+              <Link href={`/customers/${customer.id}/edit`}>
+                <Button variant="secondary">Edit customer</Button>
+              </Link>
+            )}
             <PrintButton label="Print / PDF" />
           </div>
         }
@@ -226,7 +230,7 @@ export default async function CustomerStatementPage({
                       {r.note}
                     </span>
                   )}
-                  {owner && r.paymentId && (
+                  {canReverse && r.paymentId && (
                     <span className="ml-2">
                       <ReversePayment paymentId={r.paymentId} label={`${r.kind} of ${formatPKR(r.credit)}`} />
                     </span>
@@ -278,12 +282,13 @@ export default async function CustomerStatementPage({
                                   allocationId={a.id}
                                   billNo={a.invoice.number}
                                   amountPaisa={a.amountPaisa}
-                                  canReduce={owner && isCash}
+                                  canRemove={canPay}
+                                  canReduce={canReverse && isCash}
                                   reduceNote={
                                     !isCash
                                       ? "A cheque can't be split. Keep it as advance, or reverse the whole payment."
-                                      : !owner
-                                        ? "Reducing a payment is for the owner."
+                                      : !canReverse
+                                        ? "Reducing a payment needs the Reverse payments permission."
                                         : "Reduce reverses this payment and records it again today without this bill."
                                   }
                                 />
@@ -291,7 +296,7 @@ export default async function CustomerStatementPage({
                             ))}
                             {p.amountPaisa > linked && (
                               <li>
-                                <AdvanceBillRow paymentId={p.id} advancePaisa={p.amountPaisa - linked} bills={linkableBills} />
+                                <AdvanceBillRow canLink={canPay} paymentId={p.id} advancePaisa={p.amountPaisa - linked} bills={linkableBills} />
                               </li>
                             )}
                           </ul>
@@ -330,7 +335,7 @@ export default async function CustomerStatementPage({
             </div>
           </RailBlock>
 
-          {!customer.isCashCustomer && (
+          {!customer.isCashCustomer && canPay && (
             <RailBlock title="Receive payment">
               <ReceivePayment customerId={customer.id} bills={openBills} />
             </RailBlock>

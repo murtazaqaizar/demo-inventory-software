@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listLocations } from "@/lib/products";
 import { fromMilli } from "@/lib/qty";
@@ -15,7 +16,7 @@ export default async function EditPurchasePage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requirePage("purchases");
+  const user = await requirePage("purchaseEdit");
   const { id } = await params;
 
   const purchase = await prisma.purchase.findUnique({
@@ -81,6 +82,7 @@ export default async function EditPurchasePage({
         }}
       />
 
+      {can(user.access, "purchaseVoid") && (
       <Panel className="mt-6 max-w-2xl border-bad/30 p-6">
         <h2 className="text-sm font-semibold text-bad">Danger zone</h2>
         <p className="mt-1 mb-3 text-sm text-ink-muted">
@@ -89,6 +91,7 @@ export default async function EditPurchasePage({
         </p>
         <VoidPurchase purchaseId={purchase.id} number={purchase.number} noStock={purchase.noStock} />
       </Panel>
+      )}
     </div>
   );
 }

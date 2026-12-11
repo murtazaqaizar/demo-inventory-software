@@ -22,7 +22,7 @@ const chequeSchema = z.object({
 
 export async function createCheque(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requirePermApi("cheques");
+    await requirePermApi("chequeAdd");
     const parsed = chequeSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const d = parsed.data;
@@ -54,7 +54,7 @@ const statusSchema = z.object({
 // bank account (received = inflow, issued = outflow). BOUNCE moves nothing.
 export async function setChequeStatus(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requirePermApi("cheques");
+    await requirePermApi("chequeStatus");
     const parsed = statusSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: "Invalid input" };
     const { chequeId, status, destination } = parsed.data;

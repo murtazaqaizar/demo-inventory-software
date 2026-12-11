@@ -85,7 +85,7 @@ export function CustomerPayment({ customerId }: { customerId: string }) {
   );
 }
 
-// Owner-only "Reverse" link on a payment row of the customer statement. Asks for
+// "Reverse" link (Reverse payments ticked) on a payment row of the customer statement. Asks for
 // a second click before doing it, since the customer will owe the money again.
 export function ReversePayment({ paymentId, label }: { paymentId: string; label: string }) {
   const [sure, setSure] = useState(false);

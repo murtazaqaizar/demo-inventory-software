@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
-import { requireOwnerPage } from "@/lib/guards";
+import { requirePage } from "@/lib/guards";
 import { Button, PageHeader } from "@/components/ui";
 import type { ShopLists } from "@/lib/sheet-file";
 import { recentImports } from "@/lib/product-import-db";
@@ -13,9 +13,10 @@ import type { RecentImport } from "./recent-imports";
 // so this gives runImport up to 60 s on Vercel.
 export const maxDuration = 60;
 
-// Owner only: the page redirects staff; the actions themselves also refuse them.
+// Only with Import products ticked: the page redirects others, and the actions
+// themselves also refuse them.
 export default async function ImportProductsPage() {
-  await requireOwnerPage();
+  await requirePage("productImport");
 
   // The shop's lists, for the template's "Your lists" sheet; and the last imports, to undo.
   const [units, categories, brands, colors, imports, locations] = await Promise.all([

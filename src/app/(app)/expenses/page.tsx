@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
+import { can } from "@/lib/permissions";
 import { formatPKR } from "@/lib/money";
 import {
   EmptyState,
@@ -23,7 +24,10 @@ export default async function ExpensesPage({
 }: {
   searchParams: Promise<{ group?: string }>;
 }) {
-  await requirePage("expenses");
+  const user = await requirePage("expenses");
+  const canAdd = can(user.access, "expenseAdd");
+  const canVoid = can(user.access, "expenseVoid");
+  const canManageHeads = can(user.access, "expenseHeads");
 
   const sp = await searchParams;
   const group = sp.group === "cat" ? "cat" : "month";
@@ -65,9 +69,16 @@ export default async function ExpensesPage({
         description="Running costs — electricity, water, labour, transport, salaries — so profit reflects the full cost of the business."
       />
 
-      <div className="mb-6">
-        <ExpenseForm heads={heads} accounts={accounts.map((a) => ({ id: a.id, name: a.name, kind: a.kind }))} />
-      </div>
+      {(canAdd || canManageHeads) && (
+        <div className="mb-6">
+          <ExpenseForm
+            heads={heads}
+            accounts={accounts.map((a) => ({ id: a.id, name: a.name, kind: a.kind }))}
+            canAdd={canAdd}
+            canManageHeads={canManageHeads}
+          />
+        </div>
+      )}
 
       {expenses.length === 0 ? (
         <Panel>
@@ -143,7 +154,7 @@ export default async function ExpensesPage({
                             {formatPKR(e.amountPaisa)}
                           </td>
                           <td className={`${tdNumClass} whitespace-nowrap`} data-label="">
-                            {!e.voidedAt && <VoidExpense expenseId={e.id} />}
+                            {canVoid && !e.voidedAt && <VoidExpense expenseId={e.id} />}
                           </td>
                         </tr>
                       ))}

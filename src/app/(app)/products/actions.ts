@@ -7,7 +7,7 @@ import { safeAction } from "@/lib/action-errors";
 import { PRODUCT_BRAND, PRODUCT_INCLUDE, UNIT_FIELDS, listLocations, nextProductCode } from "@/lib/products";
 import { readOpenings } from "@/lib/opening-stock";
 import { productLabel } from "@/lib/product-label";
-import { requireOwnerApi, requirePermApi } from "@/lib/guards";
+import { requirePermApi } from "@/lib/guards";
 import { can } from "@/lib/permissions";
 import { rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
@@ -110,7 +110,7 @@ function clean(s: string | undefined) {
 
 export async function createProduct(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requirePermApi("products"); // staff may add products/stock
+    const user = await requirePermApi("productEdit");
     const parsed = productSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) {
       return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
@@ -128,6 +128,10 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
       ...o,
       qtyMilli: toMilli(o.text),
     }));
+    // Opening stock is a stock count, so it needs the same switch as Adjust.
+    if (openings.some((o) => o.qtyMilli !== 0) && !can(user.access, "productStock")) {
+      return { ok: false, error: "You can't enter stock. Leave the opening stock at 0, or ask the owner." };
+    }
     for (const o of openings) {
       const e = qtyError(o.qtyMilli, unit, { allowZero: true });
       if (e) return { ok: false, error: `Opening stock${locations.length > 1 ? ` in ${locationName.get(o.locationId)}` : ""}: ${e}` };
@@ -193,7 +197,7 @@ const movementSchema = z.object({
 //  - ADJUST: manual correction → signed qty
 export async function recordMovement(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requirePermApi("products");
+    const user = await requirePermApi("productStock");
     const parsed = movementSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: "Invalid input" };
     const { productId, colorId: rawColorId, kind, qty, reason, locationId } = parsed.data;
@@ -262,7 +266,7 @@ const editSchema = z.object({
 
 export async function updateProduct(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requirePermApi("products");
+    const user = await requirePermApi("productEdit");
     const parsed = editSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
     const d = parsed.data;
@@ -354,7 +358,7 @@ export async function updateProduct(formData: FormData): Promise<ActionResult> {
 // bills, purchases and profit history stay intact.
 export async function deleteProduct(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    const user = await requireOwnerApi();
+    const user = await requirePermApi("productDelete");
     const productId = String(formData.get("productId") ?? "");
     if (!productId) return { ok: false, error: "Missing product" };
 

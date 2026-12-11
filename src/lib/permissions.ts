@@ -21,17 +21,38 @@ export const PERMISSIONS = [
   { key: "quotations", label: "Quotations", group: "Sell" },
   { key: "returns", label: "Returns", group: "Sell" },
   { key: "purchaseOrders", label: "Purchase Orders", group: "Sell" },
-  { key: "products", label: "Products / Stock", group: "Stock", hint: "Product list, add and edit products, stock counts" },
+  { key: "products", label: "Products / Stock", group: "Stock", hint: "See the product list and stock levels" },
+  { key: "productEdit", label: "Add and edit products", group: "Stock", hint: "New products, and changes to their details" },
+  { key: "productStock", label: "Change stock", group: "Stock", hint: "Returns in, samples out, adjustments and opening stock" },
+  { key: "productDelete", label: "Delete products", group: "Stock", hint: "A product with history is hidden instead" },
+  { key: "productImport", label: "Import products", group: "Stock", hint: "Add many products from Excel, with their stock, and undo an import" },
   { key: "stockLedger", label: "Stock ledger", group: "Stock", hint: "In / out history by brand, model or product" },
   { key: "transfers", label: "Transfers", group: "Stock" },
   { key: "categories", label: "Categories & colors", group: "Stock" },
-  { key: "purchases", label: "Purchases", group: "Stock", hint: "Shows purchase costs" },
-  { key: "customers", label: "Customer Credit", group: "Money", hint: "Customer list, statements and payments received" },
+  { key: "purchases", label: "Purchases", group: "Stock", hint: "See purchases and their costs" },
+  { key: "purchaseAdd", label: "Add purchases", group: "Stock", hint: "New purchases, and receiving a purchase order into stock" },
+  { key: "purchaseEdit", label: "Edit purchases", group: "Stock", hint: "Only on the day the purchase was entered" },
+  { key: "purchaseVoid", label: "Void purchases", group: "Stock", hint: "Cancel a purchase: its stock and money are reversed" },
+  { key: "customers", label: "Customer Credit", group: "Money", hint: "See the customer list, balances and statements" },
+  { key: "customerEdit", label: "Add and edit customers", group: "Money", hint: "Names and phone numbers; opening udhaar and credit limit stay with the owner" },
+  { key: "customerPay", label: "Take payments", group: "Money", hint: "Record money received, and choose which bills it is for" },
+  { key: "customerReverse", label: "Reverse payments", group: "Money", hint: "Undo a payment: the customer owes it again" },
+  { key: "customerDelete", label: "Delete customers", group: "Money", hint: "A customer with bills is hidden instead; also brings them back" },
   { key: "aging", label: "Who owes me", group: "Money" },
-  { key: "suppliers", label: "Suppliers (Payables)", group: "Money" },
-  { key: "cheques", label: "Cheques", group: "Money" },
-  { key: "cashBank", label: "Cash & Bank", group: "Money" },
-  { key: "expenses", label: "Expenses", group: "Money" },
+  { key: "suppliers", label: "Suppliers (Payables)", group: "Money", hint: "See suppliers, what you owe and their statements" },
+  { key: "supplierEdit", label: "Add and edit suppliers", group: "Money", hint: "New suppliers, and changes to their details" },
+  { key: "supplierPay", label: "Pay suppliers", group: "Money", hint: "Record payments, and choose which purchases they are for" },
+  { key: "supplierDelete", label: "Delete suppliers", group: "Money", hint: "A supplier with history is hidden instead; also brings them back" },
+  { key: "cheques", label: "Cheques", group: "Money", hint: "See the cheque list" },
+  { key: "chequeAdd", label: "Add cheques", group: "Money", hint: "Record a cheque received or issued" },
+  { key: "chequeStatus", label: "Mark cleared or bounced", group: "Money", hint: "Clearing a cheque moves the money in or out" },
+  { key: "cashBank", label: "Cash & Bank", group: "Money", hint: "See balances and every money movement" },
+  { key: "cashMove", label: "Drawings and transfers", group: "Money", hint: "Owner withdrawals, and moving money between cash and bank" },
+  { key: "cashAdjust", label: "Adjust balances", group: "Money", hint: "Opening balances and corrections" },
+  { key: "expenses", label: "Expenses", group: "Money", hint: "See the expense list" },
+  { key: "expenseAdd", label: "Add expenses", group: "Money", hint: "Record an expense: the money leaves the account" },
+  { key: "expenseVoid", label: "Void expenses", group: "Money", hint: "Cancel an expense: the money goes back" },
+  { key: "expenseHeads", label: "Manage heads", group: "Money", hint: "Add and remove your own expense heads" },
   { key: "reports", label: "Reports", group: "Money", hint: "Sales, profit, income statement and Excel exports" },
   { key: "costs", label: "See cost prices & profit", group: "Money", hint: "Cost columns on products and the stock ledger" },
 ] as const;
@@ -42,7 +63,9 @@ export const PERMISSION_KEYS: Permission[] = PERMISSIONS.map((p) => p.key);
 
 /**
  * Switches inside a page (client request 2026-12-11: "they choose what things
- * in billing they can give"). Each one counts only while its page is on too.
+ * in billing they can give", then the same for the other pages). Each one
+ * counts only while its page is on too. Keep each one listed straight after its
+ * page in PERMISSIONS: the form on /users indents it there.
  */
 export const NEEDS: Partial<Record<Permission, Permission>> = {
   billMake: "billing",
@@ -50,13 +73,35 @@ export const NEEDS: Partial<Record<Permission, Permission>> = {
   billVoid: "billing",
   billReissue: "billing",
   oldBills: "billing",
+  productEdit: "products",
+  productStock: "products",
+  productDelete: "products",
+  productImport: "products",
+  purchaseAdd: "purchases",
+  purchaseEdit: "purchases",
+  purchaseVoid: "purchases",
+  customerEdit: "customers",
+  customerPay: "customers",
+  customerReverse: "customers",
+  customerDelete: "customers",
+  supplierEdit: "suppliers",
+  supplierPay: "suppliers",
+  supplierDelete: "suppliers",
+  chequeAdd: "cheques",
+  chequeStatus: "cheques",
+  cashMove: "cashBank",
+  cashAdjust: "cashBank",
+  expenseAdd: "expenses",
+  expenseVoid: "expenses",
+  expenseHeads: "expenses",
 };
 
 /**
  * What a new staff login gets, and what existing staff were given when
  * permissions arrived: exactly the pages staff could open before (migration
- * 21_staff_permissions writes the same list; 29_billing_permissions adds the
- * two bill switches, which used to be part of Billing). Keep them in step.
+ * 21_staff_permissions writes the same list; 29_billing_permissions and
+ * 30_page_permissions add the switches inside each page, for whoever could
+ * already do that job). Keep them in step.
  */
 export const DEFAULT_STAFF_PERMISSIONS: Permission[] = [
   "billing",
@@ -66,10 +111,14 @@ export const DEFAULT_STAFF_PERMISSIONS: Permission[] = [
   "returns",
   "purchaseOrders",
   "products",
+  "productEdit",
+  "productStock",
   "stockLedger",
   "transfers",
   "categories",
   "customers",
+  "customerEdit",
+  "customerPay",
 ];
 
 export function isPermission(v: string): v is Permission {

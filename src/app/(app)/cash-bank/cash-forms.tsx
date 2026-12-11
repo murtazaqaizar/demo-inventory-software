@@ -6,7 +6,16 @@ import { Button, Panel, Input, Label, Select, numInputClass } from "@/components
 
 type Acct = { id: string; name: string; kind: string };
 
-export function CashForms({ accounts }: { accounts: Acct[] }) {
+export function CashForms({
+  accounts,
+  canMove,
+  canAdjust,
+}: {
+  accounts: Acct[];
+  /** "Drawings and transfers" / "Adjust balances" ticked for this login. */
+  canMove: boolean;
+  canAdjust: boolean;
+}) {
   const [drawState, drawAction, drawPending] = useActionState(
     async (_p: ActionResult, fd: FormData) => recordDrawing(fd),
     { ok: false }
@@ -27,7 +36,9 @@ export function CashForms({ accounts }: { accounts: Acct[] }) {
   ));
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+    <div className={`grid grid-cols-1 gap-4 ${canMove && canAdjust ? "lg:grid-cols-3" : "lg:grid-cols-2"}`}>
+      {canMove && (
+      <>
       <Panel pad>
         <h2 className="mb-3 font-semibold text-ink">Owner withdrawal (drawing)</h2>
         <form action={drawAction} className="space-y-3">
@@ -68,7 +79,10 @@ export function CashForms({ accounts }: { accounts: Acct[] }) {
           {xferState.error && <p className="text-[13px] text-bad">{xferState.error}</p>}
         </form>
       </Panel>
+      </>
+      )}
 
+      {canAdjust && (
       <Panel pad>
         <h2 className="mb-3 font-semibold text-ink">Opening / adjust</h2>
         <form action={adjAction} className="space-y-3">
@@ -87,6 +101,7 @@ export function CashForms({ accounts }: { accounts: Acct[] }) {
           {adjState.error && <p className="text-[13px] text-bad">{adjState.error}</p>}
         </form>
       </Panel>
+      )}
     </div>
   );
 }
