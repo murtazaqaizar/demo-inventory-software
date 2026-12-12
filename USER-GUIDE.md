@@ -450,8 +450,17 @@ When a customer pays, find their row, type the **amount** in the small box, choo
 **Cash / Online / Cheque**, and tap **Pay**. Their balance drops immediately, and cash or
 bank goes up.
 
-> Payments are recorded as a **lump sum against the balance** — you don't have to match the
-> money to particular bills. This is how you asked for it to work.
+On the customer's statement, **Receive payment** also lets you tick **which bills** the money
+is for. Money not ticked against a bill is an advance and settles the oldest bills first, so
+you never have to tick anything if you don't want to.
+
+**Which payment came against a bill?** Open the bill (Billing → **Print invoice**). Under the
+bill, **Payments received against this bill** lists what was paid when the bill was made, each
+later payment ticked against it (date, Cash / Online / Cheque, amount), and any part settled
+from an advance or a return. The last line says **Still owing** or **Fully paid**. This list is
+on screen only; the printed bill keeps showing the totals. The statement's **Payments
+received** list shows the same thing the other way round: each payment and the bills it went
+against.
 
 ### Customer statement
 Tap **View** on a customer to open their statement. It shows the opening balance, every
@@ -600,9 +609,15 @@ glance which products to push and which to rethink.
   share of the total. Products with no brand are one row (**No brand**), typed-in bill lines
   another (**Custom items**).
 - **By party**: the same figures for each customer.
+- **Bill by bill**: every bill in the period — bill number, date, party, quantity, sales,
+  returns and net sales (plus cost and profit). Pick a **Brand** to see only that brand's lines
+  on each bill, and a **Party** to see only their bills. A return made against a bill comes off
+  that bill; a return not against any bill is its own row.
 
-Click a brand to see **which parties bought it**; click a party to see **which brands they
-bought**. The **Brand** and **Party** boxes do the same from the form. Cost, profit and margin
+Click a brand to see **which parties bought it**, or the small **bills** link next to it to see
+**every bill with that brand**. On a brand's party list, click a party to see **their bills for
+that brand**. Without a brand chosen, clicking a party shows **which brands they bought**. Click
+a bill number to open the bill. The **Brand** and **Party** boxes do the same from the form. Cost, profit and margin
 columns show only to logins allowed to **See cost prices & profit**.
 
 Returns come off in the period they were made. Voided bills, record-only old bills and free
@@ -663,7 +678,6 @@ If a password is forgotten, the Owner can simply set a new one here.
 These were agreed as out of scope, so there are no surprises:
 
 - **No tax / FBR / NTN invoicing** — this is for your own internal tracking.
-- **No bill-by-bill udhaar matching** — payments are lump sums against the balance.
 - **No aging reports or credit limits** — no "how old is this debt" breakdown, no automatic blocking.
 - **No barcode scanning** — product codes are generated and picked on screen.
 - **No advance orders or quotations** — billing and delivery happen together.

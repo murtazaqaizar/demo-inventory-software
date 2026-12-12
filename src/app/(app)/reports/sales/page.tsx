@@ -1,7 +1,9 @@
 // Sales by brand / by party (client request 2026-12-12: "brand wise sale and
 // which party"). Pick a period, then see each brand's sales, or each party's.
 // A brand's name opens the party view for that brand (who bought it), and a
-// party's name opens the brand view for that party (what they bought).
+// party's name opens the brand view for that party (what they bought) — or,
+// with a brand chosen, that party's bills for the brand. "Bill by bill" lists
+// each bill (number, date, party) with the same columns.
 // Same figures as the income statement on /reports.
 
 import Link from "next/link";
@@ -38,7 +40,8 @@ export default async function SalesReportPage({
   const user = await requirePage("reports");
   const showCost = can(user.access, "costs");
   const sp = await searchParams;
-  const view: SalesView = sp.by === "party" ? "party" : "brand";
+  const view: SalesView = sp.by === "party" ? "party" : sp.by === "bill" ? "bill" : "brand";
+  const byBill = view === "bill";
 
   // Default period: this month so far.
   const now = new Date();
@@ -67,7 +70,7 @@ export default async function SalesReportPage({
     return `/reports/sales?${q}`;
   };
 
-  const title = view === "brand" ? "Sales by Brand" : "Sales by Party";
+  const title = view === "brand" ? "Sales by Brand" : view === "party" ? "Sales by Party" : "Sales Bill by Bill";
   const filters = [brand && `Brand: ${brandName(brand)}`, customer && `Party: ${customer.name}`].filter(Boolean).join(" · ");
   const share = (p: number) => (totals.netPaisa > 0 ? `${((p / totals.netPaisa) * 100).toFixed(1)}%` : "—");
   const margin = (profit: number, net: number) => (net > 0 ? `${((profit / net) * 100).toFixed(1)}%` : "—");
@@ -99,12 +102,19 @@ export default async function SalesReportPage({
 
       <div className="no-print mb-4">
         <Panel>
-          <form method="get" className="flex flex-wrap items-end gap-2.5 px-4 py-4 md:px-6">
+          {/* Keyed on the filters: the drill-down links navigate in place, and an
+              uncontrolled form would keep showing the previous choices. */}
+          <form
+            key={`${view}|${fromValue}|${toValue}|${brand}|${customer?.id ?? ""}`}
+            method="get"
+            className="flex flex-wrap items-end gap-2.5 px-4 py-4 md:px-6"
+          >
             <div>
               <Label htmlFor="by">Show</Label>
               <Select id="by" name="by" defaultValue={view} className="w-auto">
                 <option value="brand">By brand</option>
                 <option value="party">By party</option>
+                <option value="bill">Bill by bill</option>
               </Select>
             </div>
             <div>
@@ -163,7 +173,11 @@ export default async function SalesReportPage({
               {filters && ` · ${filters}`}
             </p>
             <p className="text-xs text-ink-muted">
-              {rows.length} {view === "brand" ? (rows.length === 1 ? "brand" : "brands") : rows.length === 1 ? "party" : "parties"} ·{" "}
+              {!byBill && (
+                <>
+                  {rows.length} {view === "brand" ? (rows.length === 1 ? "brand" : "brands") : rows.length === 1 ? "party" : "parties"} ·{" "}
+                </>
+              )}
               {totals.bills} bill{totals.bills === 1 ? "" : "s"} · Net sales {formatPKR(totals.netPaisa)}
             </p>
           </div>
@@ -172,13 +186,23 @@ export default async function SalesReportPage({
           <table className="w-full border-collapse text-[11px]">
             <thead>
               <tr className="text-left">
-                <th className={th}>{view === "brand" ? "Brand" : "Party"}</th>
-                <th className={`${th} text-right`}>Bills</th>
+                {byBill ? (
+                  <>
+                    <th className={th}>Bill</th>
+                    <th className={th}>Date</th>
+                    <th className={th}>Party</th>
+                  </>
+                ) : (
+                  <>
+                    <th className={th}>{view === "brand" ? "Brand" : "Party"}</th>
+                    <th className={`${th} text-right`}>Bills</th>
+                  </>
+                )}
                 <th className={`${th} text-right`}>Qty</th>
                 <th className={`${th} text-right`}>Sales (Rs)</th>
                 <th className={`${th} text-right`}>Returns (Rs)</th>
                 <th className={`${th} text-right`}>Net sales (Rs)</th>
-                <th className={`${th} text-right`}>Share</th>
+                {!byBill && <th className={`${th} text-right`}>Share</th>}
                 {showCost && (
                   <>
                     <th className={`${th} text-right`}>Cost (Rs)</th>
@@ -191,25 +215,69 @@ export default async function SalesReportPage({
             <tbody>
               {rows.map((r) => (
                 <tr key={r.key} className="break-inside-avoid">
-                  <td className={td}>
-                    <Link
-                      href={
-                        view === "brand"
-                          ? link({ by: "party", brand: r.key, customer: customer?.id })
-                          : link({ by: "brand", customer: r.key, brand: brand || undefined })
-                      }
-                      className="hover:underline"
-                      title={view === "brand" ? "Which parties bought this brand" : "Which brands this party bought"}
-                    >
-                      {r.name}
-                    </Link>
-                  </td>
-                  <td className={num}>{r.bills}</td>
+                  {byBill ? (
+                    <>
+                      <td className={`${td} whitespace-nowrap`}>
+                        {r.billId ? (
+                          <Link href={`/billing/${r.billId}/print`} className="font-mono hover:underline" title="Open this bill">
+                            {r.name}
+                          </Link>
+                        ) : (
+                          <span title="A return not made against a bill">{r.name}</span>
+                        )}
+                        {r.date && r.date < from && <span className="text-ink-muted"> *</span>}
+                      </td>
+                      <td className={`${td} whitespace-nowrap`}>{r.date ? day(r.date) : "—"}</td>
+                      <td className={td}>
+                        <Link
+                          href={link({ by: "bill", customer: r.partyId ?? undefined, brand: brand || undefined })}
+                          className="hover:underline"
+                          title="Only this party's bills"
+                        >
+                          {r.partyName}
+                        </Link>
+                      </td>
+                    </>
+                  ) : (
+                    <>
+                      <td className={td}>
+                        <Link
+                          href={
+                            view === "brand"
+                              ? link({ by: "party", brand: r.key, customer: customer?.id })
+                              : brand
+                                ? link({ by: "bill", customer: r.key, brand })
+                                : link({ by: "brand", customer: r.key })
+                          }
+                          className="hover:underline"
+                          title={
+                            view === "brand"
+                              ? "Which parties bought this brand"
+                              : brand
+                                ? "This party's bills for this brand"
+                                : "Which brands this party bought"
+                          }
+                        >
+                          {r.name}
+                        </Link>
+                        {view === "brand" && (
+                          <Link
+                            href={link({ by: "bill", brand: r.key, customer: customer?.id })}
+                            className="no-print ml-1.5 text-accent hover:underline"
+                            title="Every bill with this brand"
+                          >
+                            bills
+                          </Link>
+                        )}
+                      </td>
+                      <td className={num}>{r.bills}</td>
+                    </>
+                  )}
                   <td className={qtyCell}>{qtyLines(r.qty)}</td>
                   <td className={num}>{rs(r.salesPaisa)}</td>
                   <td className={num}>{r.returnsPaisa ? rs(r.returnsPaisa) : "—"}</td>
                   <td className={`${num} font-semibold`}>{rs(r.netPaisa)}</td>
-                  <td className={num}>{share(r.netPaisa)}</td>
+                  {!byBill && <td className={num}>{share(r.netPaisa)}</td>}
                   {showCost && (
                     <>
                       <td className={num}>{rs(r.cogsPaisa)}</td>
@@ -222,13 +290,21 @@ export default async function SalesReportPage({
             </tbody>
             <tfoot>
               <tr className="font-bold">
-                <td className={`${td} text-[12px]`}>Total</td>
-                <td className={num}>{totals.bills}</td>
+                {byBill ? (
+                  <td className={`${td} text-[12px]`} colSpan={3}>
+                    Total · {totals.bills} bill{totals.bills === 1 ? "" : "s"}
+                  </td>
+                ) : (
+                  <>
+                    <td className={`${td} text-[12px]`}>Total</td>
+                    <td className={num}>{totals.bills}</td>
+                  </>
+                )}
                 <td className={qtyCell}>{qtyLines(totals.qty)}</td>
                 <td className={num}>{rs(totals.salesPaisa)}</td>
                 <td className={num}>{totals.returnsPaisa ? rs(totals.returnsPaisa) : "—"}</td>
                 <td className={`${num} text-[12px]`}>{rs(totals.netPaisa)}</td>
-                <td className={num}>{totals.netPaisa > 0 ? "100%" : "—"}</td>
+                {!byBill && <td className={num}>{totals.netPaisa > 0 ? "100%" : "—"}</td>}
                 {showCost && (
                   <>
                     <td className={num}>{rs(totals.cogsPaisa)}</td>
@@ -243,8 +319,14 @@ export default async function SalesReportPage({
 
           <p className="mt-2 text-[11px] text-ink-muted">
             {view === "brand"
-              ? "Bills: bills with that brand on them (one bill can hold several brands, so these don't add up to the total)."
-              : "Click a party to see the brands they bought; on the brand view, click a brand to see who bought it."}
+              ? "Bills: bills with that brand on them (one bill can hold several brands, so these don't add up to the total). Click a brand to see who bought it, or \u201cbills\u201d for each bill."
+              : view === "party"
+                ? brand
+                  ? "Click a party to see their bills for this brand."
+                  : "Click a party to see the brands they bought; on the brand view, click a brand to see who bought it."
+                : `Each bill's lines${brand ? " for this brand" : ""} only; returns made against a bill come off that bill.${
+                    rows.some((r) => r.date && r.date < from) ? " * Bill from before this period: only its return falls in the period." : ""
+                  }`}
             {" "}Qty adds only within a unit.
           </p>
 

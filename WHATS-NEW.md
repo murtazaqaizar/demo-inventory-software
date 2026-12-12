@@ -3,6 +3,18 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Brand sales bill by bill, and payments on each bill (2026-12-12)
+
+- **Sales by brand** now goes down to the bills: click the **bills** link next to a brand, or
+  a party on the brand's party list, to see each bill — number, date, party, quantity, sales,
+  returns, net, and profit for logins that may see costs. **Show → Bill by bill** does the same
+  for every bill. The total always matches the brand's row.
+- Each bill now lists **Payments received against this bill** under it: paid at billing, each
+  later payment ticked against it, and anything settled from an advance or a return, then
+  **Still owing** or **Fully paid**. On screen only; the printed bill is unchanged.
+- Fixed: after clicking a brand or party in the sales report, the filter boxes kept showing the
+  old choices.
+
 ## Sales by brand and by party (2026-12-12)
 
 - **Reports → Print → Sales by brand / Sales by party**: pick dates and see each brand's sales,

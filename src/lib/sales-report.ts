@@ -1,6 +1,8 @@
 // Sales by brand and by party (client request 2026-12-12: "brand wise sale and
 // which party"). One pair of grouped queries gives every (party, brand, unit)
 // cell for the period; the page then rolls them up whichever way it is viewed.
+// The "bill" view (client request 2026-12-12: "for this brand, bill-number-wise,
+// which party") splits the same cells per bill, so its totals match the others.
 //
 // Same rules as the income statement (src/lib/reports.ts), so the two always
 // agree: only ACTIVE bills (voided and record-only old bills count nowhere),
@@ -19,11 +21,18 @@ export const CUSTOM_ITEMS = "custom";
 export const NO_BRAND_LABEL = "No brand";
 export const CUSTOM_ITEMS_LABEL = "Custom items (not from stock)";
 
-export type SalesView = "brand" | "party";
+export type SalesView = "brand" | "party" | "bill";
 
 export type SalesRow = {
-  key: string; // brandId / NO_BRAND / CUSTOM_ITEMS, or customerId
+  key: string; // brandId / NO_BRAND / CUSTOM_ITEMS, customerId, or (bill view) invoiceId / "cn:"+creditNoteId
   name: string;
+  // Bill view only (null otherwise): the bill, or a return not made against a bill.
+  billId: string | null;
+  billNo: number | null;
+  returnNo: number | null; // set for a return with no bill
+  date: Date | null; // the bill's date (or the return's, with no bill)
+  partyId: string | null;
+  partyName: string | null;
   bills: number; // bills in the period with at least one counted line
   qty: { qtyMilli: number; unit: string }[]; // per unit; units never add across
   salesPaisa: number;
@@ -42,6 +51,11 @@ type Cell = {
   qty: number | string;
   amount: number | string;
   cogs: number | string;
+  docKey: string | null;
+  billId: string | null;
+  billNo: number | null;
+  returnNo: number | null;
+  docDate: Date | null;
 };
 
 type CountRow = { key: string | null; bills: number | string };
@@ -65,6 +79,17 @@ export async function getSalesReport(opts: {
   const billFilters = Prisma.sql`
     ${opts.brand ? Prisma.sql`AND ${billBrand} = ${opts.brand}` : Prisma.empty}
     ${opts.customerId ? Prisma.sql`AND i."customerId" = ${opts.customerId}` : Prisma.empty}`;
+  const byBill = view === "bill";
+  // Bill view: one row per bill. A return made against a bill joins that bill's
+  // row (even when the bill is from before the period); a return with no bill
+  // gets its own row.
+  const billDoc = byBill
+    ? Prisma.sql`i."id" AS "docKey", i."id" AS "billId", i."number" AS "billNo", NULL::int AS "returnNo", i."date" AS "docDate"`
+    : Prisma.sql`NULL::text AS "docKey", NULL::text AS "billId", NULL::int AS "billNo", NULL::int AS "returnNo", NULL::timestamp AS "docDate"`;
+  const returnDoc = byBill
+    ? Prisma.sql`COALESCE(n."invoiceId", 'cn:' || n."id") AS "docKey", n."invoiceId" AS "billId", ri."number" AS "billNo",
+                 CASE WHEN n."invoiceId" IS NULL THEN n."number" END AS "returnNo", COALESCE(ri."date", n."date") AS "docDate"`
+    : Prisma.sql`NULL::text AS "docKey", NULL::text AS "billId", NULL::int AS "billNo", NULL::int AS "returnNo", NULL::timestamp AS "docDate"`;
   const returnFilters = Prisma.sql`
     ${opts.brand ? Prisma.sql`AND ${returnBrand} = ${opts.brand}` : Prisma.empty}
     ${opts.customerId ? Prisma.sql`AND n."customerId" = ${opts.customerId}` : Prisma.empty}`;
@@ -76,7 +101,8 @@ export async function getSalesReport(opts: {
              COALESCE(un."short", 'pcs') AS "unit",
              SUM(it."qtyMilli") AS "qty",
              SUM(ROUND(it."qtyMilli"::numeric * it."ratePaisa" / 1000)) AS "amount",
-             SUM(ROUND(it."qtyMilli"::numeric * it."unitCostPaisa" / 1000)) AS "cogs"
+             SUM(ROUND(it."qtyMilli"::numeric * it."unitCostPaisa" / 1000)) AS "cogs",
+             ${billDoc}
       FROM "InvoiceItem" it
       JOIN "Invoice" i ON i."id" = it."invoiceId"
       JOIN "Customer" cu ON cu."id" = i."customerId"
@@ -88,7 +114,7 @@ export async function getSalesReport(opts: {
         AND i."date" >= ${from} AND i."date" <= ${to}
         AND it."isSample" = false
         ${billFilters}
-      GROUP BY 1, 2, 3, 4, 5
+      GROUP BY 1, 2, 3, 4, 5, 9, 10, 11, 12, 13
     `,
     prisma.$queryRaw<Cell[]>`
       SELECT n."customerId", cu."name" AS "customerName",
@@ -96,9 +122,11 @@ export async function getSalesReport(opts: {
              COALESCE(un."short", 'pcs') AS "unit",
              SUM(ci."qtyMilli") AS "qty",
              SUM(ROUND(ci."qtyMilli"::numeric * ci."ratePaisa" / 1000)) AS "amount",
-             SUM(ROUND(ci."qtyMilli"::numeric * ci."unitCostPaisa" / 1000)) AS "cogs"
+             SUM(ROUND(ci."qtyMilli"::numeric * ci."unitCostPaisa" / 1000)) AS "cogs",
+             ${returnDoc}
       FROM "CreditNoteItem" ci
       JOIN "CreditNote" n ON n."id" = ci."creditNoteId"
+      LEFT JOIN "Invoice" ri ON ri."id" = n."invoiceId"
       JOIN "Customer" cu ON cu."id" = n."customerId"
       LEFT JOIN "Product" p ON p."id" = ci."productId"
       LEFT JOIN "Brand" b ON b."id" = p."brandId"
@@ -106,12 +134,12 @@ export async function getSalesReport(opts: {
       LEFT JOIN "Unit" un ON un."id" = c."unitId"
       WHERE n."date" >= ${from} AND n."date" <= ${to}
         ${returnFilters}
-      GROUP BY 1, 2, 3, 4, 5
+      GROUP BY 1, 2, 3, 4, 5, 9, 10, 11, 12, 13
     `,
     // A bill can hold several brands, so bill counts don't add up across
     // brands: count them per row of the chosen view, and once for the total.
     prisma.$queryRaw<CountRow[]>`
-      SELECT ${view === "brand" ? billBrand : Prisma.sql`i."customerId"`} AS "key",
+      SELECT ${view === "brand" ? billBrand : view === "party" ? Prisma.sql`i."customerId"` : Prisma.sql`i."id"`} AS "key",
              COUNT(DISTINCT i."id") AS "bills"
       FROM "InvoiceItem" it
       JOIN "Invoice" i ON i."id" = it."invoiceId"
@@ -125,7 +153,7 @@ export async function getSalesReport(opts: {
   ]);
 
   const empty = (key: string, name: string): SalesRow => ({
-    key, name, bills: 0, qty: [], salesPaisa: 0, returnsPaisa: 0, netPaisa: 0, cogsPaisa: 0, profitPaisa: 0,
+    key, name, billId: null, billNo: null, returnNo: null, date: null, partyId: null, partyName: null, bills: 0, qty: [], salesPaisa: 0, returnsPaisa: 0, netPaisa: 0, cogsPaisa: 0, profitPaisa: 0,
   });
   const brandLabel = (c: Cell) =>
     c.brandKey === CUSTOM_ITEMS ? CUSTOM_ITEMS_LABEL : c.brandKey === NO_BRAND ? NO_BRAND_LABEL : c.brandName;
@@ -138,10 +166,23 @@ export async function getSalesReport(opts: {
     else r.qty.push({ qtyMilli: milli, unit });
   };
   const apply = (c: Cell, sign: 1 | -1) => {
-    const key = view === "brand" ? c.brandKey : c.customerId;
-    const name = view === "brand" ? brandLabel(c) : c.customerName;
-    const row = byKey.get(key) ?? empty(key, name);
-    byKey.set(key, row);
+    const key = view === "brand" ? c.brandKey : view === "party" ? c.customerId : c.docKey!;
+    const name =
+      view === "brand" ? brandLabel(c) : view === "party" ? c.customerName : c.billNo !== null ? `#${c.billNo}` : `Return #${c.returnNo}`;
+    let row = byKey.get(key);
+    if (!row) {
+      row = empty(key, name);
+      if (byBill)
+        Object.assign(row, {
+          billId: c.billId,
+          billNo: c.billNo === null ? null : num(c.billNo),
+          returnNo: c.returnNo === null ? null : num(c.returnNo),
+          date: c.docDate,
+          partyId: c.customerId,
+          partyName: c.customerName,
+        });
+      byKey.set(key, row);
+    }
     for (const r of [row, totals]) {
       const amount = num(c.amount);
       if (sign === 1) r.salesPaisa += amount;
@@ -167,6 +208,11 @@ export async function getSalesReport(opts: {
 
   const rows = [...byKey.values()]
     .map((r) => ({ ...r, qty: r.qty.filter((q) => q.qtyMilli !== 0) }))
-    .sort((a, b) => b.netPaisa - a.netPaisa || a.name.localeCompare(b.name));
+    .sort(
+      byBill
+        ? // Bill by bill reads like the bill book: oldest first.
+          (a, b) => (a.date?.getTime() ?? 0) - (b.date?.getTime() ?? 0) || (a.billNo ?? 0) - (b.billNo ?? 0)
+        : (a, b) => b.netPaisa - a.netPaisa || a.name.localeCompare(b.name),
+    );
   return { rows, totals: { ...totals, qty: totals.qty.filter((q) => q.qtyMilli !== 0) } };
 }

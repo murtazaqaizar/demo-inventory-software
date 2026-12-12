@@ -43,6 +43,7 @@ type Line = {
   brand: string;
   unit: string;
   invoiceId: string | null; // null for return lines
+  doc: string; // bill-view row: the bill, or "cn:"+id for a return with no bill
   qty: number;
   amount: number;
   cogs: number;
@@ -57,7 +58,7 @@ async function plainLines(from: Date, to: Date): Promise<Line[]> {
     }),
     prisma.creditNote.findMany({
       where: { date: { gte: from, lte: to } },
-      select: { customerId: true, items: { select: { productId: true, qtyMilli: true, ratePaisa: true, unitCostPaisa: true, product: productSel } } },
+      select: { id: true, invoiceId: true, customerId: true, items: { select: { productId: true, qtyMilli: true, ratePaisa: true, unitCostPaisa: true, product: productSel } } },
     }),
   ]);
   const brandOf = (it: { productId: string | null; product: { brandId: string | null } | null }) =>
@@ -67,17 +68,17 @@ async function plainLines(from: Date, to: Date): Promise<Line[]> {
   for (const b of bills)
     for (const it of b.items)
       if (!it.isSample)
-        out.push({ customerId: b.customerId, brand: brandOf(it), unit: unitOf(it), invoiceId: b.id, qty: it.qtyMilli, amount: amt(it.qtyMilli, it.ratePaisa), cogs: amt(it.qtyMilli, it.unitCostPaisa), sign: 1 });
+        out.push({ customerId: b.customerId, brand: brandOf(it), unit: unitOf(it), invoiceId: b.id, doc: b.id, qty: it.qtyMilli, amount: amt(it.qtyMilli, it.ratePaisa), cogs: amt(it.qtyMilli, it.unitCostPaisa), sign: 1 });
   for (const n of returns)
     for (const it of n.items)
-      out.push({ customerId: n.customerId, brand: brandOf(it), unit: unitOf(it), invoiceId: null, qty: it.qtyMilli, amount: amt(it.qtyMilli, it.ratePaisa), cogs: amt(it.qtyMilli, it.unitCostPaisa), sign: -1 });
+      out.push({ customerId: n.customerId, brand: brandOf(it), unit: unitOf(it), invoiceId: null, doc: n.invoiceId ?? `cn:${n.id}`, qty: it.qtyMilli, amount: amt(it.qtyMilli, it.ratePaisa), cogs: amt(it.qtyMilli, it.unitCostPaisa), sign: -1 });
   return out;
 }
 
-function expected(lines: Line[], view: "brand" | "party" | "all") {
+function expected(lines: Line[], view: "brand" | "party" | "bill" | "all") {
   const rows = new Map<string, { bills: Set<string>; sales: number; returns: number; cogs: number; qty: Map<string, number> }>();
   for (const l of lines) {
-    const key = view === "brand" ? l.brand : view === "party" ? l.customerId : "all";
+    const key = view === "brand" ? l.brand : view === "party" ? l.customerId : view === "bill" ? l.doc : "all";
     const r = rows.get(key) ?? { bills: new Set<string>(), sales: 0, returns: 0, cogs: 0, qty: new Map<string, number>() };
     rows.set(key, r);
     if (l.invoiceId) r.bills.add(l.invoiceId);
@@ -120,7 +121,7 @@ for (const p of periods) {
   const brands = [...new Set(lines.map((l) => l.brand))];
   const parties = [...new Set(lines.map((l) => l.customerId))];
 
-  for (const view of ["brand", "party"] as const) {
+  for (const view of ["brand", "party", "bill"] as const) {
     const report = await getSalesReport({ from: p.from, to: p.to, view });
     const exp = expected(lines, view);
     eq(`${p.label} ${view}: row keys`, [...exp.keys()].sort(), report.rows.map((r) => r.key).sort());
@@ -140,6 +141,29 @@ for (const p of periods) {
       const e = expected(lines.filter((l) => l.customerId === c), "brand");
       for (const r of f.rows) eq(`${p.label} brand view, party ${c}: ${r.name}`, e.get(r.key), fromReport(r));
       eq(`${p.label} brand view, party ${c}: rows`, e.size, f.rows.length);
+    }
+
+    // Bill view: one brand, one party, and both (the client's "this brand,
+    // bill by bill, which party" question).
+    if (view === "bill") {
+      for (const b of brands.slice(0, 4)) {
+        const f = await getSalesReport({ from: p.from, to: p.to, view: "bill", brand: b });
+        const e = expected(lines.filter((l) => l.brand === b), "bill");
+        for (const r of f.rows) eq(`${p.label} bill view, brand ${b}: ${r.name}`, e.get(r.key), fromReport(r));
+        eq(`${p.label} bill view, brand ${b}: rows`, e.size, f.rows.length);
+        const brandTotal = (await getSalesReport({ from: p.from, to: p.to, view: "brand" })).rows.find((r) => r.key === b);
+        eq(`${p.label} bill view, brand ${b}: total = brand row`, brandTotal && fromReport(brandTotal), fromReport(f.totals));
+        const c = lines.find((l) => l.brand === b)?.customerId;
+        if (c) {
+          const g = await getSalesReport({ from: p.from, to: p.to, view: "bill", brand: b, customerId: c });
+          const e2 = expected(lines.filter((l) => l.brand === b && l.customerId === c), "bill");
+          for (const r of g.rows) {
+            eq(`${p.label} bill view, brand ${b}, party ${c}: ${r.name}`, e2.get(r.key), fromReport(r));
+            eq(`${p.label} bill view, brand ${b}, party ${c}: ${r.name} party`, c, r.partyId);
+          }
+          eq(`${p.label} bill view, brand ${b}, party ${c}: rows`, e2.size, g.rows.length);
+        }
+      }
     }
 
     // Must agree with the income statement on /reports.
