@@ -109,20 +109,27 @@ export default async function ReportsPage({
         </form>
       </Panel>
 
-      {/* Printable reports (client request 2026-12-10) */}
-      {can(user.access, "aging") && (
+      {/* Printable reports (client requests 2026-12-10, 2026-12-12) */}
       <Panel className="mb-6 p-4">
         <p className="mb-2 text-sm font-medium text-ink">Print</p>
         <div className="flex flex-wrap gap-2 text-sm">
-          <Link
-            href="/aging/bills"
-            className="rounded-control border border-line-strong px-3 py-1.5 text-ink-muted hover:bg-surface-alt"
-          >
-            Outstanding bills (party-wise, bill-wise)
-          </Link>
+          {[
+            { href: "/reports/sales?by=brand", label: "Sales by brand", show: true },
+            { href: "/reports/sales?by=party", label: "Sales by party", show: true },
+            { href: "/aging/bills", label: "Outstanding bills (party-wise, bill-wise)", show: can(user.access, "aging") },
+          ]
+            .filter((x) => x.show)
+            .map((x) => (
+              <Link
+                key={x.href}
+                href={x.href}
+                className="rounded-control border border-line-strong px-3 py-1.5 text-ink-muted hover:bg-surface-alt"
+              >
+                {x.label}
+              </Link>
+            ))}
         </div>
       </Panel>
-      )}
 
       {/* Exports (improvement 9) */}
       <Panel className="mb-6 p-4">

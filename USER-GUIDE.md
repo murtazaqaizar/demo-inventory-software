@@ -593,6 +593,23 @@ A table showing, for every product sold in that period: pieces sold, revenue, co
 **profit** (green = making money, red = losing money). Sorted best-first, so you can see at a
 glance which products to push and which to rethink.
 
+### Sales by brand / Sales by party
+**Reports → Print → Sales by brand** (or **Sales by party**). Pick the dates, then choose:
+
+- **By brand**: how much each brand sold — bills, quantity, sales, returns, net sales and its
+  share of the total. Products with no brand are one row (**No brand**), typed-in bill lines
+  another (**Custom items**).
+- **By party**: the same figures for each customer.
+
+Click a brand to see **which parties bought it**; click a party to see **which brands they
+bought**. The **Brand** and **Party** boxes do the same from the form. Cost, profit and margin
+columns show only to logins allowed to **See cost prices & profit**.
+
+Returns come off in the period they were made. Voided bills, record-only old bills and free
+samples don't count, so net sales here always equal **Sales** on the income statement for the
+same period. One bill can hold several brands, so the brand rows' bill counts don't add up to
+the total. **Print / PDF** prints it on your letterhead.
+
 ### Stock summary
 How many active products you have, how many are low, and the list of low-stock items. With more
 than one stock location, a small table shows the stock and its value **in each location**; the
