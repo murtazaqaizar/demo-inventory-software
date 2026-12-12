@@ -3,6 +3,16 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Line amounts and a discount on the bill (2026-12-12)
+
+- The bill form now shows each line's **Amount** (Qty × Rate) as you type.
+- New **Discount %** box under the items, on bills and quotations. It takes that percent off
+  the whole bill and the **Bill total** updates straight away. Udhaar, the customer's balance,
+  the dashboard and the reports all use the total after discount.
+- The printed bill and quotation show **Subtotal** and **Discount (x%)** only when a discount
+  was given. Accepting a quotation keeps its discount; editing a bill keeps it too.
+- Returns: type the rate after discount, so the customer gets back what they paid.
+
 ## Brand sales bill by bill, and payments on each bill (2026-12-12)
 
 - **Sales by brand** now goes down to the bills: click the **bills** link next to a brand, or

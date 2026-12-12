@@ -8,7 +8,7 @@ import { TX_OPTIONS } from "@/lib/tx";
 import { requireOwnerApi, requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
-import { getCustomerBalance, paymentCounts, sumLines, sumPaid } from "@/lib/receivables";
+import { docTotal, getCustomerBalance, paymentCounts, sumPaid } from "@/lib/receivables";
 import {
   addBillToPaymentTx,
   overpaymentWarning,
@@ -200,6 +200,7 @@ export async function recordCustomerPayment(formData: FormData): Promise<ActionR
         select: {
           id: true,
           number: true,
+          discountPaisa: true,
           customerId: true,
           status: true,
           items: { select: { qtyMilli: true, ratePaisa: true, isSample: true } },
@@ -218,7 +219,7 @@ export async function recordCustomerPayment(formData: FormData): Promise<ActionR
         // taken at billing (bounced cheques excluded) and links from payments
         // that still count.
         const owing =
-          sumLines(b.items) -
+          docTotal(b) -
           sumPaid(b.payments) -
           b.allocations.filter((a) => paymentCounts(a.payment)).reduce((s, a) => s + a.amountPaisa, 0);
         if (l.amountPaisa > owing) {

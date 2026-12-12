@@ -36,6 +36,30 @@ const eq = (label: string, a: unknown, b: unknown) => {
 };
 
 const amt = (qtyMilli: number, ratePaisa: number) => Math.round((qtyMilli * ratePaisa) / 1000);
+
+// Each bill line's amount less its share of the bill's discount, worked out
+// here a second, plain way: lines in id order (byte order), each share rounded
+// on the running total so a bill's shares add up to its discountPaisa exactly.
+// Integer maths, so no floating-point rounding at the .5 edges.
+const roundDiv = (a: bigint, b: bigint) => (2n * a + b) / (2n * b); // a, b ≥ 0
+function netShares(
+  discountPaisa: number,
+  lines: { id: string; amount: number }[],
+): Map<string, number> {
+  const sorted = [...lines].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const sub = BigInt(sorted.reduce((s, l) => s + l.amount, 0));
+  const d = BigInt(discountPaisa);
+  const out = new Map<string, number>();
+  let cum = 0n;
+  for (const l of sorted) {
+    const prev = cum;
+    cum += BigInt(l.amount);
+    const share = sub > 0n ? Number(roundDiv(d * cum, sub) - roundDiv(d * prev, sub)) : 0;
+    out.set(l.id, l.amount - share);
+  }
+  return out;
+}
+
 const productSel = { select: { brandId: true, category: { select: { unit: { select: { short: true } } } } } } as const;
 
 type Line = {
@@ -54,7 +78,7 @@ async function plainLines(from: Date, to: Date): Promise<Line[]> {
   const [bills, returns] = await Promise.all([
     prisma.invoice.findMany({
       where: { status: "ACTIVE", date: { gte: from, lte: to } },
-      select: { id: true, customerId: true, items: { select: { productId: true, qtyMilli: true, ratePaisa: true, unitCostPaisa: true, isSample: true, product: productSel } } },
+      select: { id: true, customerId: true, discountPaisa: true, items: { select: { id: true, productId: true, qtyMilli: true, ratePaisa: true, unitCostPaisa: true, isSample: true, product: productSel } } },
     }),
     prisma.creditNote.findMany({
       where: { date: { gte: from, lte: to } },
@@ -65,10 +89,15 @@ async function plainLines(from: Date, to: Date): Promise<Line[]> {
     it.productId === null ? CUSTOM_ITEMS : (it.product?.brandId ?? NO_BRAND);
   const unitOf = (it: { product: { category: { unit: { short: string } } | null } | null }) => it.product?.category?.unit.short ?? "pcs";
   const out: Line[] = [];
-  for (const b of bills)
+  for (const b of bills) {
+    const net = netShares(
+      b.discountPaisa,
+      b.items.map((it) => ({ id: it.id, amount: it.isSample ? 0 : amt(it.qtyMilli, it.ratePaisa) })),
+    );
     for (const it of b.items)
       if (!it.isSample)
-        out.push({ customerId: b.customerId, brand: brandOf(it), unit: unitOf(it), invoiceId: b.id, doc: b.id, qty: it.qtyMilli, amount: amt(it.qtyMilli, it.ratePaisa), cogs: amt(it.qtyMilli, it.unitCostPaisa), sign: 1 });
+        out.push({ customerId: b.customerId, brand: brandOf(it), unit: unitOf(it), invoiceId: b.id, doc: b.id, qty: it.qtyMilli, amount: net.get(it.id)!, cogs: amt(it.qtyMilli, it.unitCostPaisa), sign: 1 });
+  }
   for (const n of returns)
     for (const it of n.items)
       out.push({ customerId: n.customerId, brand: brandOf(it), unit: unitOf(it), invoiceId: null, doc: n.invoiceId ?? `cn:${n.id}`, qty: it.qtyMilli, amount: amt(it.qtyMilli, it.ratePaisa), cogs: amt(it.qtyMilli, it.unitCostPaisa), sign: -1 });

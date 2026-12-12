@@ -69,6 +69,7 @@ export type BillSeed = {
   isOld?: boolean;
   oldBillNo?: string;
   recordOnly?: boolean; // counts in no balance or report
+  discountPct?: number; // whole-bill discount, e.g. 10.5
 };
 
 export type BillEdit = BillSeed & { invoiceId: string; number: number };
@@ -186,14 +187,16 @@ export function BillingBuilder({
 
   const selectedCustomer = customers.find((c) => c.id === customerId);
 
-  const totalPaisa = useMemo(
-    () =>
-      lines.reduce((s, l) => {
-        if (l.isSample) return s;
-        return s + lineAmount(toMilli(l.qty || 0) || 0, Math.round((Number(l.rateRs) || 0) * 100));
-      }, 0),
-    [lines]
-  );
+  // One line's amount as typed (qty × rate), shown beside the rate.
+  const amountOf = (l: Line) =>
+    l.isSample ? 0 : lineAmount(toMilli(l.qty || 0) || 0, Math.round((Number(l.rateRs) || 0) * 100));
+  const linesPaisa = useMemo(() => lines.reduce((s, l) => s + amountOf(l), 0), [lines]);
+  // Whole-bill discount (client request 2026-12-12): a percent, taken off the
+  // lines total and rounded once. The server works it out again the same way.
+  const [discountPct, setDiscountPct] = useState(init?.discountPct ? String(init.discountPct) : "");
+  const discountBps = Math.round(Math.min(Math.max(Number(discountPct) || 0, 0), 99.99) * 100);
+  const discountPaisa = Math.round((linesPaisa * discountBps) / 10000);
+  const totalPaisa = linesPaisa - discountPaisa;
   const paidPaisa = useMemo(
     () => payments.reduce((s, p) => s + Math.round((Number(p.amountRs) || 0) * 100), 0),
     [payments]
@@ -297,6 +300,10 @@ export function BillingBuilder({
       setError("Add at least one line with a product (or custom item name) and quantity.");
       return;
     }
+    if (Number(discountPct) < 0 || Number(discountPct) >= 100) {
+      setError("Discount must be from 0 to under 100%.");
+      return;
+    }
     const noColor = lines.find(
       (l) => l.kind === "stock" && l.productId && !l.colorId && (products.find((p) => p.id === l.productId)?.colors?.length ?? 0) > 0
     );
@@ -320,7 +327,7 @@ export function BillingBuilder({
 
     if (isQuote) {
       startTransition(async () => {
-        const payload = { customerId, date, items, payments: pays, confirmBelowCost: !!ack.belowCost };
+        const payload = { customerId, date, items, payments: pays, discountPct: discountBps / 100, confirmBelowCost: !!ack.belowCost };
         const res = await saveQuotation(quote ? { ...payload, quotationId: quote.quotationId } : payload);
         if (res.ok) router.push(`/quotations/${res.quotationId}/print`);
         else if (res.belowCost) setBelowCost(res.belowCost);
@@ -336,6 +343,7 @@ export function BillingBuilder({
         locationId,
         payments: pays,
         items,
+        discountPct: discountBps / 100,
         confirmBelowCost: !!ack.belowCost,
         confirmShortStock: !!ack.shortStock,
         confirmOverLimit: !!ack.overLimit,
@@ -558,6 +566,17 @@ export function BillingBuilder({
                 onChange={(e) => updateLine(i, { rateRs: e.target.value })}
               />
             );
+            // Qty × rate, worked out as you type (client request 2026-12-12).
+            const amountCell = (
+              <div
+                className="rounded-control bg-surface-alt px-3 py-2 text-right font-mono text-[15px] text-ink sm:bg-transparent sm:px-1"
+                aria-label="Line amount"
+                title="Quantity × rate"
+              >
+                <span className="mr-1 text-[12px] text-ink-muted sm:hidden">Amount</span>
+                {l.isSample ? "Free" : amountOf(l) > 0 ? formatPKR(amountOf(l)) : "—"}
+              </div>
+            );
 
             if (l.kind === "custom") {
               return (
@@ -565,7 +584,7 @@ export function BillingBuilder({
                   <p className="mb-2 text-[13px] font-medium text-ink-muted">
                     Custom item — not from stock (e.g. bought from outside for this customer)
                   </p>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_110px_100px_120px_auto] sm:items-center">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_110px_100px_120px_130px_auto] sm:items-center">
                     <Input
                       placeholder="Item name"
                       aria-label="Custom item name"
@@ -586,6 +605,7 @@ export function BillingBuilder({
                     </Select>
                     {qtyInput}
                     {rateInput}
+                    {amountCell}
                     {removeBtn}
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
@@ -611,7 +631,7 @@ export function BillingBuilder({
             const product = productsAt.find((p) => p.id === l.productId);
             return (
               <div key={i} className="rounded-control border border-line p-3">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_110px_120px_auto] sm:items-center">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_110px_120px_130px_auto] sm:items-center">
                   <ProductPicker
                     products={productsAt}
                     value={l.productId}
@@ -619,6 +639,7 @@ export function BillingBuilder({
                   />
                   {qtyInput}
                   {rateInput}
+                  {amountCell}
                   {removeBtn}
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-4 text-xs">
@@ -648,9 +669,40 @@ export function BillingBuilder({
           })}
         </div>
 
-        <div className="mt-4 flex justify-between border-t border-line pt-4 text-base">
-          <span className="font-medium text-ink-muted">{isQuote ? "Quotation total" : "Bill total"}</span>
-          <span className="font-semibold text-ink">{formatPKR(totalPaisa)}</span>
+        <div className="mt-4 space-y-2 border-t border-line pt-4 text-base">
+          <div className="flex justify-between text-[15px]">
+            <span className="text-ink-muted">Subtotal</span>
+            <span className="font-mono text-ink">{formatPKR(linesPaisa)}</span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[15px]">
+            <label htmlFor="discount-pct" className="text-ink-muted">
+              Discount
+            </label>
+            <div className="flex items-center gap-2">
+              <div className="flex w-28 items-center gap-1">
+                <Input
+                  id="discount-pct"
+                  type="number"
+                  min={0}
+                  max={99.99}
+                  step="0.01"
+                  placeholder="0"
+                  aria-label="Discount in percent"
+                  value={discountPct}
+                  onChange={(e) => setDiscountPct(e.target.value)}
+                />
+                <span className="text-ink-muted">%</span>
+              </div>
+              <span className="w-32 text-right font-mono text-ink">
+                {discountPaisa > 0 ? `− ${formatPKR(discountPaisa)}` : "—"}
+              </span>
+            </div>
+          </div>
+          {Number(discountPct) >= 100 && <p className="text-[13px] text-bad">Discount must be under 100%.</p>}
+          <div className="flex justify-between border-t border-line pt-2">
+            <span className="font-medium text-ink-muted">{isQuote ? "Quotation total" : "Bill total"}</span>
+            <span className="font-semibold text-ink">{formatPKR(totalPaisa)}</span>
+          </div>
         </div>
       </Panel>
 

@@ -6,7 +6,7 @@ import { requirePage } from "@/lib/guards";
 import { can } from "@/lib/permissions";
 import { formatPKR } from "@/lib/money";
 import { formatQtyUnit } from "@/lib/qty";
-import { lineTotal, sumLines } from "@/lib/receivables";
+import { discountLabel, docTotal, lineTotal, sumLines } from "@/lib/receivables";
 import { docTitle } from "@/lib/doc-title";
 import { getBusinessSettings } from "@/lib/settings";
 import { contactLine, dateFieldOf, drawsTextHeader } from "@/lib/letterhead";
@@ -41,7 +41,9 @@ export default async function QuotationPrintPage({
   });
   if (!quote) notFound();
 
-  const total = sumLines(quote.items);
+  // Lines, less the whole-bill discount (shown only when there is one).
+  const subtotal = sumLines(quote.items);
+  const total = docTotal(quote);
   // Terms only — what will be paid on order. The rest is shown as going on udhaar.
   const payNow = quote.payments.reduce((s, p) => s + p.amountPaisa, 0);
   const onCredit = total - payNow;
@@ -167,6 +169,18 @@ export default async function QuotationPrintPage({
         {/* Total */}
         <div className="mt-4 flex justify-end">
           <div className="w-64 space-y-1 text-sm">
+            {quote.discountPaisa > 0 && (
+              <>
+                <div className="flex justify-between border-t border-line-strong pt-2">
+                  <span>Subtotal</span>
+                  <span>{formatPKR(subtotal)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Discount ({discountLabel(quote.discountBps)})</span>
+                  <span>− {formatPKR(quote.discountPaisa)}</span>
+                </div>
+              </>
+            )}
             <div className="flex justify-between border-t border-line-strong pt-2 text-base font-semibold">
               <span>Total</span>
               <span>{formatPKR(total)}</span>

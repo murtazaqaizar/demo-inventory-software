@@ -90,6 +90,17 @@ export async function buildLines(
 export const billTotal = (lines: { qtyMilli: number; ratePaisa: number; isSample: boolean }[]) =>
   lines.reduce((s, l) => s + (l.isSample ? 0 : lineAmount(l.qtyMilli, l.ratePaisa)), 0);
 
+// Whole-bill discount (client request 2026-12-12), typed as a percent with up to
+// two decimals and stored as hundredths of a percent (10.5% = 1050).
+export const discountPctSchema = z.coerce
+  .number()
+  .min(0, "Discount can't be negative")
+  .max(99.99, "Discount must be under 100%")
+  .default(0);
+export const pctToBps = (pct: number) => Math.round(pct * 100);
+/** The discount in paisa on a lines total: rounded once, on the whole bill. */
+export const discountOf = (linesTotalPaisa: number, bps: number) => Math.round((linesTotalPaisa * bps) / 10000);
+
 // Rate below cost (feature 15). Custom lines count only when a cost was typed.
 export const belowCostNames = (lines: BuiltLine[]) =>
   lines.filter((l) => !l.isSample && l.unitCostPaisa > 0 && l.ratePaisa < l.unitCostPaisa).map((l) => l.name);

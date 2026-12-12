@@ -36,6 +36,43 @@ export function sumLines(items: { ratePaisa: number; qtyMilli: number; isSample?
   return items.reduce((s, it) => s + lineTotal(it), 0);
 }
 
+// What a bill (or quotation) charges: its lines less its whole-bill discount
+// (client request 2026-12-12). Use this, not sumLines, for any bill's total.
+export function docTotal(doc: {
+  items: { ratePaisa: number; qtyMilli: number; isSample?: boolean }[];
+  discountPaisa: number;
+}) {
+  return sumLines(doc.items) - doc.discountPaisa;
+}
+
+/** Percent text for a stored discount: 1050 → "10.5%". */
+export const discountLabel = (bps: number) => `${Number((bps / 100).toFixed(2))}%`;
+
+/**
+ * Bill lines with each line's share of the bill's discount, as a table to put
+ * in place of "InvoiceItem" in a query: `FROM ${INVOICE_ITEMS_NET} it`. Adds
+ * "netPaisa" = the line's amount less its share (0 for a free sample). Shares
+ * are split by amount and rounded on the running total, so a bill's shares add
+ * up to exactly its discountPaisa. Reports that go line by line (income
+ * statement, sales by brand) use this so they agree with what customers owe.
+ */
+export const INVOICE_ITEMS_NET = Prisma.sql`(
+  SELECT l.*,
+         l."amt" - CASE WHEN l."sub" > 0
+           THEN ROUND(l."disc"::numeric * l."cum" / l."sub") - ROUND(l."disc"::numeric * (l."cum" - l."amt") / l."sub")
+           ELSE 0 END AS "netPaisa"
+  FROM (
+    SELECT x.*, di."discountPaisa" AS "disc",
+           SUM(x."amt") OVER (PARTITION BY x."invoiceId" ORDER BY x."id" COLLATE "C" ROWS UNBOUNDED PRECEDING) AS "cum",
+           SUM(x."amt") OVER (PARTITION BY x."invoiceId") AS "sub"
+    FROM (
+      SELECT ii.*, CASE WHEN ii."isSample" THEN 0 ELSE ROUND(ii."qtyMilli"::numeric * ii."ratePaisa" / 1000) END AS "amt"
+      FROM "InvoiceItem" ii
+    ) x
+    JOIN "Invoice" di ON di."id" = x."invoiceId"
+  ) l
+)`;
+
 // Money received on a bill or as a lump sum, ignoring bounced cheques. Callers
 // that use it must load `cheque: { select: { status: true } }` with the payments.
 export type CountedPayment = { amountPaisa: number; cheque?: { status: string } | null };
@@ -106,10 +143,16 @@ export async function getCustomerLedgers(
       COALESCE(cn."credited", 0)    AS "credited"
     FROM "Customer" c
     LEFT JOIN (
+      -- Each bill's lines, less its discount (taken once per bill).
       SELECT i."customerId",
-             SUM(CASE WHEN it."isSample" THEN 0 ELSE ROUND(it."qtyMilli"::numeric * it."ratePaisa" / 1000) END) AS "charged"
+             SUM(COALESCE(t."lines", 0) - i."discountPaisa") AS "charged"
       FROM "Invoice" i
-      JOIN "InvoiceItem" it ON it."invoiceId" = i."id"
+      LEFT JOIN (
+        SELECT it."invoiceId",
+               SUM(CASE WHEN it."isSample" THEN 0 ELSE ROUND(it."qtyMilli"::numeric * it."ratePaisa" / 1000) END) AS "lines"
+        FROM "InvoiceItem" it
+        GROUP BY it."invoiceId"
+      ) t ON t."invoiceId" = i."id"
       WHERE i."status" = 'ACTIVE' ${scopeInvoice}
       GROUP BY i."customerId"
     ) ch ON ch."customerId" = c."id"
@@ -181,6 +224,11 @@ export async function getTotalReceivable(): Promise<number> {
           SELECT SUM(CASE WHEN it."isSample" THEN 0 ELSE ROUND(it."qtyMilli"::numeric * it."ratePaisa" / 1000) END)
           FROM "Invoice" i
           JOIN "InvoiceItem" it ON it."invoiceId" = i."id"
+          WHERE i."customerId" = c."id" AND i."status" = 'ACTIVE'
+        ), 0)
+      - COALESCE((
+          SELECT SUM(i."discountPaisa")
+          FROM "Invoice" i
           WHERE i."customerId" = c."id" AND i."status" = 'ACTIVE'
         ), 0)
       - COALESCE((
@@ -295,7 +343,7 @@ export async function getLaterPaidByInvoice(customerIds?: string[]): Promise<Map
       SELECT x."id", x."customerId", x."outstanding"
       FROM (
         SELECT i."id", i."customerId", i."date", i."number",
-               COALESCE(t."total", 0) - COALESCE(p."paid", 0) AS "outstanding"
+               COALESCE(t."total", 0) - i."discountPaisa" - COALESCE(p."paid", 0) AS "outstanding"
         FROM "Invoice" i
         LEFT JOIN (
           SELECT it."invoiceId",
@@ -439,8 +487,8 @@ export async function getOutstandingBills(asOf: Date = new Date()): Promise<Cust
                i."number",
                i."isOld",
                i."oldBillNo",
-               COALESCE(t."total", 0) AS "total",
-               COALESCE(t."total", 0) - COALESCE(p."paid", 0) AS "outstanding"
+               COALESCE(t."total", 0) - i."discountPaisa" AS "total",
+               COALESCE(t."total", 0) - i."discountPaisa" - COALESCE(p."paid", 0) AS "outstanding"
         FROM "Invoice" i
         JOIN "Customer" c ON c."id" = i."customerId" AND c."isCashCustomer" = false
         LEFT JOIN (

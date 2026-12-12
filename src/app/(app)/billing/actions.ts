@@ -11,8 +11,8 @@ import { dateFromInput } from "@/lib/dates";
 import { getLocationStockMap, getStockAtLocation } from "@/lib/stock";
 import { stockKey } from "@/lib/variants";
 import { SHOP_LOCATION_ID, locStockKey } from "@/lib/locations";
-import { belowCostNames, billTotal, buildLines, itemRows, itemSchema, type BuiltLine } from "@/lib/bill-lines";
-import { getCustomerBalance } from "@/lib/receivables";
+import { belowCostNames, billTotal, buildLines, discountOf, discountPctSchema, itemRows, itemSchema, pctToBps, type BuiltLine } from "@/lib/bill-lines";
+import { discountLabel, getCustomerBalance } from "@/lib/receivables";
 import { audit } from "@/lib/audit";
 import { can } from "@/lib/permissions";
 import { closedPeriodError } from "@/lib/period";
@@ -94,6 +94,9 @@ const invoiceSchema = z.object({
   // Split payments (improvement 6). Anything not covered here becomes udhaar.
   payments: z.array(paymentSchema).default([]),
   items: z.array(itemSchema).min(1, "Add at least one line"),
+  // Whole-bill discount in percent (client request 2026-12-12). The amount is
+  // worked out here from the saved lines, never taken from the form.
+  discountPct: discountPctSchema,
   // Old paper bill (client request 2026-12-05): moves no stock. recordOnly =
   // also counts in no balance or report (status RECORD); it takes no payment.
   isOld: z.boolean().default(false),
@@ -243,7 +246,10 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
       return { ok: false, error: `Quotation Q-${quotation.number} is already ${quotation.status.toLowerCase()}.` };
     }
 
-    const total = billTotal(lines);
+    const linesTotal = billTotal(lines);
+    const discountBps = pctToBps(d.discountPct);
+    const discountPaisa = discountOf(linesTotal, discountBps);
+    const total = linesTotal - discountPaisa;
     const receivedPaisa = d.payments.reduce((s, p) => s + rupeesToPaisa(p.amountRs), 0);
     if (receivedPaisa > total) {
       return { ok: false, error: "Payments are more than the bill total." };
@@ -284,6 +290,8 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
           isOld: d.isOld,
           oldBillNo: d.isOld ? d.oldBillNo || null : null,
           status: d.recordOnly ? "RECORD" : "ACTIVE",
+          discountBps,
+          discountPaisa,
           items: { create: itemRows(lines).map((r) => ({ ...r, locationId: location.id })) },
         },
       });
@@ -340,6 +348,8 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
       "Invoice",
       result.id,
       `${d.isOld ? "Old bill" : "Bill"} #${result.number} for ${customer.name} — ${formatPKR(total)}${
+        discountBps ? ` after ${discountLabel(discountBps)} discount (${formatPKR(discountPaisa)})` : ""
+      }${
         d.recordOnly ? " (record only)" : udhaarPaisa > 0 ? ` (${formatPKR(udhaarPaisa)} on udhaar)` : ""
       }${d.isOld && d.oldBillNo ? ` — paper bill ${d.oldBillNo}` : ""}${quotation ? ` — from quotation Q-${quotation.number}` : ""}${
         location.id !== SHOP_LOCATION_ID ? ` — sold from ${location.name}` : ""
@@ -419,7 +429,10 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     const customer = await prisma.customer.findUnique({ where: { id: d.customerId } });
     if (!customer) return { ok: false, error: "Customer not found." };
 
-    const newTotal = billTotal(lines);
+    const linesTotal = billTotal(lines);
+    const discountBps = pctToBps(d.discountPct);
+    const discountPaisa = discountOf(linesTotal, discountBps);
+    const newTotal = linesTotal - discountPaisa;
     const receivedPaisa = d.payments.reduce((s, p) => s + rupeesToPaisa(p.amountRs), 0);
     if (receivedPaisa > newTotal) return { ok: false, error: "Payments are more than the bill total." };
     const udhaarPaisa = newTotal - receivedPaisa;
@@ -429,7 +442,7 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
 
     // Credit limit: swap the old bill's outstanding for the new one.
     if (!d.isOld && !d.confirmOverLimit && udhaarPaisa > 0 && customer.creditLimitPaisa > 0 && !customer.isCashCustomer) {
-      const oldTotal = billTotal(old.items);
+      const oldTotal = billTotal(old.items) - old.discountPaisa;
       const oldPaid = old.payments.reduce((s, p) => s + p.amountPaisa, 0);
       const current = await getCustomerBalance(customer.id);
       const projected = current - (oldTotal - oldPaid) + udhaarPaisa;
@@ -486,6 +499,8 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
           isOld: d.isOld,
           oldBillNo: d.isOld ? d.oldBillNo || null : null,
           status: d.recordOnly ? "RECORD" : "ACTIVE",
+          discountBps,
+          discountPaisa,
           items: { create: itemRows(lines).map((r) => ({ ...r, locationId: location.id })) },
         },
       });
@@ -516,6 +531,8 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
       "Invoice",
       old.id,
       `Edited ${d.isOld ? "old bill" : "bill"} #${old.number} (${customer.name}) — now ${formatPKR(newTotal)}${
+        discountBps ? ` after ${discountLabel(discountBps)} discount` : ""
+      }${
         d.recordOnly ? " (record only)" : ""
       }${d.confirmShortStock ? ` — sold past stock: ${d.shortStockReason}` : ""}`
     );

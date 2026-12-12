@@ -3,7 +3,7 @@
 // the page so scripts/verify-ledger.mts checks the code that actually ships.
 
 import { prisma } from "@/lib/prisma";
-import { getLaterPaidByInvoice, isBounced, paymentCounts, sumLines, sumPaid, PAYMENTS_WITH_CHEQUE } from "@/lib/receivables";
+import { docTotal, getLaterPaidByInvoice, isBounced, paymentCounts, sumLines, sumPaid, PAYMENTS_WITH_CHEQUE } from "@/lib/receivables";
 import { dayEnd, dayStart } from "@/lib/dates";
 
 export type StatementRow = {
@@ -68,7 +68,7 @@ export async function buildStatement(
       date: inv.date,
       kind: `Bill #${inv.number}`,
       note: bounceNote(inv.payments),
-      debit: sumLines(inv.items),
+      debit: docTotal(inv),
       credit: sumPaid(inv.payments),
       voided: false,
       billId: inv.id,
@@ -149,7 +149,7 @@ export async function buildStatement(
   const laterPaid = await getLaterPaidByInvoice([customer.id]);
   const bills = invoices
     .map((inv) => {
-      const total = sumLines(inv.items);
+      const total = docTotal(inv);
       const atBilling = sumPaid(inv.payments);
       const paid = atBilling + (laterPaid.get(inv.id) ?? 0);
       return { id: inv.id, number: inv.number, date: inv.date, total, atBilling, paid, owing: total - paid };

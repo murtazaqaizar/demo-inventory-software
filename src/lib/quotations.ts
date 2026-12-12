@@ -7,6 +7,7 @@ import type { BillSeed } from "@/app/(app)/billing/new/billing-builder";
 type QuoteForSeed = {
   customerId: string;
   date: Date;
+  discountBps: number;
   items: {
     productId: string | null;
     colorId: string | null;
@@ -30,6 +31,7 @@ export function quotationSeed(q: QuoteForSeed, date?: string): BillSeed {
   return {
     customerId: q.customerId,
     date: date ?? dateInputValue(q.date),
+    discountPct: q.discountBps / 100,
     lines: q.items.map((it) => ({
       productId: it.productId,
       colorId: it.colorId,

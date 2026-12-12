@@ -8,7 +8,7 @@ import { requirePage } from "@/lib/guards";
 import { can } from "@/lib/permissions";
 import { formatPKR } from "@/lib/money";
 import { formatQtyUnit } from "@/lib/qty";
-import { getLaterPaidByInvoice, isBounced, lineTotal, sumLines, sumPaid, PAYMENTS_WITH_CHEQUE } from "@/lib/receivables";
+import { discountLabel, docTotal, getLaterPaidByInvoice, isBounced, lineTotal, sumLines, sumPaid, PAYMENTS_WITH_CHEQUE } from "@/lib/receivables";
 import { getBusinessSettings } from "@/lib/settings";
 import { contactLine, dateFieldOf, drawsTextHeader } from "@/lib/letterhead";
 import { ItemGrid, PagedSheet } from "@/components/paged-sheet";
@@ -53,7 +53,9 @@ export default async function InvoicePrintPage({
   });
   if (!invoice) notFound();
 
-  const total = sumLines(invoice.items);
+  // Lines, less the whole-bill discount (shown only when there is one).
+  const subtotal = sumLines(invoice.items);
+  const total = docTotal(invoice);
   // Fixed lines per sheet; the rest carry on onto the next one.
   const pages = chunkRows(
     invoice.items.map((it, i) => ({ it, n: i + 1 })),
@@ -204,6 +206,18 @@ export default async function InvoicePrintPage({
                       <p className="mt-1">Thank you for your business.</p>
                     </div>
                     <div className="w-56 shrink-0 space-y-0.5">
+                      {invoice.discountPaisa > 0 && (
+                        <>
+                          <div className="flex justify-between border-t border-black pt-1">
+                            <span>Subtotal</span>
+                            <span>{formatPKR(subtotal)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Discount ({discountLabel(invoice.discountBps)})</span>
+                            <span>− {formatPKR(invoice.discountPaisa)}</span>
+                          </div>
+                        </>
+                      )}
                       <div className="flex justify-between border-t border-black pt-1 font-semibold">
                         <span>Total</span>
                         <span>{formatPKR(total)}</span>

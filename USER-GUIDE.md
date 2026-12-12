@@ -360,6 +360,9 @@ For each line:
 
 Tap **+ Add line** for more products. Tap **✕** to remove a line.
 
+Each line shows its **Amount** (Qty × Rate) on the right as you type, so you can check every
+line before saving. A free sample line shows **Free**.
+
 **Helpful things the system does automatically:**
 
 - **Last price reminder** — if you've sold this product to this customer before, it shows
@@ -375,11 +378,24 @@ Tick **Free sample / bonus** on a line (e.g. "buy 10 get 1 free"). The rate beco
 the customer is charged nothing, stock still reduces, and the cost is still recorded so your
 profit stays honest.
 
-### e) Save
+### e) Discount on the whole bill
+Under the items is the **Subtotal**, then a **Discount %** box. Type a percent (for example
+`10` or `7.5`) and the system takes it off the whole bill: it shows the discount in rupees and
+the new **Bill total**. Payments, udhaar and the customer's balance all use the total after
+discount. Leave the box empty (or 0) for no discount.
+
+The printed bill shows **Subtotal** and **Discount (x%)** only when a discount was given; a bill
+without one looks exactly as before. Quotations have the same box, and accepting a quotation
+brings its discount onto the bill. Editing a bill keeps its discount and lets you change it.
+
+In reports, the discount comes off sales. In profit per product and sales by brand, a bill's
+discount is shared across its lines by their amounts.
+
+### f) Save
 Check the **Bill total** at the bottom, then tap **Save & print**. The invoice opens ready
 to print.
 
-### f) Old bills (paper bills from before the system)
+### g) Old bills (paper bills from before the system)
 **Billing → + Old bill** (or tick **Old bill — don't change stock** on a new bill). Fill it in
 like a normal bill, with the date on the paper and, if you want, the **old bill number** from
 the paper. The goods already left long ago, so **no stock is taken out**. Then choose:
@@ -708,7 +724,9 @@ recorded as an adjustment so the history stays traceable.
 
 **A customer returned goods.**
 Use **Return in** on that product for the number of pieces. If they should also get money or
-credit back, record it on their account.
+credit back, record it on their account. If the bill had a discount, enter the **rate after the
+discount** on the return (for example a Rs 1,000 item on a 10% discount bill returns at Rs 900),
+so the customer gets back what they actually paid.
 
 **The profit looks too high.**
 See the note in [section 16](#16-reports--profit) — the latest-cost method can read slightly

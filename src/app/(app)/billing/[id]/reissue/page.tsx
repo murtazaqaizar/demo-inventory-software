@@ -68,6 +68,7 @@ export default async function ReissueBillPage({ params }: { params: Promise<{ id
           isOld: invoice.isOld,
           oldBillNo: invoice.oldBillNo ?? undefined,
           recordOnly: invoice.status === "RECORD",
+          discountPct: invoice.discountBps / 100,
         }}
       />
     </div>

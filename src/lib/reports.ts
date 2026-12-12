@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { num } from "@/lib/sql";
+import { INVOICE_ITEMS_NET } from "@/lib/receivables";
 import { PRODUCT_BRAND } from "@/lib/products";
 import { productDetails } from "@/lib/product-label";
 
@@ -23,10 +24,10 @@ export async function getSalesTotals(periods: {
       COALESCE(SUM(CASE WHEN x."date" >= ${startLastMonth} AND x."date" <= ${endLastMonth}
                         THEN x."amt" ELSE 0 END), 0) AS "lastMonth"
     FROM (
-      SELECT i."date" AS "date",
-             CASE WHEN it."isSample" THEN 0 ELSE ROUND(it."qtyMilli"::numeric * it."ratePaisa" / 1000) END AS "amt"
+      -- Net of each bill's discount.
+      SELECT i."date" AS "date", it."netPaisa" AS "amt"
       FROM "Invoice" i
-      JOIN "InvoiceItem" it ON it."invoiceId" = i."id"
+      JOIN ${INVOICE_ITEMS_NET} it ON it."invoiceId" = i."id"
       WHERE i."status" = 'ACTIVE' AND i."date" >= ${startLastMonth}
     ) x
   `;
@@ -83,9 +84,10 @@ export async function getIncomeStatement(from: Date, to: Date): Promise<{
     prisma.$queryRaw<AggRow[]>`
       SELECT it."productId", p."code", p."name", COALESCE(un."short", 'pcs') AS "unit",
              SUM(it."qtyMilli")                          AS "qty",
-             SUM(ROUND(it."qtyMilli"::numeric * it."ratePaisa" / 1000))       AS "revenue",
+             -- Each line less its share of the bill's discount.
+             SUM(it."netPaisa")                          AS "revenue",
              SUM(ROUND(it."qtyMilli"::numeric * it."unitCostPaisa" / 1000))     AS "cogs"
-      FROM "InvoiceItem" it
+      FROM ${INVOICE_ITEMS_NET} it
       JOIN "Invoice" i ON i."id" = it."invoiceId"
       LEFT JOIN "Product" p ON p."id" = it."productId"
       LEFT JOIN "Category" c ON c."id" = p."categoryId"

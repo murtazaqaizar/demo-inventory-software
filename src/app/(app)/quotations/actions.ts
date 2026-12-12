@@ -14,7 +14,7 @@ import { requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { dateFromInput } from "@/lib/dates";
 import { audit } from "@/lib/audit";
-import { belowCostNames, billTotal, buildLines, itemRows, itemSchema } from "@/lib/bill-lines";
+import { belowCostNames, billTotal, buildLines, discountOf, discountPctSchema, itemRows, itemSchema, pctToBps } from "@/lib/bill-lines";
 
 export type QuotationResult =
   | { ok: true; quotationId: string; number: number }
@@ -37,6 +37,7 @@ const quotationSchema = z.object({
   notes: z.string().optional(),
   confirmBelowCost: z.boolean().default(false),
   items: z.array(itemSchema).min(1, "Add at least one line"),
+  discountPct: discountPctSchema,
 });
 
 const editQuotationSchema = quotationSchema.extend({ quotationId: z.string().min(1) });
@@ -62,7 +63,11 @@ export async function saveQuotation(input: unknown): Promise<QuotationResult> {
     const customer = await prisma.customer.findUnique({ where: { id: d.customerId } });
     if (!customer) return { ok: false, error: "Customer not found." };
 
-    const total = billTotal(lines);
+    // Whole-bill discount, as on a bill; carried onto the bill when accepted.
+    const linesTotal = billTotal(lines);
+    const discountBps = pctToBps(d.discountPct);
+    const discountPaisa = discountOf(linesTotal, discountBps);
+    const total = linesTotal - discountPaisa;
     const date = dateFromInput(d.date);
     const payments = d.payments.map((p) => ({
       method: p.method,
@@ -89,6 +94,8 @@ export async function saveQuotation(input: unknown): Promise<QuotationResult> {
             customerId: d.customerId,
             notes: d.notes || null,
             ...(date ? { date } : {}),
+            discountBps,
+            discountPaisa,
             items: { create: itemRows(lines) },
             payments: { create: payments },
           },
@@ -106,6 +113,8 @@ export async function saveQuotation(input: unknown): Promise<QuotationResult> {
         notes: d.notes || null,
         createdById: user.id,
         ...(date ? { date } : {}),
+        discountBps,
+        discountPaisa,
         items: { create: itemRows(lines) },
         payments: { create: payments },
       },

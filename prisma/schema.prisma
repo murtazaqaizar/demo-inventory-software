@@ -499,6 +499,11 @@ model Invoice {
   // is the status: ACTIVE counts in balances and reports, RECORD does not.
   isOld       Boolean       @default(false)
   oldBillNo   String? // the number on the old paper bill, for finding it later
+  // Whole-bill discount (client request 2026-12-12). Bps = hundredths of a
+  // percent, kept for printing; Paisa = ROUND(lines total × Bps / 10000), worked
+  // out when the bill is saved. Every total the customer owes is lines − this.
+  discountBps   Int @default(0)
+  discountPaisa Int @default(0)
   // Which Excel import of old bills made this bill, so that import can be undone.
   importId    String?
   billImport  BillImport? @relation(fields: [importId], references: [id], onDelete: SetNull)
@@ -868,6 +873,9 @@ model Quotation {
   invoiceId   String?         @unique
   invoice     Invoice?        @relation(fields: [invoiceId], references: [id])
   closedAt    DateTime? // when it was accepted or rejected
+  // Same as the bill's; carried onto the bill when the quotation is accepted.
+  discountBps   Int @default(0)
+  discountPaisa Int @default(0)
   createdAt   DateTime        @default(now())
   updatedAt   DateTime        @updatedAt
 

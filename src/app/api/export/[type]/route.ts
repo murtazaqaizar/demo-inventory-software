@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { fromMilli, lineAmount, unitOf, unitShort } from "@/lib/qty";
 import { requirePermApi, ForbiddenError } from "@/lib/guards";
-import { getAging, sumLines, getCustomerLedgers, getLaterPaidByInvoice, sumPaid, PAYMENTS_WITH_CHEQUE } from "@/lib/receivables";
+import { docTotal, getAging, getCustomerLedgers, getLaterPaidByInvoice, sumPaid, PAYMENTS_WITH_CHEQUE } from "@/lib/receivables";
 import { getColorStockMap, getLocationStockMap, getStockMap } from "@/lib/stock";
 import { locStockKey } from "@/lib/locations";
 import { COLOR_FIELDS, PRODUCT_BRAND, listLocations } from "@/lib/products";
@@ -144,7 +144,7 @@ export async function GET(
       const laterPaid = await getLaterPaidByInvoice();
       rows = [["Bill #", "Old bill #", "Date", "Customer", "Status", "Total (Rs)", "Paid (Rs)", "Owing (Rs)"]];
       for (const i of invoices) {
-        const total = sumLines(i.items);
+        const total = docTotal(i);
         const paid = sumPaid(i.payments) + (laterPaid.get(i.id) ?? 0);
         rows.push([
           i.number, i.oldBillNo ?? "", i.date.toISOString().slice(0, 10), i.customer.name, i.status,

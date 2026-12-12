@@ -12,6 +12,7 @@
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@/generated/prisma/client";
 import { num } from "@/lib/sql";
+import { INVOICE_ITEMS_NET } from "@/lib/receivables";
 
 /** Brand filter value for products with no brand set. */
 export const NO_BRAND = "none";
@@ -100,10 +101,10 @@ export async function getSalesReport(opts: {
              ${billBrand} AS "brandKey", COALESCE(b."name", '') AS "brandName",
              COALESCE(un."short", 'pcs') AS "unit",
              SUM(it."qtyMilli") AS "qty",
-             SUM(ROUND(it."qtyMilli"::numeric * it."ratePaisa" / 1000)) AS "amount",
+             SUM(it."netPaisa") AS "amount", -- less the line's share of the bill discount
              SUM(ROUND(it."qtyMilli"::numeric * it."unitCostPaisa" / 1000)) AS "cogs",
              ${billDoc}
-      FROM "InvoiceItem" it
+      FROM ${INVOICE_ITEMS_NET} it
       JOIN "Invoice" i ON i."id" = it."invoiceId"
       JOIN "Customer" cu ON cu."id" = i."customerId"
       LEFT JOIN "Product" p ON p."id" = it."productId"

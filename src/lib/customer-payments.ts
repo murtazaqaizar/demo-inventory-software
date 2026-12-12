@@ -6,7 +6,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { formatPKR } from "@/lib/money";
 import { requireMoneyAccountId } from "@/lib/money-accounts";
 import { refundClearedCheques } from "@/lib/billing-effects";
-import { paymentCounts, sumLines, sumPaid } from "@/lib/receivables";
+import { docTotal, paymentCounts, sumPaid } from "@/lib/receivables";
 
 type Tx = Prisma.TransactionClient;
 
@@ -190,6 +190,7 @@ export async function billsOwingBeforeAdvance(tx: Tx, customerId: string, invoic
     select: {
       id: true,
       number: true,
+      discountPaisa: true,
       date: true,
       items: { select: { qtyMilli: true, ratePaisa: true, isSample: true } },
       payments: { select: { amountPaisa: true, cheque: { select: { status: true } } } },
@@ -203,7 +204,7 @@ export async function billsOwingBeforeAdvance(tx: Tx, customerId: string, invoic
     number: b.number,
     date: b.date,
     owingPaisa:
-      sumLines(b.items) -
+      docTotal(b) -
       sumPaid(b.payments) -
       b.allocations.filter((a) => paymentCounts(a.payment)).reduce((s, a) => s + a.amountPaisa, 0),
   }));

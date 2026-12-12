@@ -40,6 +40,30 @@ const eq = (label: string, a: unknown, b: unknown) => {
 // Quantities are thousandths of the unit; a line's money is rounded per line.
 const amt = (qtyMilli: number, ratePaisa: number) => Math.round((qtyMilli * ratePaisa) / 1000);
 
+// Each bill line's amount less its share of the bill's discount, worked out
+// here a second, plain way: lines in id order (byte order), each share rounded
+// on the running total so a bill's shares add up to its discountPaisa exactly.
+// Integer maths, so no floating-point rounding at the .5 edges.
+const roundDiv = (a: bigint, b: bigint) => (2n * a + b) / (2n * b); // a, b ≥ 0
+function netShares(
+  discountPaisa: number,
+  lines: { id: string; amount: number }[],
+): Map<string, number> {
+  const sorted = [...lines].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const sub = BigInt(sorted.reduce((s, l) => s + l.amount, 0));
+  const d = BigInt(discountPaisa);
+  const out = new Map<string, number>();
+  let cum = 0n;
+  for (const l of sorted) {
+    const prev = cum;
+    cum += BigInt(l.amount);
+    const share = sub > 0n ? Number(roundDiv(d * cum, sub) - roundDiv(d * prev, sub)) : 0;
+    out.set(l.id, l.amount - share);
+  }
+  return out;
+}
+
+
 // --- OLD: low stock ---------------------------------------------------------
 
 async function oldLowStock() {
@@ -68,7 +92,7 @@ async function oldSalesTotals(p: {
   startLastMonth: Date;
   endLastMonth: Date;
 }) {
-  const sel = { items: { select: { ratePaisa: true, qtyMilli: true, isSample: true } } };
+  const sel = { discountPaisa: true, items: { select: { ratePaisa: true, qtyMilli: true, isSample: true } } };
   const [today, month, lastMonth] = await Promise.all([
     prisma.invoice.findMany({ where: { status: "ACTIVE", date: { gte: p.startToday } }, select: sel }),
     prisma.invoice.findMany({ where: { status: "ACTIVE", date: { gte: p.startMonth } }, select: sel }),
@@ -77,8 +101,9 @@ async function oldSalesTotals(p: {
       select: sel,
     }),
   ]);
-  const sum = (rows: { items: { ratePaisa: number; qtyMilli: number; isSample: boolean }[] }[]) =>
-    rows.reduce((s, r) => s + sumLines(r.items), 0);
+  // A bill's sales are its lines less its whole-bill discount.
+  const sum = (rows: { discountPaisa: number; items: { ratePaisa: number; qtyMilli: number; isSample: boolean }[] }[]) =>
+    rows.reduce((s, r) => s + sumLines(r.items) - r.discountPaisa, 0);
   return { today: sum(today), month: sum(month), lastMonth: sum(lastMonth) };
 }
 
@@ -124,13 +149,27 @@ async function oldIncomeStatement(from: Date, to: Date) {
       profitPaisa: 0,
     };
 
+  // Each line's revenue is less its share of its bill's discount, shared over
+  // all of that bill's lines (a bill is wholly in or out of the period).
+  const bills = await prisma.invoice.findMany({
+    where: { id: { in: [...new Set(items.map((it) => it.invoiceId))] } },
+    select: { id: true, discountPaisa: true, items: { select: { id: true, qtyMilli: true, ratePaisa: true, isSample: true } } },
+  });
+  const netOf = new Map<string, number>();
+  for (const b of bills)
+    for (const [id, net] of netShares(
+      b.discountPaisa,
+      b.items.map((x) => ({ id: x.id, amount: x.isSample ? 0 : amt(x.qtyMilli, x.ratePaisa) })),
+    ))
+      netOf.set(id, net);
+
   for (const it of items) {
     const lineCost = amt(it.qtyMilli, it.unitCostPaisa);
     if (it.isSample) {
       samplesCostPaisa += lineCost;
       continue;
     }
-    const lineRevenue = amt(it.qtyMilli, it.ratePaisa);
+    const lineRevenue = netOf.get(it.id)!;
     salesPaisa += lineRevenue;
     cogsPaisa += lineCost;
     const cur = rowFor(it);
