@@ -176,7 +176,7 @@ export default async function QuotationPrintPage({
                   <span>{formatPKR(subtotal)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Discount ({discountLabel(quote.discountBps)})</span>
+                  <span>Discount{quote.discountBps > 0 && ` (${discountLabel(quote.discountBps)})`}</span>
                   <span>− {formatPKR(quote.discountPaisa)}</span>
                 </div>
               </>

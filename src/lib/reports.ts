@@ -120,7 +120,8 @@ export async function getIncomeStatement(from: Date, to: Date): Promise<{
         AND i."date" >= ${from} AND i."date" <= ${to}
         AND it."isSample" = true
     `,
-    prisma.expense.aggregate({ _sum: { amountPaisa: true }, where: { date: { gte: from, lte: to }, voidedAt: null } }),
+    // Personal (owner) money is listed with expenses but is a drawing, not a cost.
+    prisma.expense.aggregate({ _sum: { amountPaisa: true }, where: { date: { gte: from, lte: to }, voidedAt: null, personal: false } }),
   ]);
 
   let salesPaisa = 0;

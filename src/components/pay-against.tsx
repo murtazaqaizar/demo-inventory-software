@@ -11,6 +11,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button, Input, Label, Select } from "@/components/ui";
 import { formatPKR } from "@/lib/money";
+import type { AccountOption } from "@/lib/money-accounts";
 
 export type OpenDoc = { id: string; number: number; date: string; owingPaisa: number };
 type Result = { ok: boolean; error?: string; overpay?: string };
@@ -27,7 +28,16 @@ export function PayAgainst({
   submitLabel,
   action,
   chequeMethod,
+  accounts = [],
+  accountKinds = {},
+  accountLabel = "Into",
 }: {
+  /** Cash / Bank / wallet accounts in use (client request 2026-12-18). */
+  accounts?: AccountOption[];
+  /** Which kind of account each method's money uses, e.g. { CASH: "CASH", ONLINE: "BANK" }. */
+  accountKinds?: Record<string, "CASH" | "BANK">;
+  /** "Into" for money received, "Paid from" for money paid out. */
+  accountLabel?: string;
   /** Extra form fields, e.g. { customerId }. */
   hidden: Record<string, string>;
   docs: OpenDoc[];
@@ -57,6 +67,11 @@ export function PayAgainst({
   // Warning from the server; the next submit confirms it.
   const [overpay, setOverpay] = useState<string | null>(null);
   const isCheque = Boolean(chequeMethod) && method === chequeMethod;
+  // Which account: only asked when this method's kind has more than one.
+  const kind = accountKinds[method];
+  const choices = kind ? accounts.filter((a) => a.kind === kind) : [];
+  const [accountId, setAccountId] = useState("");
+  const pickedAccount = choices.find((a) => a.id === accountId)?.id ?? choices[0]?.id ?? "";
 
   const linkedPaisa = Object.values(picked).reduce((s, v) => s + toPaisa(v), 0);
   const amountRs = typed ? typedRs : linkedPaisa > 0 ? toRs(linkedPaisa) : "";
@@ -91,6 +106,7 @@ export function PayAgainst({
     for (const [k, v] of Object.entries(hidden)) fd.set(k, v);
     fd.set("amountRs", amountRs);
     fd.set("method", method);
+    if (pickedAccount) fd.set("accountId", pickedAccount);
     if (note) fd.set("note", note);
     if (isCheque) {
       fd.set("chequeNumber", chequeNumber);
@@ -148,6 +164,19 @@ export function PayAgainst({
           </Select>
         </div>
       </div>
+
+      {choices.length > 1 && (
+        <div>
+          <Label htmlFor="pay-account">{accountLabel}</Label>
+          <Select id="pay-account" value={pickedAccount} onChange={(e) => setAccountId(e.target.value)}>
+            {choices.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </Select>
+        </div>
+      )}
 
       {isCheque && (
         <div className="grid grid-cols-2 gap-2">

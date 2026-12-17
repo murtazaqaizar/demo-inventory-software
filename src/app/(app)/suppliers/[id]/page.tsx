@@ -5,6 +5,7 @@ import { requirePage } from "@/lib/guards";
 import { can } from "@/lib/permissions";
 import { docTitle } from "@/lib/doc-title";
 import { formatPKR } from "@/lib/money";
+import { getAccountOptions } from "@/lib/money-accounts";
 import { getCreditPurchases } from "@/lib/suppliers";
 import { getBusinessSettings } from "@/lib/settings";
 import { drawsTextHeader } from "@/lib/letterhead";
@@ -243,7 +244,7 @@ export default async function SupplierStatementPage({ params }: { params: Promis
           </RailBlock>
           {supplier.active && canPay && (
             <RailBlock title="Pay supplier">
-              <PaySupplier supplierId={supplier.id} purchases={openPurchases} />
+              <PaySupplier supplierId={supplier.id} purchases={openPurchases} accounts={await getAccountOptions()} />
             </RailBlock>
           )}
           <RailBlock title="Account">

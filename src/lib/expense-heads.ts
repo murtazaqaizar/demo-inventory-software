@@ -57,3 +57,7 @@ export async function isKnownHead(name: string): Promise<boolean> {
 export function isBuiltIn(name: string): boolean {
   return EXPENSE_CATEGORIES.some((c) => key(c) === key(name));
 }
+
+// Money the owner takes for their own use, filed on the Expenses page
+// (client request 2026-12-18) but kept out of business expenses and profit.
+export const PERSONAL_HEAD = "Personal (owner)";

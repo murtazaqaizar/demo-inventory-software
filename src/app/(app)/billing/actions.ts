@@ -11,8 +11,8 @@ import { dateFromInput } from "@/lib/dates";
 import { getLocationStockMap, getStockAtLocation } from "@/lib/stock";
 import { stockKey } from "@/lib/variants";
 import { SHOP_LOCATION_ID, locStockKey } from "@/lib/locations";
-import { belowCostNames, billTotal, buildLines, discountOf, discountPctSchema, itemRows, itemSchema, pctToBps, type BuiltLine } from "@/lib/bill-lines";
-import { discountLabel, getCustomerBalance } from "@/lib/receivables";
+import { belowCostNames, billTotal, buildLines, discountFor, discountRsSchema, itemRows, itemSchema, type BuiltLine } from "@/lib/bill-lines";
+import { getCustomerBalance } from "@/lib/receivables";
 import { audit } from "@/lib/audit";
 import { can } from "@/lib/permissions";
 import { closedPeriodError } from "@/lib/period";
@@ -31,11 +31,13 @@ import {
 
 // Form input carries rupees; everything below the line works in paisa.
 function toPaymentInputs(
-  payments: { method: "CASH" | "CHEQUE" | "ONLINE"; amountRs: number; chequeNumber?: string; chequeBank?: string; chequeDate?: string }[]
+  payments: { method: "CASH" | "CHEQUE" | "ONLINE"; amountRs: number; accountId?: string; chequeNumber?: string; chequeBank?: string; chequeDate?: string }[]
 ): PaymentInput[] {
   return payments.map((p) => ({
     method: p.method,
     amountPaisa: rupeesToPaisa(p.amountRs),
+    // A cheque has no account until it clears (the Cheques page asks then).
+    accountId: p.method === "CHEQUE" ? null : p.accountId || null,
     chequeNumber: p.chequeNumber,
     chequeBank: p.chequeBank,
     chequeDate: p.chequeDate,
@@ -67,6 +69,9 @@ export type ShortStock = {
 const paymentSchema = z.object({
   method: z.enum(["CASH", "CHEQUE", "ONLINE"]),
   amountRs: z.coerce.number().positive(),
+  // Which Cash / Bank / wallet account it went into (client request 2026-12-18).
+  // Blank = the main account of that kind.
+  accountId: z.string().optional(),
   chequeNumber: z.string().optional(),
   chequeBank: z.string().optional(),
   chequeDate: z.string().optional(),
@@ -94,9 +99,9 @@ const invoiceSchema = z.object({
   // Split payments (improvement 6). Anything not covered here becomes udhaar.
   payments: z.array(paymentSchema).default([]),
   items: z.array(itemSchema).min(1, "Add at least one line"),
-  // Whole-bill discount in percent (client request 2026-12-12). The amount is
-  // worked out here from the saved lines, never taken from the form.
-  discountPct: discountPctSchema,
+  // Whole-bill discount in rupees (client request 2026-12-18), checked here
+  // against the saved lines.
+  discountRs: discountRsSchema,
   // Old paper bill (client request 2026-12-05): moves no stock. recordOnly =
   // also counts in no balance or report (status RECORD); it takes no payment.
   isOld: z.boolean().default(false),
@@ -247,8 +252,10 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
     }
 
     const linesTotal = billTotal(lines);
-    const discountBps = pctToBps(d.discountPct);
-    const discountPaisa = discountOf(linesTotal, discountBps);
+    const disc = discountFor(linesTotal, d.discountRs);
+    if ("error" in disc) return { ok: false, error: disc.error };
+    const discountBps = 0;
+    const discountPaisa = disc.paisa;
     const total = linesTotal - discountPaisa;
     const receivedPaisa = d.payments.reduce((s, p) => s + rupeesToPaisa(p.amountRs), 0);
     if (receivedPaisa > total) {
@@ -348,7 +355,7 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
       "Invoice",
       result.id,
       `${d.isOld ? "Old bill" : "Bill"} #${result.number} for ${customer.name} — ${formatPKR(total)}${
-        discountBps ? ` after ${discountLabel(discountBps)} discount (${formatPKR(discountPaisa)})` : ""
+        discountPaisa ? ` after ${formatPKR(discountPaisa)} discount` : ""
       }${
         d.recordOnly ? " (record only)" : udhaarPaisa > 0 ? ` (${formatPKR(udhaarPaisa)} on udhaar)` : ""
       }${d.isOld && d.oldBillNo ? ` — paper bill ${d.oldBillNo}` : ""}${quotation ? ` — from quotation Q-${quotation.number}` : ""}${
@@ -430,8 +437,10 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     if (!customer) return { ok: false, error: "Customer not found." };
 
     const linesTotal = billTotal(lines);
-    const discountBps = pctToBps(d.discountPct);
-    const discountPaisa = discountOf(linesTotal, discountBps);
+    const disc = discountFor(linesTotal, d.discountRs);
+    if ("error" in disc) return { ok: false, error: disc.error };
+    const discountBps = 0;
+    const discountPaisa = disc.paisa;
     const newTotal = linesTotal - discountPaisa;
     const receivedPaisa = d.payments.reduce((s, p) => s + rupeesToPaisa(p.amountRs), 0);
     if (receivedPaisa > newTotal) return { ok: false, error: "Payments are more than the bill total." };
@@ -531,7 +540,7 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
       "Invoice",
       old.id,
       `Edited ${d.isOld ? "old bill" : "bill"} #${old.number} (${customer.name}) — now ${formatPKR(newTotal)}${
-        discountBps ? ` after ${discountLabel(discountBps)} discount` : ""
+        discountPaisa ? ` after ${formatPKR(discountPaisa)} discount` : ""
       }${
         d.recordOnly ? " (record only)" : ""
       }${d.confirmShortStock ? ` — sold past stock: ${d.shortStockReason}` : ""}`

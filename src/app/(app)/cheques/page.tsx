@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
 import { can } from "@/lib/permissions";
 import { formatPKR } from "@/lib/money";
+import { getAccountOptions } from "@/lib/money-accounts";
 import {
   Badge,
   EmptyState,
@@ -33,7 +34,9 @@ export default async function ChequesPage({
   const sp = await searchParams;
   const group = sp.group === "month" ? "month" : "status";
 
+  const accounts = canSetStatus ? await getAccountOptions() : [];
   const cheques = await prisma.cheque.findMany({
+    include: { account: { select: { name: true } } },
     orderBy:
       group === "month"
         ? { chequeDate: "desc" }
@@ -59,7 +62,7 @@ export default async function ChequesPage({
     <div>
       <PageHeader
         title="Cheques"
-        description="Track every cheque — received and issued — through pending → cleared / bounced. Clearing a cheque moves money in/out of the bank."
+        description="Track every cheque — received and issued — through pending → cleared / bounced. Clearing a cheque moves money into or out of the account you pick."
       />
 
       {canAdd && (
@@ -147,7 +150,11 @@ export default async function ChequesPage({
                           {canSetStatus && (
                             <td className={tdClass} data-label="Action">
                               {c.status === "PENDING" ? (
-                                <ChequeStatusButtons chequeId={c.id} direction={c.direction} />
+                                <ChequeStatusButtons chequeId={c.id} direction={c.direction} accounts={accounts} />
+                              ) : c.status === "CLEARED" && c.account ? (
+                                <span className="text-[13px] text-ink-muted">
+                                  {c.direction === "RECEIVED" ? "Into" : "From"} {c.account.name}
+                                </span>
                               ) : (
                                 <span className="text-ink-faint">—</span>
                               )}

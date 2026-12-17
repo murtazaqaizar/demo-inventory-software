@@ -45,7 +45,8 @@ export function docTotal(doc: {
   return sumLines(doc.items) - doc.discountPaisa;
 }
 
-/** Percent text for a stored discount: 1050 → "10.5%". */
+/** Percent text for a stored discount: 1050 → "10.5%". Only bills saved
+ * 2026-12-12 to 2026-12-18 have one; newer discounts are a rupee amount. */
 export const discountLabel = (bps: number) => `${Number((bps / 100).toFixed(2))}%`;
 
 /**

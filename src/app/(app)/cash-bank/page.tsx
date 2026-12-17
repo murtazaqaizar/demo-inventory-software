@@ -19,6 +19,7 @@ import {
   thNumClass,
 } from "@/components/ui";
 import { CashForms } from "./cash-forms";
+import { AccountsPanel } from "./accounts-panel";
 import { SearchBar, Pagination } from "@/components/list-controls";
 import { dayEnd, dayStart } from "@/lib/dates";
 import type { Prisma } from "@/generated/prisma/client";
@@ -100,15 +101,19 @@ export default async function CashBankPage({
     <div>
       <PageHeader
         title="Cash & Bank"
-        description="Cash-in-hand and bank tracked separately. Record owner withdrawals, transfers and opening balances."
+        description="Cash in hand and each bank or wallet account tracked separately. Record owner withdrawals, transfers and opening balances."
       />
 
       <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
         <div className="min-w-0 flex-1">
+          <div className="mb-6">
+            <AccountsPanel accounts={accounts} canEdit={canAdjust} />
+          </div>
+
           {(canMove || canAdjust) && (
             <div className="mb-6">
               <CashForms
-                accounts={accounts.map((a) => ({ id: a.id, name: a.name, kind: a.kind }))}
+                accounts={accounts.filter((a) => a.active).map((a) => ({ id: a.id, name: a.name, kind: a.kind }))}
                 canMove={canMove}
                 canAdjust={canAdjust}
               />
@@ -209,7 +214,7 @@ export default async function CashBankPage({
 
         <Rail>
           <RailBlock title="Balances">
-            {accounts.map((a) => (
+            {accounts.filter((a) => a.active || a.balancePaisa !== 0).map((a) => (
               <RailStat key={a.id} label={a.name} value={formatPKR(a.balancePaisa)} />
             ))}
             {accounts.length > 1 && (

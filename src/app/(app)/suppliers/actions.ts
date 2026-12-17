@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
-import { requireMoneyAccountId } from "@/lib/money-accounts";
+import { pickMoneyAccountId, requireMoneyAccountId } from "@/lib/money-accounts";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requirePermApi } from "@/lib/guards";
@@ -137,6 +137,8 @@ const paymentSchema = z.object({
   amountRs: z.coerce.number().positive("Enter an amount"),
   // Paid from (client request 2026-12-08). Cash was the only choice before.
   method: z.enum(["CASH", "BANK"]).default("CASH"),
+  // Which Cash / Bank / wallet account it left (client request 2026-12-18).
+  accountId: z.string().optional(),
   note: z.string().optional(),
 });
 
@@ -148,7 +150,7 @@ export async function recordSupplierPayment(formData: FormData): Promise<ActionR
     const user = await requirePermApi("supplierPay");
     const parsed = paymentSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
-    const { supplierId, method, note } = parsed.data;
+    const { supplierId, method, accountId, note } = parsed.data;
     const amountPaisa = rupeesToPaisa(parsed.data.amountRs);
 
     const links: { purchaseId: string; amountPaisa: number }[] = [];
@@ -206,7 +208,7 @@ export async function recordSupplierPayment(formData: FormData): Promise<ActionR
       // ... and take the money out of the account it was paid from (feature 24).
       await tx.moneyMovement.create({
         data: {
-          accountId: await requireMoneyAccountId(tx, method),
+          accountId: await pickMoneyAccountId(tx, method, accountId),
           type: "SUPPLIER_PAYMENT",
           amountPaisa: -amountPaisa,
           note: `Paid ${supplierName}${againstWords}`,

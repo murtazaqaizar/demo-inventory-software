@@ -48,6 +48,9 @@ const statusSchema = z.object({
   // Where the money landed when cleared: cashed at the bank counter (CASH in hand)
   // or deposited to the bank account. Ignored on BOUNCE.
   destination: z.enum(["CASH", "BANK"]).default("BANK"),
+  // The exact account (client request 2026-12-18: many banks and wallets).
+  // When given it wins over `destination`.
+  accountId: z.string().optional(),
 });
 
 // Follow a cheque to cleared/bounced (feature 23). On CLEAR, move money in/out of the
@@ -57,25 +60,37 @@ export async function setChequeStatus(formData: FormData): Promise<ActionResult>
     await requirePermApi("chequeStatus");
     const parsed = statusSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: "Invalid input" };
-    const { chequeId, status, destination } = parsed.data;
+    const { chequeId, status, destination, accountId: pickedId } = parsed.data;
 
     const cheque = await prisma.cheque.findUnique({ where: { id: chequeId } });
     if (!cheque) return { ok: false, error: "Cheque not found" };
     if (cheque.status !== "PENDING") return { ok: false, error: "Cheque is not pending" };
 
+    let account: { id: string; name: string; kind: "CASH" | "BANK" } | null = null;
+    if (status === "CLEARED") {
+      if (pickedId) {
+        account = await prisma.moneyAccount.findFirst({ where: { id: pickedId, active: true }, select: { id: true, name: true, kind: true } });
+        if (!account) return { ok: false, error: "That account is gone or hidden. Refresh the page and pick another." };
+      } else {
+        const id = await requireMoneyAccountId(prisma, destination);
+        account = await prisma.moneyAccount.findUnique({ where: { id }, select: { id: true, name: true, kind: true } });
+      }
+    }
+
     await prisma.$transaction(async (tx) => {
       await tx.cheque.update({
         where: { id: chequeId },
-        data: { status, clearedAt: status === "CLEARED" ? new Date() : null },
+        data: { status, clearedAt: status === "CLEARED" ? new Date() : null, accountId: account?.id ?? null },
       });
-      if (status === "CLEARED") {
-        // Cash the cheque into hand, or deposit it to the bank — the owner chooses.
+      if (status === "CLEARED" && account) {
+        // Cashed into hand, or deposited into / drawn on the account picked.
+        // The note keeps its old "→ cash / bank" start: older code reads it back.
         await tx.moneyMovement.create({
           data: {
-            accountId: await requireMoneyAccountId(tx, destination),
+            accountId: account.id,
             type: "CHEQUE_CLEAR",
             amountPaisa: cheque.direction === "RECEIVED" ? cheque.amountPaisa : -cheque.amountPaisa,
-            note: `Cheque ${cheque.number} (${cheque.direction}) → ${destination === "CASH" ? "cash" : "bank"}`,
+            note: `Cheque ${cheque.number} (${cheque.direction}) → ${account.kind === "CASH" ? "cash" : "bank"} (${account.name})`,
           },
         });
       }

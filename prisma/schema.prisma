@@ -326,6 +326,10 @@ model Purchase {
   // takes the goods value + landed extras out of that account. Null with
   // onCredit false = an old purchase from before money was tracked here.
   paidFrom       AccountKind?
+  // Which Cash or Bank account it came out of (client request 2026-12-18: many
+  // bank and wallet accounts). Null on older purchases: the first of that kind.
+  paidFromAccountId String?
+  paidFromAccount   MoneyAccount? @relation("PurchasePaidFrom", fields: [paidFromAccountId], references: [id], onDelete: SetNull)
   // landed-cost extras for imports (paisa), spread across items (feature 8)
   freightPaisa   Int       @default(0)
   dutyPaisa      Int       @default(0)
@@ -536,6 +540,10 @@ model InvoicePayment {
   amountPaisa Int
   chequeId    String?       @unique
   cheque      Cheque?       @relation(fields: [chequeId], references: [id])
+  // Which account cash or online money went into (client request 2026-12-18).
+  // Null on older rows and on cheques: the first Cash / Bank account.
+  accountId   String?
+  account     MoneyAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
   createdAt   DateTime      @default(now())
 
   @@index([invoiceId])
@@ -629,6 +637,9 @@ model Payment {
   method      PaymentMethod @default(CASH)
   chequeId    String?       @unique
   cheque      Cheque?       @relation(fields: [chequeId], references: [id])
+  // Which account the money went into, as on InvoicePayment.accountId.
+  accountId   String?
+  account     MoneyAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
   note        String?
   date        DateTime      @default(now())
   // A payment entered by mistake is REVERSED, never deleted (accounting P1): the
@@ -686,6 +697,10 @@ model Cheque {
   status      ChequeStatus    @default(PENDING)
   partyName   String? // who it's from/to
   clearedAt   DateTime?
+  // The account a cleared cheque went into (received) or came out of (issued).
+  // Older cleared cheques have none: their CHEQUE_CLEAR movement's note says.
+  accountId   String?
+  account     MoneyAccount?   @relation(fields: [accountId], references: [id], onDelete: SetNull)
   createdAt   DateTime        @default(now())
 
   payment        Payment?
@@ -699,14 +714,25 @@ enum AccountKind {
   BANK // bank account (feature 24)
 }
 
+// The shop adds its own accounts (client request 2026-12-18: two UBL, two Bank
+// Al Habib, JazzCash, Easypaisa). JazzCash / Easypaisa are kind BANK: money
+// that is not cash in hand. The oldest Cash and oldest Bank account are the
+// defaults, and what every older payment with no account of its own used.
 model MoneyAccount {
   id        String      @id @default(cuid())
   name      String
   kind      AccountKind
+  detail    String? // account number, branch or wallet number, for the owner
+  // Hidden from the pick lists; kept because its movements are history.
+  active    Boolean     @default(true)
   createdAt DateTime    @default(now())
 
-  movements MoneyMovement[]
-  expenses  Expense[]
+  movements       MoneyMovement[]
+  expenses        Expense[]
+  invoicePayments InvoicePayment[]
+  payments        Payment[]
+  cheques         Cheque[]
+  purchases       Purchase[] @relation("PurchasePaidFrom")
 }
 
 enum MoneyMovementType {
@@ -765,6 +791,15 @@ model Expense {
   // was asked; those were always taken from Cash.
   paidFromId  String?
   paidFrom    MoneyAccount? @relation(fields: [paidFromId], references: [id])
+  // How it was paid (client request 2026-12-18): CASH, CHEQUE, TRANSFER or CARD
+  // (card / ATM withdrawal). Null on older expenses (cash). chequeNo and paidTo
+  // are free text for the owner's record.
+  payMethod   String?
+  chequeNo    String?
+  paidTo      String?
+  // Money taken out for the owner's own use: listed with the expenses but
+  // never counted in business expenses or profit. Its movement is a DRAWING.
+  personal    Boolean  @default(false)
   // Voided, never deleted: the expense stays on record and a reversing
   // movement dated the day of the void puts the money back.
   voidedAt    DateTime?

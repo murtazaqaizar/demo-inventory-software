@@ -7,6 +7,7 @@ import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
 import { fromMilli } from "@/lib/qty";
 import { dateInputValue, isToday, todayInputValue } from "@/lib/dates";
 import { locationChoice } from "@/lib/stock";
+import { getAccountOptions } from "@/lib/money-accounts";
 import { PageHeader } from "@/components/ui";
 import { BillingBuilder } from "../../new/billing-builder";
 
@@ -50,6 +51,7 @@ export default async function EditBillPage({
         {...await locationChoice(products.map((p) => p.id))}
         canOldBill={canOldBill}
         isOwner={user.role === "OWNER"}
+        accounts={await getAccountOptions()}
         edit={{
           invoiceId: invoice.id,
           number: invoice.number,
@@ -69,11 +71,11 @@ export default async function EditBillPage({
             costRs: it.productId ? 0 : it.unitCostPaisa / 100,
             isSample: it.isSample,
           })),
-          payments: invoice.payments.map((p) => ({ method: p.method as "CASH" | "CHEQUE" | "ONLINE", amountRs: p.amountPaisa / 100 })),
+          payments: invoice.payments.map((p) => ({ method: p.method as "CASH" | "CHEQUE" | "ONLINE", amountRs: p.amountPaisa / 100, accountId: p.accountId })),
           isOld: invoice.isOld,
           oldBillNo: invoice.oldBillNo ?? undefined,
           recordOnly: invoice.status === "RECORD",
-          discountPct: invoice.discountBps / 100,
+          discountRs: invoice.discountPaisa / 100,
         }}
       />
     </div>

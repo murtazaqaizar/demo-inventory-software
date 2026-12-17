@@ -9,17 +9,27 @@ import { TX_OPTIONS } from "@/lib/tx";
 import { requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
-import { isBuiltIn, isKnownHead } from "@/lib/expense-heads";
+import { isBuiltIn, isKnownHead, PERSONAL_HEAD } from "@/lib/expense-heads";
 
 export type ActionResult = { ok: boolean; error?: string };
 
 const expenseSchema = z.object({
-  category: z.string().min(1, "Category is required"),
+  // Not sent for personal money, which has no head of its own.
+  category: z.string().optional(),
   amountRs: z.coerce.number().positive("Enter an amount"),
   date: z.string().optional(),
   note: z.string().optional(),
   accountId: z.string().optional(), // Cash or Bank; blank means Cash
+  // Client request 2026-12-18: "a cheque from this bank, or I transferred from
+  // this bank, or I withdrew money via card from this bank to give to someone".
+  payMethod: z.enum(["CASH", "CHEQUE", "TRANSFER", "CARD"]).optional(),
+  chequeNo: z.string().trim().max(40).optional(),
+  paidTo: z.string().trim().max(80).optional(),
+  // Taken out for the owner's own use: a drawing, never a business cost.
+  personal: z.string().optional(),
 });
+
+const METHOD_WORD = { CASH: "cash", CHEQUE: "cheque", TRANSFER: "transfer", CARD: "card / ATM" } as const;
 
 // Record a running expense (spec feature 26) and reduce cash so money stays accurate.
 export async function createExpense(formData: FormData): Promise<ActionResult> {
@@ -29,10 +39,13 @@ export async function createExpense(formData: FormData): Promise<ActionResult> {
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const d = parsed.data;
 
+    const personal = d.personal === "1";
+    const category = personal ? PERSONAL_HEAD : d.category ?? "";
+    if (!category) return { ok: false, error: "Pick a head for the expense." };
     // The dropdown is only a suggestion; the server decides what counts as a
     // head, or a hand-made request could file an expense under anything.
-    if (!(await isKnownHead(d.category))) {
-      return { ok: false, error: `"${d.category}" is not one of your expense heads.` };
+    if (!personal && !(await isKnownHead(category))) {
+      return { ok: false, error: `"${category}" is not one of your expense heads.` };
     }
 
     const amountPaisa = rupeesToPaisa(d.amountRs);
@@ -53,19 +66,29 @@ export async function createExpense(formData: FormData): Promise<ActionResult> {
           : "There is no Cash account to pay this from. Set one up on the Cash & Bank page first.",
       };
     }
+    if (!account.active) return { ok: false, error: `${account.name} is hidden on the Cash & Bank page. Pick another account.` };
+    // Cash leaves a Cash account; a cheque, transfer or card leaves a bank.
+    const payMethod = account.kind === "CASH" ? "CASH" : d.payMethod && d.payMethod !== "CASH" ? d.payMethod : "TRANSFER";
+    const chequeNo = payMethod === "CHEQUE" ? d.chequeNo || null : null;
+    if (payMethod === "CHEQUE" && !chequeNo) return { ok: false, error: "Type the cheque number." };
+    const paidTo = d.paidTo || null;
 
     const note = d.note?.trim() || null;
+    // What Cash & Bank shows: head, who it went to, how, and the note.
+    const how = payMethod === "CASH" ? "" : ` · ${METHOD_WORD[payMethod]}${chequeNo ? ` #${chequeNo}` : ""}`;
+    const lineNote = movementNote(category, [paidTo ? `to ${paidTo}` : null, note].filter(Boolean).join(" — ") || null) + how;
     await prisma.$transaction(async (tx) => {
       const expense = await tx.expense.create({
-        data: { category: d.category, amountPaisa, note, date: when, paidFromId: account.id },
+        data: { category, amountPaisa, note, date: when, paidFromId: account.id, payMethod, chequeNo, paidTo, personal },
       });
       await tx.moneyMovement.create({
         data: {
           accountId: account.id,
-          type: "EXPENSE",
+          // Personal money is an owner drawing: out of the account, never a cost.
+          type: personal ? "DRAWING" : "EXPENSE",
           amountPaisa: -amountPaisa,
           // Head and note together, so the line in Cash & Bank says what it was for.
-          note: movementNote(d.category, note),
+          note: lineNote,
           date: when,
           expenseId: expense.id,
         },
@@ -106,7 +129,7 @@ export async function voidExpense(formData: FormData): Promise<ActionResult> {
 
     // Put back exactly what left each account for this expense. An expense
     // entered before expenses were tied to their movement has none linked; those
-    // were always paid from Cash.
+    // were always paid from Cash. A personal one reverses as a drawing.
     const out = new Map<string, number>();
     for (const m of expense.movements) out.set(m.accountId, (out.get(m.accountId) ?? 0) + m.amountPaisa);
     if (expense.movements.length === 0) {
@@ -128,7 +151,7 @@ export async function voidExpense(formData: FormData): Promise<ActionResult> {
       for (const [accountId, sum] of out) {
         if (sum === 0) continue;
         await tx.moneyMovement.create({
-          data: { accountId, type: "EXPENSE", amountPaisa: -sum, note: label, date: now, expenseId: id },
+          data: { accountId, type: expense.personal ? "DRAWING" : "EXPENSE", amountPaisa: -sum, note: label, date: now, expenseId: id },
         });
       }
     }, TX_OPTIONS);

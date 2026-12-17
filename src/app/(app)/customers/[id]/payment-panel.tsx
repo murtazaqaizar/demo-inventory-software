@@ -5,6 +5,7 @@
 
 import { AdvanceRow, LinkedDocRow, PayAgainst, type OpenDoc } from "@/components/pay-against";
 import { addBillToPayment, recordCustomerPayment, removeBillFromPayment } from "../actions";
+import type { AccountOption } from "@/lib/money-accounts";
 
 const METHODS = [
   { value: "CASH", label: "Cash" },
@@ -12,7 +13,7 @@ const METHODS = [
   { value: "CHEQUE", label: "Cheque" },
 ];
 
-export function ReceivePayment({ customerId, bills }: { customerId: string; bills: OpenDoc[] }) {
+export function ReceivePayment({ customerId, bills, accounts = [] }: { customerId: string; bills: OpenDoc[]; accounts?: AccountOption[] }) {
   return (
     <PayAgainst
       hidden={{ customerId }}
@@ -21,6 +22,9 @@ export function ReceivePayment({ customerId, bills }: { customerId: string; bill
       docWord="bill"
       methods={METHODS}
       chequeMethod="CHEQUE"
+      accounts={accounts}
+      accountKinds={{ CASH: "CASH", ONLINE: "BANK" }}
+      accountLabel="Received into"
       submitLabel="Record payment"
       action={recordCustomerPayment}
     />

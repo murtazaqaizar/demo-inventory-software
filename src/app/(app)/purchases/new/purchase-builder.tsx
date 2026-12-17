@@ -17,6 +17,7 @@ import { LineColorSelect } from "@/components/line-color";
 import { formatPKR } from "@/lib/money";
 import { lineAmount, qtyStep, toMilli } from "@/lib/qty";
 import { SHOP_LOCATION_ID, type LocationRef } from "@/lib/locations";
+import type { AccountOption } from "@/lib/money-accounts";
 
 // Same shape the billing screen feeds its picker, plus the cost side — on a
 // purchase you want to see what this product last cost you while typing.
@@ -36,6 +37,7 @@ export type PurchaseInitial = {
   // How it was paid (client request 2026-12-08). NONE = an old purchase from
   // before money was tracked; only offered when editing one of those.
   paidBy: PaidBy;
+  paidFromAccountId?: string | null; // which Cash / Bank account (2026-12-18)
   freightRs: string;
   dutyRs: string;
   clearingRs: string;
@@ -66,7 +68,10 @@ export function PurchaseBuilder({
   initial,
   locations = [],
   purchaseOrder,
+  accounts = [],
 }: {
+  /** Cash / Bank / wallet accounts in use (client request 2026-12-18). */
+  accounts?: AccountOption[];
   products: ProductOpt[];
   suppliers: SupplierOpt[];
   initial?: PurchaseInitial;
@@ -86,6 +91,9 @@ export function PurchaseBuilder({
   const [supplierId, setSupplierId] = useState(initial?.supplierId ?? "");
   const [isImport, setIsImport] = useState(initial?.isImport ?? false);
   const [paidBy, setPaidBy] = useState<PaidBy>(initial?.paidBy ?? "CASH");
+  const [paidFromAccountId, setPaidFromAccountId] = useState(initial?.paidFromAccountId ?? "");
+  const payChoices = paidBy === "CASH" || paidBy === "BANK" ? accounts.filter((a) => a.kind === paidBy) : [];
+  const payAccount = payChoices.find((a) => a.id === paidFromAccountId) ?? payChoices[0];
   const [freightRs, setFreightRs] = useState(initial?.freightRs ?? "0");
   const [dutyRs, setDutyRs] = useState(initial?.dutyRs ?? "0");
   const [clearingRs, setClearingRs] = useState(initial?.clearingRs ?? "0");
@@ -238,6 +246,7 @@ export function PurchaseBuilder({
       supplierId: supplierId || undefined,
       isImport,
       paidBy,
+      paidFromAccountId: payAccount?.id,
       purchaseOrderId: purchaseOrder?.id,
       freightRs: Number(freightRs) || 0,
       dutyRs: Number(dutyRs) || 0,
@@ -302,16 +311,30 @@ export function PurchaseBuilder({
             <Label htmlFor="paid-by">Paid by</Label>
             <Select id="paid-by" value={paidBy} onChange={(e) => setPaidBy(e.target.value as PaidBy)}>
               <option value="CASH">Cash in hand</option>
-              <option value="BANK">Bank</option>
+              <option value="BANK">Bank / wallet</option>
               <option value="CREDIT">On credit (add to what I owe the supplier)</option>
               {legacyUnpaid && <option value="NONE">Not recorded (old purchase)</option>}
             </Select>
+            {payChoices.length > 1 && (
+              <Select
+                aria-label="Paid from account"
+                className="mt-2"
+                value={payAccount?.id}
+                onChange={(e) => setPaidFromAccountId(e.target.value)}
+              >
+                {payChoices.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    from {a.name}
+                  </option>
+                ))}
+              </Select>
+            )}
             <p className="mt-1.5 text-[13px] text-ink-muted">
               {paidBy === "CREDIT"
                 ? "Pay the supplier later from the Suppliers page."
                 : paidBy === "NONE"
                   ? "Left as it was: this old purchase changes no cash or bank balance."
-                  : `${formatPKR(totalValuePaisa + extrasPaisa)} comes out of ${paidBy === "CASH" ? "Cash in Hand" : "the Bank"}.`}
+                  : `${formatPKR(totalValuePaisa + extrasPaisa)} comes out of ${payAccount?.name ?? (paidBy === "CASH" ? "Cash in Hand" : "the Bank")}.`}
             </p>
           </div>
           <div>

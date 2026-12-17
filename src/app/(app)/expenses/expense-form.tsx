@@ -22,9 +22,26 @@ export function ExpenseForm({
 }) {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
+  // Business or personal, which account, and how (client request 2026-12-18:
+  // "a cheque from this bank, or I transferred from this bank, or I withdrew
+  // money via card from this bank to give to someone" — all in one place).
+  const cashId = accounts.find((a) => a.kind === "CASH")?.id ?? accounts[0]?.id ?? "";
+  const [personal, setPersonal] = useState(false);
+  const [accountId, setAccountId] = useState(cashId);
+  const [payMethod, setPayMethod] = useState<"CHEQUE" | "TRANSFER" | "CARD">("TRANSFER");
+  const fromBank = accounts.find((a) => a.id === accountId)?.kind === "BANK";
+
   // `n` counts saves, so two saves in a row each clear the form.
   const [state, formAction, pending] = useActionState(
-    async (p: ActionResult & { n: number }, fd: FormData) => ({ ...(await createExpense(fd)), n: p.n + 1 }),
+    async (p: ActionResult & { n: number }, fd: FormData) => {
+      const res = await createExpense(fd);
+      if (res.ok) {
+        setPersonal(false);
+        setAccountId(cashId);
+        setPayMethod("TRANSFER");
+      }
+      return { ...res, n: p.n + 1 };
+    },
     { ok: false, n: 0 }
   );
 
@@ -75,15 +92,31 @@ export function ExpenseForm({
 
       {canAdd && (
       <form ref={formRef} action={formAction} className="grid grid-cols-1 gap-3 sm:grid-cols-5 sm:items-end">
+        <fieldset className="flex flex-wrap gap-x-5 gap-y-1 text-[15px] sm:col-span-5">
+          <legend className="sr-only">What is this money for</legend>
+          <label className="flex items-center gap-2">
+            <input type="radio" checked={!personal} onChange={() => setPersonal(false)} />
+            Business expense
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="radio" checked={personal} onChange={() => setPersonal(true)} />
+            Personal / taken out for myself
+          </label>
+          {personal && <input type="hidden" name="personal" value="1" />}
+        </fieldset>
         <div>
           <Label htmlFor="e-cat">Head</Label>
-          <Select id="e-cat" name="category" defaultValue="Electricity">
-            {heads.map((h) => (
-              <option key={h.name} value={h.name}>
-                {h.name}
-              </option>
-            ))}
-          </Select>
+          {personal ? (
+            <p className="flex h-10 items-center text-[15px] text-ink-muted">Personal (owner)</p>
+          ) : (
+            <Select id="e-cat" name="category" defaultValue="Electricity">
+              {heads.map((h) => (
+                <option key={h.name} value={h.name}>
+                  {h.name}
+                </option>
+              ))}
+            </Select>
+          )}
         </div>
         <div>
           <Label htmlFor="e-amt">Amount (Rs)</Label>
@@ -99,7 +132,7 @@ export function ExpenseForm({
         </div>
         <div>
           <Label htmlFor="e-acct">Paid from</Label>
-          <Select id="e-acct" name="accountId" defaultValue={accounts.find((a) => a.kind === "CASH")?.id}>
+          <Select id="e-acct" name="accountId" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name}
@@ -116,9 +149,39 @@ export function ExpenseForm({
             {pending ? "…" : "Add expense"}
           </Button>
         </div>
+        {fromBank && (
+          <div>
+            <Label htmlFor="e-how">How</Label>
+            <Select
+              id="e-how"
+              name="payMethod"
+              value={payMethod}
+              onChange={(e) => setPayMethod(e.target.value as typeof payMethod)}
+            >
+              <option value="TRANSFER">Bank transfer</option>
+              <option value="CHEQUE">Cheque</option>
+              <option value="CARD">Card / ATM withdrawal</option>
+            </Select>
+          </div>
+        )}
+        {fromBank && payMethod === "CHEQUE" && (
+          <div>
+            <Label htmlFor="e-chq">Cheque no.</Label>
+            <Input id="e-chq" name="chequeNo" required maxLength={40} className="font-mono" />
+          </div>
+        )}
+        <div className={fromBank ? (payMethod === "CHEQUE" ? "sm:col-span-3" : "sm:col-span-4") : "sm:col-span-5"}>
+          <Label htmlFor="e-to">Paid to (optional)</Label>
+          <Input id="e-to" name="paidTo" maxLength={80} placeholder="Who got the money, e.g. K-Electric, Ali (driver)" />
+        </div>
         <div className="sm:col-span-5">
           <Input name="note" placeholder="Note (optional) — what it was for" />
         </div>
+        {personal && (
+          <p className="text-[13px] text-ink-muted sm:col-span-5">
+            Personal money comes out of the account but is not a business expense: it is not counted in expenses or profit.
+          </p>
+        )}
       </form>
       )}
       {state.error && <p className="mt-2 text-sm text-bad">{state.error}</p>}

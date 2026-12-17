@@ -5,13 +5,14 @@
 
 import { LinkedDocRow, PayAgainst, type OpenDoc } from "@/components/pay-against";
 import { recordSupplierPayment, removePurchaseFromSupplierPayment } from "../actions";
+import type { AccountOption } from "@/lib/money-accounts";
 
 const METHODS = [
   { value: "CASH", label: "Cash" },
   { value: "BANK", label: "Bank" },
 ];
 
-export function PaySupplier({ supplierId, purchases }: { supplierId: string; purchases: OpenDoc[] }) {
+export function PaySupplier({ supplierId, purchases, accounts = [] }: { supplierId: string; purchases: OpenDoc[]; accounts?: AccountOption[] }) {
   return (
     <PayAgainst
       hidden={{ supplierId }}
@@ -19,6 +20,9 @@ export function PaySupplier({ supplierId, purchases }: { supplierId: string; pur
       fieldPrefix="purchase_"
       docWord="purchase"
       methods={METHODS}
+      accounts={accounts}
+      accountKinds={{ CASH: "CASH", BANK: "BANK" }}
+      accountLabel="Paid from"
       submitLabel="Record payment"
       action={recordSupplierPayment}
     />

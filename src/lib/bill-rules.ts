@@ -23,11 +23,13 @@ export function cashSaleError(isCashCustomer: boolean, udhaarPaisa: number): str
 
 // Same cash/online payments as before (cheques always count as changed).
 export const sameMoney = (
-  a: { method: string; amountPaisa: number; chequeId?: string | null }[],
-  b: { method: string; amountPaisa: number }[]
+  a: { method: string; amountPaisa: number; chequeId?: string | null; accountId?: string | null }[],
+  b: { method: string; amountPaisa: number; accountId?: string | null }[]
 ) => {
   if (a.some((p) => p.chequeId) || b.some((p) => p.method === "CHEQUE")) return false;
-  const key = (x: { method: string; amountPaisa: number }[]) => x.map((p) => `${p.method}:${p.amountPaisa}`).sort().join(",");
+  // The account counts too: moving a payment from UBL 1 to JazzCash is a change.
+  const key = (x: { method: string; amountPaisa: number; accountId?: string | null }[]) =>
+    x.map((p) => `${p.method}:${p.amountPaisa}:${p.accountId ?? ""}`).sort().join(",");
   return key(a) === key(b);
 };
 

@@ -6,6 +6,7 @@ import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
 import { todayInputValue } from "@/lib/dates";
 import { locationChoice } from "@/lib/stock";
+import { getAccountOptions } from "@/lib/money-accounts";
 import { PageHeader } from "@/components/ui";
 import { BillingBuilder } from "./billing-builder";
 
@@ -45,6 +46,7 @@ export default async function NewBillPage({
         canOldBill={canOldBill}
         startOld={startOld}
         isOwner={user.role === "OWNER"}
+        accounts={await getAccountOptions()}
       />
     </div>
   );

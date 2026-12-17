@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listLocations } from "@/lib/products";
+import { getAccountOptions } from "@/lib/money-accounts";
 import { PageHeader } from "@/components/ui";
 import { PurchaseBuilder } from "./purchase-builder";
 
@@ -23,6 +24,7 @@ export default async function NewPurchasePage() {
         products={await toPickerProducts(products, { withCost: true })}
         suppliers={suppliers.map((s) => ({ id: s.id, name: s.name }))}
         locations={await listLocations()}
+        accounts={await getAccountOptions()}
       />
     </div>
   );

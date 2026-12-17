@@ -7,6 +7,7 @@ import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
 import { fromMilli } from "@/lib/qty";
 import { dateInputValue, todayInputValue } from "@/lib/dates";
 import { locationChoice } from "@/lib/stock";
+import { getAccountOptions } from "@/lib/money-accounts";
 import { PageHeader } from "@/components/ui";
 import { BillingBuilder } from "../../new/billing-builder";
 
@@ -44,6 +45,7 @@ export default async function ReissueBillPage({ params }: { params: Promise<{ id
         {...await locationChoice(products.map((p) => p.id))}
         canOldBill={canOldBill}
         isOwner={user.role === "OWNER"}
+        accounts={await getAccountOptions()}
         reissue={{ invoiceId: invoice.id, number: invoice.number }}
         seed={{
           customerId: invoice.customerId,
@@ -64,11 +66,11 @@ export default async function ReissueBillPage({ params }: { params: Promise<{ id
           })),
           payments: invoice.payments
             .filter((p) => !p.chequeId)
-            .map((p) => ({ method: p.method as "CASH" | "CHEQUE" | "ONLINE", amountRs: p.amountPaisa / 100 })),
+            .map((p) => ({ method: p.method as "CASH" | "CHEQUE" | "ONLINE", amountRs: p.amountPaisa / 100, accountId: p.accountId })),
           isOld: invoice.isOld,
           oldBillNo: invoice.oldBillNo ?? undefined,
           recordOnly: invoice.status === "RECORD",
-          discountPct: invoice.discountBps / 100,
+          discountRs: invoice.discountPaisa / 100,
         }}
       />
     </div>

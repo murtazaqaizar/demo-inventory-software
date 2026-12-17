@@ -12,8 +12,10 @@ import {
   Select,
   StickyActionBar,
   TotalReadout,
+  numInputClass,
 } from "@/components/ui";
 import { ProductPicker, type PickerProduct } from "@/components/product-picker";
+import type { AccountOption } from "@/lib/money-accounts";
 import { LineColorSelect } from "@/components/line-color";
 import { formatPKR } from "@/lib/money";
 import { productLabel } from "@/lib/product-label";
@@ -36,11 +38,11 @@ type Line = {
   isSample: boolean;
   lastHint?: string | null;
 };
-type Pay = { method: "CASH" | "CHEQUE" | "ONLINE"; amountRs: string; chequeNumber: string; chequeBank: string; chequeDate: string };
+type Pay = { method: "CASH" | "CHEQUE" | "ONLINE"; amountRs: string; accountId: string; chequeNumber: string; chequeBank: string; chequeDate: string };
 
 const emptyLine: Line = { kind: "stock", productId: "", colorId: "", description: "", unitId: PIECE_UNIT_ID, qty: "", rateRs: "", costRs: "", isSample: false };
 const emptyCustom: Line = { ...emptyLine, kind: "custom" };
-const emptyPay: Pay = { method: "CASH", amountRs: "", chequeNumber: "", chequeBank: "", chequeDate: "" };
+const emptyPay: Pay = { method: "CASH", amountRs: "", accountId: "", chequeNumber: "", chequeBank: "", chequeDate: "" };
 
 // What the form starts from: a saved bill or quotation being edited, or a
 // quotation being turned into a bill.
@@ -61,6 +63,7 @@ export type BillSeed = {
   payments: {
     method: "CASH" | "CHEQUE" | "ONLINE";
     amountRs: number;
+    accountId?: string | null;
     chequeNumber?: string;
     chequeBank?: string;
     chequeDate?: string;
@@ -69,7 +72,7 @@ export type BillSeed = {
   isOld?: boolean;
   oldBillNo?: string;
   recordOnly?: boolean; // counts in no balance or report
-  discountPct?: number; // whole-bill discount, e.g. 10.5
+  discountRs?: number; // whole-bill discount in rupees, e.g. 100
 };
 
 export type BillEdit = BillSeed & { invoiceId: string; number: number };
@@ -90,7 +93,10 @@ export function BillingBuilder({
   startOld = false,
   reissue,
   isOwner = false,
+  accounts = [],
 }: {
+  /** Cash / Bank / wallet accounts in use, for "Into" on each payment (client request 2026-12-18). */
+  accounts?: AccountOption[];
   products: PickerProduct[];
   /** Stock locations (client C). With fewer than two, no "Sell from" choice is shown. */
   locations?: LocationRef[];
@@ -178,6 +184,7 @@ export function BillingBuilder({
           ...emptyPay,
           method: p.method,
           amountRs: String(p.amountRs),
+          accountId: p.accountId ?? "",
           chequeNumber: p.chequeNumber ?? "",
           chequeBank: p.chequeBank ?? "",
           chequeDate: p.chequeDate ?? "",
@@ -191,12 +198,12 @@ export function BillingBuilder({
   const amountOf = (l: Line) =>
     l.isSample ? 0 : lineAmount(toMilli(l.qty || 0) || 0, Math.round((Number(l.rateRs) || 0) * 100));
   const linesPaisa = useMemo(() => lines.reduce((s, l) => s + amountOf(l), 0), [lines]);
-  // Whole-bill discount (client request 2026-12-12): a percent, taken off the
-  // lines total and rounded once. The server works it out again the same way.
-  const [discountPct, setDiscountPct] = useState(init?.discountPct ? String(init.discountPct) : "");
-  const discountBps = Math.round(Math.min(Math.max(Number(discountPct) || 0, 0), 99.99) * 100);
-  const discountPaisa = Math.round((linesPaisa * discountBps) / 10000);
-  const totalPaisa = linesPaisa - discountPaisa;
+  // Whole-bill discount in rupees (client request 2026-12-18: Rs 5,100 less a
+  // Rs 100 discount = Rs 5,000). The server checks it again against the lines.
+  const [discountRs, setDiscountRs] = useState(init?.discountRs ? String(init.discountRs) : "");
+  const discountPaisa = Math.max(0, Math.round((Number(discountRs) || 0) * 100));
+  const discountTooBig = discountPaisa > linesPaisa;
+  const totalPaisa = linesPaisa - Math.min(discountPaisa, linesPaisa);
   const paidPaisa = useMemo(
     () => payments.reduce((s, p) => s + Math.round((Number(p.amountRs) || 0) * 100), 0),
     [payments]
@@ -300,8 +307,8 @@ export function BillingBuilder({
       setError("Add at least one line with a product (or custom item name) and quantity.");
       return;
     }
-    if (Number(discountPct) < 0 || Number(discountPct) >= 100) {
-      setError("Discount must be from 0 to under 100%.");
+    if (Number(discountRs) < 0 || discountTooBig) {
+      setError("The discount can't be more than the bill.");
       return;
     }
     const noColor = lines.find(
@@ -320,6 +327,7 @@ export function BillingBuilder({
       .map((p) => ({
         method: p.method,
         amountRs: Number(p.amountRs),
+        accountId: p.method === "CHEQUE" ? undefined : p.accountId || undefined,
         chequeNumber: p.chequeNumber || undefined,
         chequeBank: p.chequeBank || undefined,
         chequeDate: p.chequeDate || undefined,
@@ -327,7 +335,7 @@ export function BillingBuilder({
 
     if (isQuote) {
       startTransition(async () => {
-        const payload = { customerId, date, items, payments: pays, discountPct: discountBps / 100, confirmBelowCost: !!ack.belowCost };
+        const payload = { customerId, date, items, payments: pays, discountRs: discountPaisa / 100, confirmBelowCost: !!ack.belowCost };
         const res = await saveQuotation(quote ? { ...payload, quotationId: quote.quotationId } : payload);
         if (res.ok) router.push(`/quotations/${res.quotationId}/print`);
         else if (res.belowCost) setBelowCost(res.belowCost);
@@ -343,7 +351,7 @@ export function BillingBuilder({
         locationId,
         payments: pays,
         items,
-        discountPct: discountBps / 100,
+        discountRs: discountPaisa / 100,
         confirmBelowCost: !!ack.belowCost,
         confirmShortStock: !!ack.shortStock,
         confirmOverLimit: !!ack.overLimit,
@@ -675,30 +683,30 @@ export function BillingBuilder({
             <span className="font-mono text-ink">{formatPKR(linesPaisa)}</span>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-[15px]">
-            <label htmlFor="discount-pct" className="text-ink-muted">
+            <label htmlFor="discount-rs" className="text-ink-muted">
               Discount
             </label>
             <div className="flex items-center gap-2">
-              <div className="flex w-28 items-center gap-1">
+              <div className="flex w-32 items-center gap-1">
+                <span className="text-ink-muted">Rs</span>
                 <Input
-                  id="discount-pct"
+                  id="discount-rs"
                   type="number"
                   min={0}
-                  max={99.99}
                   step="0.01"
                   placeholder="0"
-                  aria-label="Discount in percent"
-                  value={discountPct}
-                  onChange={(e) => setDiscountPct(e.target.value)}
+                  aria-label="Discount in rupees"
+                  className={numInputClass}
+                  value={discountRs}
+                  onChange={(e) => setDiscountRs(e.target.value)}
                 />
-                <span className="text-ink-muted">%</span>
               </div>
               <span className="w-32 text-right font-mono text-ink">
                 {discountPaisa > 0 ? `− ${formatPKR(discountPaisa)}` : "—"}
               </span>
             </div>
           </div>
-          {Number(discountPct) >= 100 && <p className="text-[13px] text-bad">Discount must be under 100%.</p>}
+          {discountTooBig && <p className="text-[13px] text-bad">The discount can&apos;t be more than the bill.</p>}
           <div className="flex justify-between border-t border-line pt-2">
             <span className="font-medium text-ink-muted">{isQuote ? "Quotation total" : "Bill total"}</span>
             <span className="font-semibold text-ink">{formatPKR(totalPaisa)}</span>
@@ -734,7 +742,7 @@ export function BillingBuilder({
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-[140px_1fr_auto] sm:items-center">
                   <Select
                     value={p.method}
-                    onChange={(e) => updatePay(i, { method: e.target.value as Pay["method"] })}
+                    onChange={(e) => updatePay(i, { method: e.target.value as Pay["method"], accountId: "" })}
                     aria-label="Payment method"
                   >
                     <option value="CASH">Cash</option>
@@ -759,6 +767,27 @@ export function BillingBuilder({
                     ✕
                   </Button>
                 </div>
+                {!isQuote && p.method !== "CHEQUE" && accounts.filter((a) => a.kind === (p.method === "CASH" ? "CASH" : "BANK")).length > 1 && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <label htmlFor={`pay-acct-${i}`} className="text-[13px] text-ink-muted">
+                      {p.method === "CASH" ? "Into" : "Transferred to"}
+                    </label>
+                    <Select
+                      id={`pay-acct-${i}`}
+                      value={p.accountId || accounts.find((a) => a.kind === (p.method === "CASH" ? "CASH" : "BANK"))?.id}
+                      onChange={(e) => updatePay(i, { accountId: e.target.value })}
+                      className="max-w-[260px]"
+                    >
+                      {accounts
+                        .filter((a) => a.kind === (p.method === "CASH" ? "CASH" : "BANK"))
+                        .map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                    </Select>
+                  </div>
+                )}
                 {p.method === "CHEQUE" && (
                   <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
                     <Input placeholder="Cheque number" value={p.chequeNumber} onChange={(e) => updatePay(i, { chequeNumber: e.target.value })} />

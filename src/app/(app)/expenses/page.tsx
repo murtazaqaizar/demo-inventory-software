@@ -3,6 +3,7 @@ import { requirePage } from "@/lib/guards";
 import { can } from "@/lib/permissions";
 import { formatPKR } from "@/lib/money";
 import {
+  Badge,
   EmptyState,
   GroupBySwitch,
   GroupRow,
@@ -34,7 +35,7 @@ export default async function ExpensesPage({
 
   const [heads, accounts] = await Promise.all([
     getExpenseHeads(),
-    prisma.moneyAccount.findMany({ orderBy: [{ kind: "asc" }, { createdAt: "asc" }] }),
+    prisma.moneyAccount.findMany({ where: { active: true }, orderBy: [{ kind: "asc" }, { createdAt: "asc" }] }),
   ]);
 
   const expenses = await prisma.expense.findMany({
@@ -44,8 +45,11 @@ export default async function ExpensesPage({
     include: { paidFrom: true },
   });
   // Voided expenses stay listed (struck through) but never count.
+  // Personal (owner) money is listed here but is a drawing, not a cost.
   const live = (e: (typeof expenses)[number]) => (e.voidedAt ? 0 : e.amountPaisa);
-  const total = expenses.reduce((s, e) => s + live(e), 0);
+  const total = expenses.reduce((s, e) => s + (e.personal ? 0 : live(e)), 0);
+  const personalTotal = expenses.reduce((s, e) => s + (e.personal ? live(e) : 0), 0);
+  const HOW: Record<string, string> = { CHEQUE: "cheque", TRANSFER: "transfer", CARD: "card / ATM" };
 
   const rows = expenses.map((e) => ({
     e,
@@ -134,9 +138,15 @@ export default async function ExpensesPage({
                             data-label={group === "cat" ? "Date" : "Category"}
                           >
                             {group === "cat" ? e.date.toLocaleDateString("en-PK") : e.category}
+                            {e.personal && group !== "cat" && (
+                              <span className="ml-2">
+                                <Badge tone="amber">Not a business cost</Badge>
+                              </span>
+                            )}
                           </td>
                           <td className={`${tdClass} text-ink-muted`} data-label="Note">
-                            {e.note ?? "—"}
+                            {e.paidTo && <span className="block text-ink">To {e.paidTo}</span>}
+                            {e.note ?? (e.paidTo ? null : "—")}
                             {e.voidedAt && (
                               <span className="mt-0.5 block text-[13px] font-medium text-bad">
                                 Voided {e.voidedAt.toLocaleDateString("en-PK")}
@@ -146,6 +156,12 @@ export default async function ExpensesPage({
                           </td>
                           <td className={`${tdClass} text-ink-muted`} data-label="Paid from">
                             {e.paidFrom?.name ?? "Cash"}
+                            {e.payMethod && HOW[e.payMethod] && (
+                              <span className="block text-[13px]">
+                                {HOW[e.payMethod]}
+                                {e.chequeNo ? ` #${e.chequeNo}` : ""}
+                              </span>
+                            )}
                           </td>
                           <td
                             className={`${tdNumClass} font-medium ${e.voidedAt ? "line-through" : ""}`}
@@ -168,13 +184,22 @@ export default async function ExpensesPage({
                     className="border-t border-line-strong bg-surface-alt px-4 py-3 text-[13px] font-semibold uppercase tracking-[0.08em] text-ink-muted"
                     colSpan={3}
                   >
-                    Total (last {expenses.length}, voided not counted)
+                    Business expenses (last {expenses.length}, voided not counted)
                   </td>
                   <td className="border-t border-line-strong bg-surface-alt px-4 py-3 text-right font-mono font-semibold text-ink">
                     {formatPKR(total)}
                   </td>
                   <td className="border-t border-line-strong bg-surface-alt" />
                 </tr>
+                {personalTotal > 0 && (
+                  <tr>
+                    <td className="bg-surface-alt px-4 py-3 text-[13px] font-semibold uppercase tracking-[0.08em] text-ink-muted" colSpan={3}>
+                      Personal (owner) — not counted in profit
+                    </td>
+                    <td className="bg-surface-alt px-4 py-3 text-right font-mono font-semibold text-ink-muted">{formatPKR(personalTotal)}</td>
+                    <td className="bg-surface-alt" />
+                  </tr>
+                )}
               </tfoot>
             </table>
           </div>

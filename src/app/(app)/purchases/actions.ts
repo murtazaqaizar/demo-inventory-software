@@ -22,6 +22,7 @@ import { SHOP_LOCATION_ID } from "@/lib/locations";
 import { closedPeriodError } from "@/lib/period";
 import { isToday } from "@/lib/dates";
 import { audit } from "@/lib/audit";
+import { pickMoneyAccountId } from "@/lib/money-accounts";
 import { poLabel } from "@/lib/purchase-orders";
 import { PRODUCT_INCLUDE } from "@/lib/products";
 import { colorsOf, lineColorError } from "@/lib/variants";
@@ -49,6 +50,9 @@ const purchaseSchema = z.object({
   // How the goods were paid for (client request 2026-12-08). NONE is only for
   // editing an old purchase from before money was tracked: it keeps it that way.
   paidBy: z.enum(["CASH", "BANK", "CREDIT", "NONE"]).default("CASH"),
+  // Which Cash / Bank / wallet account it came out of (client request
+  // 2026-12-18). Blank = the main one of that kind.
+  paidFromAccountId: z.string().optional(),
   // Receiving a purchase order into stock (client request 2026-12-08).
   purchaseOrderId: z.string().optional(),
   freightRs: z.coerce.number().min(0).default(0),
@@ -69,10 +73,18 @@ async function resolveLocation(locationId: string | undefined) {
 
 const editPurchaseSchema = purchaseSchema.extend({ purchaseId: z.string().min(1) });
 
-function paymentFields(paidBy: "CASH" | "BANK" | "CREDIT" | "NONE") {
+async function paymentFields(
+  tx: Parameters<typeof pickMoneyAccountId>[0],
+  paidBy: "CASH" | "BANK" | "CREDIT" | "NONE",
+  accountId: string | undefined
+) {
+  const paidFrom = paidBy === "CASH" || paidBy === "BANK" ? paidBy : null;
   return {
     onCredit: paidBy === "CREDIT",
-    paidFrom: paidBy === "CASH" || paidBy === "BANK" ? paidBy : null,
+    paidFrom,
+    // Checked (in use, right kind) and kept, so an edit or void puts the money
+    // back into the same account.
+    paidFromAccountId: paidFrom ? await pickMoneyAccountId(tx, paidFrom, accountId) : null,
   };
 }
 
@@ -156,7 +168,7 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
         data: {
           supplierId: d.supplierId || null,
           isImport: d.isImport,
-          ...paymentFields(d.paidBy),
+          ...(await paymentFields(tx, d.paidBy, d.paidFromAccountId)),
           freightPaisa: rupeesToPaisa(d.freightRs),
           dutyPaisa: rupeesToPaisa(d.dutyRs),
           clearingPaisa: rupeesToPaisa(d.clearingRs),
@@ -263,7 +275,7 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
         data: {
           supplierId: d.supplierId || null,
           isImport: d.isImport,
-          ...paymentFields(d.paidBy),
+          ...(await paymentFields(tx, d.paidBy, d.paidFromAccountId)),
           freightPaisa: rupeesToPaisa(d.freightRs),
           dutyPaisa: rupeesToPaisa(d.dutyRs),
           clearingPaisa: rupeesToPaisa(d.clearingRs),

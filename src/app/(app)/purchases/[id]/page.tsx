@@ -35,6 +35,7 @@ export default async function PurchaseDetailPage({
     where: { id },
     include: {
       supplier: true,
+      paidFromAccount: { select: { name: true } },
       items: { include: { product: { include: { ...PRODUCT_UNIT, ...PRODUCT_BRAND } }, color: { select: { name: true } } } },
       movements: true,
       moneyMoves: { include: { account: { select: { name: true } } } },
@@ -126,7 +127,7 @@ export default async function PurchaseDetailPage({
         {purchase.onCredit ? (
           <Badge tone="amber">On credit — added to payables</Badge>
         ) : purchase.paidFrom ? (
-          <Badge tone="green">Paid from {purchase.paidFrom === "CASH" ? "cash" : "bank"}</Badge>
+          <Badge tone="green">Paid from {purchase.paidFromAccount?.name ?? (purchase.paidFrom === "CASH" ? "cash" : "bank")}</Badge>
         ) : (
           <Badge tone="neutral">Paid — not recorded in cash/bank (old purchase)</Badge>
         )}

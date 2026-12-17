@@ -135,7 +135,9 @@ const straySupplier = mv.filter((m) => m.type === "SUPPLIER_PAYMENT" && !m.suppl
 check("Supplier payments", sExp, sAct + sum(straySupplier), sBad);
 
 // --- 6. Expenses --------------------------------------------------------------
-const exp = await rows<{ s: string }>(`select coalesce(sum("amountPaisa"),0) s from "Expense" where "voidedAt" is null`);
+// Personal (owner) money filed on the Expenses page moves as a DRAWING (2026-12-18).
+const exp = await rows<{ s: string }>(`select coalesce(sum("amountPaisa"),0) s from "Expense" where "voidedAt" is null and not "personal"`);
+const expPersonal = await rows<{ s: string }>(`select coalesce(sum("amountPaisa"),0) s from "Expense" where "voidedAt" is null and "personal"`);
 const expBad = (
   await rows<{ category: string; amountPaisa: number; voided: boolean; found: string }>(`
     select e.category, e."amountPaisa", (e."voidedAt" is not null) voided, coalesce(sum(m."amountPaisa"),0) found
@@ -144,6 +146,7 @@ const expBad = (
   .filter((e) => n(e.found) !== (e.voided ? 0 : -n(e.amountPaisa)))
   .map((e) => `${e.category} ${rs(n(e.amountPaisa))}${e.voided ? " (voided)" : ""}: linked movements total ${rs(n(e.found))}`);
 check("Expenses (not voided)", -n(exp[0].s), sum(mv.filter((m) => m.type === "EXPENSE")), expBad);
+check("Personal money on the Expenses page", -n(expPersonal[0].s), sum(mv.filter((m) => m.type === "DRAWING" && m.expenseId)));
 
 // --- 7. Returns refunded in cash ----------------------------------------------
 const refundItems = await rows<{ qtyMilli: number; ratePaisa: number; creditNoteId: string }>(`

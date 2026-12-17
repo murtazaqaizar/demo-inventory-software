@@ -231,6 +231,7 @@ type PurchaseForEffects = {
   noStock?: boolean; // bought for an outside sale: no stock-in
   date?: Date;
   paidFrom?: "CASH" | "BANK" | null;
+  paidFromAccountId?: string | null; // null on older purchases: the main account
   freightPaisa?: number;
   dutyPaisa?: number;
   clearingPaisa?: number;
@@ -293,7 +294,7 @@ export async function applyPurchaseEffects(
     if (paid > 0) {
       await tx.moneyMovement.create({
         data: {
-          accountId: await requireMoneyAccountId(tx, purchase.paidFrom),
+          accountId: purchase.paidFromAccountId ?? (await requireMoneyAccountId(tx, purchase.paidFrom)),
           type: "PURCHASE_PAYMENT",
           amountPaisa: -paid,
           note: `Purchase #${purchase.number}`,

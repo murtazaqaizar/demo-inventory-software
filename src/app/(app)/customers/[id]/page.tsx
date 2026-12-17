@@ -5,6 +5,7 @@ import { docTitle } from "@/lib/doc-title";
 import { requirePage } from "@/lib/guards";
 import { can } from "@/lib/permissions";
 import { formatPKR } from "@/lib/money";
+import { getAccountOptions } from "@/lib/money-accounts";
 import { buildStatement } from "@/lib/statement";
 import { ReversePayment } from "../customer-forms";
 import { getBusinessSettings } from "@/lib/settings";
@@ -270,6 +271,7 @@ export default async function CustomerStatementPage({
                           <div className="flex flex-wrap items-baseline justify-between gap-2">
                             <span>
                               {p.date.toLocaleDateString("en-PK")} · {p.method.toLowerCase()}
+                              {p.account && p.method === "ONLINE" && <span className="text-ink-muted"> into {p.account.name}</span>}
                               {p.cheque?.number && <span className="text-ink-muted"> #{p.cheque.number}</span>}
                               {p.note && p.note !== "Payment received" && <span className="text-ink-muted"> · {p.note}</span>}
                             </span>
@@ -337,7 +339,7 @@ export default async function CustomerStatementPage({
 
           {!customer.isCashCustomer && canPay && (
             <RailBlock title="Receive payment">
-              <ReceivePayment customerId={customer.id} bills={openBills} />
+              <ReceivePayment customerId={customer.id} bills={openBills} accounts={await getAccountOptions()} />
             </RailBlock>
           )}
 

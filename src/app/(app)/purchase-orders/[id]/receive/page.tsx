@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listLocations } from "@/lib/products";
+import { getAccountOptions } from "@/lib/money-accounts";
 import { formatPKR } from "@/lib/money";
 import { formatQtyUnit, fromMilli } from "@/lib/qty";
 import { poLabel } from "@/lib/purchase-orders";
@@ -84,6 +85,7 @@ export default async function ReceivePurchaseOrderPage({ params }: { params: Pro
         products={await toPickerProducts(products, { withCost: true })}
         suppliers={suppliers.map((s) => ({ id: s.id, name: s.name }))}
         locations={locations}
+        accounts={await getAccountOptions()}
         purchaseOrder={{ id: po.id, label }}
         initial={{
           id: "",

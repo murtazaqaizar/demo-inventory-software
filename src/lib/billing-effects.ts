@@ -9,7 +9,7 @@
 // bill must cost the same as a two-line one.
 
 import { closedPeriodError } from "@/lib/period";
-import { accountIdOrThrow } from "@/lib/money-accounts";
+import { accountIdOrThrow, MissingMoneyAccountError } from "@/lib/money-accounts";
 import { isToday } from "@/lib/dates";
 import type { Prisma } from "@/generated/prisma/client";
 import type { PaymentMethod } from "@/generated/prisma/enums";
@@ -36,6 +36,8 @@ const stockLines = (lines: SaleLine[]) => lines.filter((l): l is StockLine => l.
 export type PaymentInput = {
   method: PaymentMethod;
   amountPaisa: number;
+  // The account picked on the form; null/blank = the main one of that kind.
+  accountId?: string | null;
   chequeNumber?: string;
   chequeBank?: string;
   chequeDate?: string;
@@ -46,6 +48,7 @@ export type ExistingPayment = {
   method: PaymentMethod;
   amountPaisa: number;
   chequeId: string | null;
+  accountId?: string | null; // null on rows from before accounts were picked
 };
 
 // Both money accounts in one query. This used to be looked up inside the
@@ -143,10 +146,36 @@ export async function writeInvoicePayments(
       })
     : [];
 
+  // Each cash / online payment lands in the account picked for it (checked:
+  // in use, and the right kind), or the main one. Kept on the payment row so a
+  // later edit or void takes the money back out of the same account.
+  // One read for every account, whatever the number of payments.
+  const needsAccount = payments.some((p) => p.method !== "CHEQUE");
+  const all = needsAccount
+    ? await tx.moneyAccount.findMany({ orderBy: { createdAt: "asc" }, select: { id: true, kind: true, active: true, name: true } })
+    : [];
+  const accountIds = payments.map((p) => {
+    if (p.method === "CHEQUE") return null;
+    const kind = accountKindFor(p.method);
+    if (!p.accountId) {
+      const main = all.find((a) => a.kind === kind);
+      if (!main) throw new MissingMoneyAccountError(kind);
+      return main.id;
+    }
+    const a = all.find((x) => x.id === p.accountId);
+    if (!a) throw new MissingMoneyAccountError(kind, "That account no longer exists. Refresh the page and pick another. Nothing was saved.");
+    if (!a.active) throw new MissingMoneyAccountError(kind, `${a.name} is hidden on the Cash & Bank page. Pick another account. Nothing was saved.`);
+    if (a.kind !== kind) {
+      throw new MissingMoneyAccountError(kind, kind === "CASH" ? `Cash has to go into a Cash account, not ${a.name}. Nothing was saved.` : `${a.name} is a Cash account. Online money goes into a Bank or wallet account. Nothing was saved.`);
+    }
+    return a.id;
+  });
+
   if (direct.length > 0) {
-    const accounts = await getMoneyAccountIds(tx);
-    const movements = direct
-      .map((p) => ({ accountId: accountIdOrThrow(accounts, accountKindFor(p.method)), amountPaisa: p.amountPaisa }))
+    const movements = payments
+      .map((p, i) => ({ p, accountId: accountIds[i] }))
+      .filter(({ p }) => p.method !== "CHEQUE")
+      .map(({ p, accountId }) => ({ accountId: accountId as string, amountPaisa: p.amountPaisa }))
       .map((m) => ({
         accountId: m.accountId,
         type: "SALE_RECEIPT" as const,
@@ -159,10 +188,11 @@ export async function writeInvoicePayments(
 
   let chequeIdx = 0;
   await tx.invoicePayment.createMany({
-    data: payments.map((p) => ({
+    data: payments.map((p, i) => ({
       invoiceId: ctx.invoiceId,
       method: p.method,
       amountPaisa: p.amountPaisa,
+      accountId: accountIds[i],
       chequeId: p.method === "CHEQUE" ? (createdCheques[chequeIdx++]?.id ?? null) : null,
     })),
   });
@@ -217,7 +247,7 @@ export async function reverseInvoiceMoney(
 
   const accounts = await getMoneyAccountIds(tx);
   const movements = direct
-    .map((p) => ({ accountId: accountIdOrThrow(accounts, accountKindFor(p.method)), amountPaisa: p.amountPaisa }))
+    .map((p) => ({ accountId: p.accountId ?? accountIdOrThrow(accounts, accountKindFor(p.method)), amountPaisa: p.amountPaisa }))
     .map((m) => ({
       accountId: m.accountId,
       type: "VOID_REVERSAL" as const,
@@ -250,7 +280,9 @@ export async function refundClearedCheques(tx: Tx, chequeIds: string[], note: st
   const data = cleared
     .map((c) => {
       const clear = clears.find((m) => m.amountPaisa === c.amountPaisa && m.note?.startsWith(`Cheque ${c.number} (RECEIVED)`));
-      return { accountId: clear?.accountId ?? accountIdOrThrow(accounts, "BANK"), amountPaisa: c.amountPaisa, number: c.number };
+      // Cheques cleared since 2026-12-18 remember their account; older ones are
+      // traced through their CHEQUE_CLEAR note, then the main bank.
+      return { accountId: c.accountId ?? clear?.accountId ?? accountIdOrThrow(accounts, "BANK"), amountPaisa: c.amountPaisa, number: c.number };
     })
     .map((m) => ({
       accountId: m.accountId,

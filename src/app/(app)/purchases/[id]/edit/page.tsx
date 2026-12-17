@@ -5,6 +5,7 @@ import { requirePage } from "@/lib/guards";
 import { can } from "@/lib/permissions";
 import { toPickerProducts } from "@/lib/picker";
 import { PRODUCT_INCLUDE, listLocations } from "@/lib/products";
+import { getAccountOptions } from "@/lib/money-accounts";
 import { fromMilli } from "@/lib/qty";
 import { Button, Panel, PageHeader } from "@/components/ui";
 import { PurchaseBuilder } from "../../new/purchase-builder";
@@ -60,6 +61,7 @@ export default async function EditPurchasePage({
         products={await toPickerProducts(products, { withCost: true })}
         suppliers={suppliers.map((s) => ({ id: s.id, name: s.name }))}
         locations={await listLocations()}
+        accounts={await getAccountOptions()}
         initial={{
           id: purchase.id,
           // A purchase is received into one location; its lines all carry it.
@@ -68,6 +70,7 @@ export default async function EditPurchasePage({
           supplierId: purchase.supplierId ?? "",
           isImport: purchase.isImport,
           paidBy: purchase.onCredit ? "CREDIT" : (purchase.paidFrom ?? "NONE"),
+          paidFromAccountId: purchase.paidFromAccountId,
           freightRs: String(purchase.freightPaisa / 100),
           dutyRs: String(purchase.dutyPaisa / 100),
           clearingRs: String(purchase.clearingPaisa / 100),

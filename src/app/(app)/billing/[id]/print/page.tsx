@@ -213,7 +213,7 @@ export default async function InvoicePrintPage({
                             <span>{formatPKR(subtotal)}</span>
                           </div>
                           <div className="flex justify-between">
-                            <span>Discount ({discountLabel(invoice.discountBps)})</span>
+                            <span>Discount{invoice.discountBps > 0 && ` (${discountLabel(invoice.discountBps)})`}</span>
                             <span>− {formatPKR(invoice.discountPaisa)}</span>
                           </div>
                         </>

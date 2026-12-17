@@ -46,6 +46,7 @@ export async function buildStatement(
       where: { customerId },
       include: {
         cheque: { select: { status: true, number: true } },
+        account: { select: { name: true } }, // which bank / wallet (2026-12-18)
         // Bills the payment was received against (client request 2026-12-08).
         allocations: { include: { invoice: { select: { number: true } } }, orderBy: { createdAt: "asc" } },
       },

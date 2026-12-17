@@ -3,6 +3,21 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Discount in rupees, many bank accounts, and how expenses were paid (2026-12-18)
+
+- **Discount in rupees.** The bill and quotation discount box now takes rupees, not a percent:
+  a Rs 5,100 bill with a Rs 100 discount comes to Rs 5,000. Bills made with a percent keep
+  printing it.
+- **Your own bank and wallet accounts.** Cash & Bank → **Add account**: UBL 1, UBL 2, Bank Al
+  Habib, JazzCash, Easypaisa… each with its own balance and statement. Rename them, or hide one
+  that is empty and no longer used.
+- **Which account the money went into.** Bills paid online, customer payments, cheques when they
+  clear, supplier payments and purchases paid on the spot all ask which account. Editing or voiding
+  takes the money back out of the same account.
+- **Expenses say how they were paid:** cash, bank transfer, cheque (with its number) or card / ATM,
+  and who it was paid to. **Personal / taken out for myself** records the owner's own money on the
+  same page, kept out of business expenses and profit.
+
 ## Line amounts and a discount on the bill (2026-12-12)
 
 - The bill form now shows each line's **Amount** (Qty × Rate) as you type.

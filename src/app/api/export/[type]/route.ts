@@ -156,10 +156,11 @@ export async function GET(
 
     case "expenses": {
       const expenses = await prisma.expense.findMany({ orderBy: { date: "desc" }, include: { paidFrom: true } });
-      rows = [["Date", "Category", "Note", "Paid from", "Amount (Rs)", "Status", "Void reason"]];
+      rows = [["Date", "Category", "Business / personal", "Note", "Paid to", "Paid from", "How", "Cheque no.", "Amount (Rs)", "Status", "Void reason"]];
       for (const e of expenses) {
         rows.push([
-          e.date.toISOString().slice(0, 10), e.category, e.note ?? "", e.paidFrom?.name ?? "Cash",
+          e.date.toISOString().slice(0, 10), e.category, e.personal ? "Personal" : "Business", e.note ?? "", e.paidTo ?? "",
+          e.paidFrom?.name ?? "Cash", e.payMethod ?? "CASH", e.chequeNo ?? "",
           rs(e.amountPaisa), e.voidedAt ? "VOIDED" : "ACTIVE", e.voidReason ?? "",
         ]);
       }

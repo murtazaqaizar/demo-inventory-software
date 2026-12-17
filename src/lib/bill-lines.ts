@@ -90,16 +90,17 @@ export async function buildLines(
 export const billTotal = (lines: { qtyMilli: number; ratePaisa: number; isSample: boolean }[]) =>
   lines.reduce((s, l) => s + (l.isSample ? 0 : lineAmount(l.qtyMilli, l.ratePaisa)), 0);
 
-// Whole-bill discount (client request 2026-12-12), typed as a percent with up to
-// two decimals and stored as hundredths of a percent (10.5% = 1050).
-export const discountPctSchema = z.coerce
-  .number()
-  .min(0, "Discount can't be negative")
-  .max(99.99, "Discount must be under 100%")
-  .default(0);
-export const pctToBps = (pct: number) => Math.round(pct * 100);
-/** The discount in paisa on a lines total: rounded once, on the whole bill. */
-export const discountOf = (linesTotalPaisa: number, bps: number) => Math.round((linesTotalPaisa * bps) / 10000);
+// Whole-bill discount, typed in rupees (client request 2026-12-18: "my work is
+// not percentage-based; I give discounts like 100, 200, 500 rupees"). It was a
+// percent from 2026-12-12; bills saved then keep their percent in discountBps
+// for printing, and every bill's money side reads discountPaisa only.
+export const discountRsSchema = z.coerce.number().min(0, "Discount can't be negative").default(0);
+/** The discount in paisa, or why it can't be taken off these lines. */
+export function discountFor(linesTotalPaisa: number, discountRs: number): { paisa: number } | { error: string } {
+  const paisa = Math.round(discountRs * 100);
+  if (paisa > linesTotalPaisa) return { error: "The discount is more than the bill." };
+  return { paisa };
+}
 
 // Rate below cost (feature 15). Custom lines count only when a cost was typed.
 export const belowCostNames = (lines: BuiltLine[]) =>

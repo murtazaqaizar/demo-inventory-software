@@ -158,6 +158,8 @@ const paymentSchema = z.object({
   customerId: z.string().min(1),
   amountRs: z.coerce.number().positive("Enter an amount"),
   method: z.enum(["CASH", "CHEQUE", "ONLINE"]).default("CASH"),
+  // Which Cash / Bank / wallet account (client request 2026-12-18). Blank = main.
+  accountId: z.string().optional(),
   note: z.string().optional(),
   chequeNumber: z.string().trim().optional(),
   chequeBank: z.string().trim().optional(),
@@ -175,7 +177,7 @@ export async function recordCustomerPayment(formData: FormData): Promise<ActionR
     const user = await requirePermApi("customerPay");
     const parsed = paymentSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
-    const { customerId, amountRs, method, note, chequeNumber, chequeBank, confirmOverpay } = parsed.data;
+    const { customerId, amountRs, method, accountId, note, chequeNumber, chequeBank, confirmOverpay } = parsed.data;
     const amountPaisa = rupeesToPaisa(amountRs);
 
     const customer = await prisma.customer.findUnique({ where: { id: customerId }, select: { name: true } });
@@ -240,6 +242,7 @@ export async function recordCustomerPayment(formData: FormData): Promise<ActionR
           customerName: customer.name,
           amountPaisa,
           method,
+          accountId: method === "CHEQUE" ? null : accountId || null,
           note,
           chequeNumber,
           chequeBank,

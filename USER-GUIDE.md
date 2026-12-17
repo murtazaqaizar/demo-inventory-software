@@ -346,7 +346,7 @@ default). The stock shown on each line is what's in that location.
 | Method | Meaning |
 |---|---|
 | **Cash** | Money received now → goes into Cash in Hand |
-| **Online transfer** | Money received now → goes into Bank |
+| **Online transfer** | Money received now → goes into a bank or wallet. When you have more than one (UBL 1, JazzCash…), **Transferred to** asks which. |
 | **Cheque** | You'll be asked for cheque number, bank and date; it goes to the cheque register as *pending* |
 | **Udhaar (pay later)** | Nothing received now → added to the customer's balance |
 
@@ -379,12 +379,14 @@ the customer is charged nothing, stock still reduces, and the cost is still reco
 profit stays honest.
 
 ### e) Discount on the whole bill
-Under the items is the **Subtotal**, then a **Discount %** box. Type a percent (for example
-`10` or `7.5`) and the system takes it off the whole bill: it shows the discount in rupees and
-the new **Bill total**. Payments, udhaar and the customer's balance all use the total after
-discount. Leave the box empty (or 0) for no discount.
+Under the items is the **Subtotal**, then a **Discount Rs** box. Type the discount in rupees
+(for example `100`, `500` or `1000`) and the system takes it off the whole bill and shows the new
+**Bill total**: a Rs 5,100 bill with a Rs 100 discount comes to Rs 5,000. Payments, udhaar and the
+customer's balance all use the total after discount. Leave the box empty (or 0) for no discount.
+The discount can't be more than the bill.
 
-The printed bill shows **Subtotal** and **Discount (x%)** only when a discount was given; a bill
+The printed bill shows **Subtotal** and **Discount** only when a discount was given (bills made
+12–18 Dec 2026, when the box took a percent, still print their percent); a bill
 without one looks exactly as before. Quotations have the same box, and accepting a quotation
 brings its discount onto the bill. Editing a bill keeps its discount and lets you change it.
 
@@ -555,7 +557,8 @@ Cheques you take on a bill (payment method = Cheque) are added here automaticall
 
 ### Following it up
 Every cheque starts as **PENDING**. When you hear from the bank, tap:
-- **Cleared** — the money moves in or out of your **Bank** balance
+- **Cleared** — first pick the account in the box next to it (**into UBL 1**, **into Cash in Hand**…
+  for a cheque received; **from UBL 1**… for one you issued). The money moves in or out of that account.
 - **Bounced** — no money moves; the cheque is marked bounced
 
 This is how you always know which cheques are still outstanding.
@@ -564,8 +567,29 @@ This is how you always know which cheques are still outstanding.
 
 ## 14. Cash & Bank
 
-*Owner only.* Go to **Cash & Bank**. Two cards at the top show your **Cash in Hand** and
-**Bank** balances separately.
+*Owner only.* Go to **Cash & Bank**.
+
+### Your accounts (banks and wallets)
+The **Accounts** box lists every account with its balance. Tap **Add account** to add each bank
+account and wallet you take money in: for example **UBL 1**, **UBL 2**, **Bank Al Habib 1**,
+**Bank Al Habib 2**, **JazzCash**, **Easypaisa**. Give it a name, choose **Bank / wallet** (or
+**Cash** for a second cash box), type the account or wallet number if you like, and the money in
+it now. That amount goes in as its opening balance.
+
+From then on every place money comes in or goes out asks which account:
+- a bill paid by online transfer (**Transferred to**),
+- a customer payment (**Received into**),
+- a cheque when it clears,
+- a supplier payment and a purchase paid on the spot (**Paid from**),
+- an expense (**Paid from**), drawings and transfers.
+
+The account box only appears when you have more than one account of that kind, so a shop with
+one bank sees the same screens as before.
+
+**Rename** changes the name or number; old entries follow the new name. **Hide** takes an account
+off the pick lists; it only works once the account holds Rs 0 (transfer the money out first), and
+the main Cash and main Bank accounts can't be hidden. **Show hidden accounts** lists them again
+with **Bring back**.
 
 Three boxes below:
 
@@ -587,10 +611,24 @@ payments, supplier payments, expenses, drawings, cheques cleared and transfers.
 
 *Owner only.* Go to **Expenses** to record what it costs to run the business.
 
-Fill in **Category** (Electricity, Water, Storage/Rent, Labour, Transport, Salaries, Other),
-**Amount**, **Date**, and an optional note, then tap **Add expense**.
+Choose **Business expense** or **Personal / taken out for myself** first.
 
-Each expense reduces your cash and is subtracted in the income statement.
+Fill in **Head** (Electricity, Water, Storage/Rent, Labour, Transport, Salaries, Other, or your
+own), **Amount**, **Paid from** (Cash in Hand, or which bank / wallet), **Date**, who it was
+**Paid to** (optional) and a note, then tap **Add expense**.
+
+When it is paid from a bank, **How** asks whether it was a **Bank transfer**, a **Cheque** (type
+the cheque number) or a **Card / ATM withdrawal**. So one page records "I gave a cheque from UBL 1
+to K-Electric", "I transferred from Bank Al Habib to the driver", or "I took cash out by card".
+
+Each expense reduces that account and is subtracted in the income statement.
+
+**Personal** money comes out of the account the same way and is listed with a **Not a business
+cost** tag, but it is an owner drawing: it is not counted in business expenses or profit. The list
+shows business expenses and personal money as two separate totals.
+
+Moving money from a bank into Cash in Hand (an ATM withdrawal for the shop's own cash) is not an
+expense: use **Transfer** on the Cash & Bank page.
 
 ---
 

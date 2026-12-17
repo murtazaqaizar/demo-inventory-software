@@ -4,7 +4,7 @@
 
 import type { Prisma } from "@/generated/prisma/client";
 import { formatPKR } from "@/lib/money";
-import { requireMoneyAccountId } from "@/lib/money-accounts";
+import { pickMoneyAccountId, requireMoneyAccountId } from "@/lib/money-accounts";
 import { refundClearedCheques } from "@/lib/billing-effects";
 import { docTotal, paymentCounts, sumPaid } from "@/lib/receivables";
 
@@ -15,6 +15,8 @@ export type CustomerPaymentInput = {
   customerName: string;
   amountPaisa: number;
   method: "CASH" | "CHEQUE" | "ONLINE";
+  // The account cash / online money went into; blank = the main one.
+  accountId?: string | null;
   note?: string;
   chequeNumber?: string;
   chequeBank?: string;
@@ -28,6 +30,8 @@ export type CustomerPaymentInput = {
 // into the cheque register as PENDING, linked to the payment, so it can clear
 // into the bank — or bounce, which puts the amount back on the customer.
 export async function recordCustomerPaymentTx(tx: Tx, p: CustomerPaymentInput) {
+  // Checked before anything is written: in use, and the right kind.
+  const accountId = p.method === "CHEQUE" ? null : await pickMoneyAccountId(tx, p.method === "CASH" ? "CASH" : "BANK", p.accountId);
   const cheque =
     p.method === "CHEQUE"
       ? await tx.cheque.create({
@@ -50,13 +54,13 @@ export async function recordCustomerPaymentTx(tx: Tx, p: CustomerPaymentInput) {
       amountPaisa: p.amountPaisa,
       method: p.method,
       chequeId: cheque?.id ?? null,
+      accountId,
       note: p.note || "Payment received",
       ...(p.allocations?.length ? { allocations: { create: p.allocations } } : {}),
     },
   });
 
-  if (p.method !== "CHEQUE") {
-    const accountId = await requireMoneyAccountId(tx, p.method === "CASH" ? "CASH" : "BANK");
+  if (accountId) {
     await tx.moneyMovement.create({
       data: { accountId, type: "CUSTOMER_PAYMENT", amountPaisa: p.amountPaisa, note: `Payment from ${p.customerName}` },
     });
@@ -101,7 +105,8 @@ export async function reverseCustomerPaymentTx(
     }
   } else {
     if (payment.method === "CASH" || payment.method === "ONLINE") {
-      const accountId = await requireMoneyAccountId(tx, payment.method === "CASH" ? "CASH" : "BANK");
+      // Out of the account it went into; older payments have none = the main one.
+      const accountId = payment.accountId ?? (await requireMoneyAccountId(tx, payment.method === "CASH" ? "CASH" : "BANK"));
       await tx.moneyMovement.create({
         data: { accountId, type: "CUSTOMER_PAYMENT", amountPaisa: -payment.amountPaisa, note },
       });
@@ -168,6 +173,7 @@ export async function removeBillFromPaymentTx(
       customerName: payment.customer.name,
       amountPaisa: left,
       method: payment.method,
+      accountId: payment.accountId,
       note: `Re-entered without bill #${alloc.invoice.number} (was ${formatPKR(payment.amountPaisa)} on ${payment.date.toLocaleDateString("en-PK")})`,
       allocations: payment.allocations
         .filter((a) => a.id !== alloc.id)

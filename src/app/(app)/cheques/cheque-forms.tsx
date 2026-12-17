@@ -51,7 +51,16 @@ export function AddCheque() {
   );
 }
 
-export function ChequeStatusButtons({ chequeId, direction }: { chequeId: string; direction: "RECEIVED" | "ISSUED" }) {
+export function ChequeStatusButtons({
+  chequeId,
+  direction,
+  accounts,
+}: {
+  chequeId: string;
+  direction: "RECEIVED" | "ISSUED";
+  /** Accounts in use (client request 2026-12-18): which one the cheque went into / came out of. */
+  accounts: { id: string; name: string; kind: "CASH" | "BANK" }[];
+}) {
   const [state, formAction, pending] = useActionState(
     async (_p: ActionResult, fd: FormData) => setChequeStatus(fd),
     { ok: false }
@@ -59,10 +68,19 @@ export function ChequeStatusButtons({ chequeId, direction }: { chequeId: string;
   return (
     <form action={formAction} className="flex flex-wrap items-center gap-1">
       <input type="hidden" name="chequeId" value={chequeId} />
-      {/* Where did the money go — cashed in hand, or into the bank? */}
-      <Select name="destination" defaultValue="BANK" className="w-24" aria-label="Cleared to">
-        <option value="CASH">to Cash</option>
-        <option value="BANK">to Bank</option>
+      {/* Which account: cashed in hand, or which bank it was deposited into
+          (received) or drawn on (issued). */}
+      <Select
+        name="accountId"
+        defaultValue={accounts.find((a) => a.kind === "BANK")?.id ?? accounts[0]?.id}
+        className="w-40"
+        aria-label={direction === "RECEIVED" ? "Cleared into" : "Paid from"}
+      >
+        {accounts.map((a) => (
+          <option key={a.id} value={a.id}>
+            {direction === "RECEIVED" ? "into" : "from"} {a.name}
+          </option>
+        ))}
       </Select>
       <button
         type="submit"

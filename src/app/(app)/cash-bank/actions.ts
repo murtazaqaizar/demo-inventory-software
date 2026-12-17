@@ -5,7 +5,8 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { requirePermApi } from "@/lib/guards";
-import { rupeesToPaisa } from "@/lib/money";
+import { formatPKR, rupeesToPaisa } from "@/lib/money";
+import { audit } from "@/lib/audit";
 
 export type ActionResult = { ok: boolean; error?: string };
 
@@ -48,12 +49,16 @@ export async function recordTransfer(formData: FormData): Promise<ActionResult> 
     const { fromAccountId, toAccountId, amountRs } = parsed.data;
     if (fromAccountId === toAccountId) return { ok: false, error: "Pick two different accounts" };
     const amountPaisa = rupeesToPaisa(amountRs);
+    const pair = await prisma.moneyAccount.findMany({ where: { id: { in: [fromAccountId, toAccountId] } } });
+    const from = pair.find((a) => a.id === fromAccountId);
+    const to = pair.find((a) => a.id === toAccountId);
+    if (!from || !to) return { ok: false, error: "One of those accounts no longer exists. Refresh the page." };
     await prisma.$transaction([
       prisma.moneyMovement.create({
-        data: { accountId: fromAccountId, type: "TRANSFER", amountPaisa: -amountPaisa, note: "Transfer out" },
+        data: { accountId: fromAccountId, type: "TRANSFER", amountPaisa: -amountPaisa, note: `Transfer to ${to.name}` },
       }),
       prisma.moneyMovement.create({
-        data: { accountId: toAccountId, type: "TRANSFER", amountPaisa: amountPaisa, note: "Transfer in" },
+        data: { accountId: toAccountId, type: "TRANSFER", amountPaisa: amountPaisa, note: `Transfer from ${from.name}` },
       }),
     ]);
     revalidatePath("/cash-bank");
@@ -85,4 +90,95 @@ export async function adjustAccount(formData: FormData): Promise<ActionResult> {
     revalidatePath("/cash-bank");
     return { ok: true };
 }, (error) => ({ ok: false, error }));
+}
+
+// ---------------------------------------------------------------------------
+// The shop's own accounts (client request 2026-12-18: "two accounts in UBL, two
+// in Bank Al Habib, then my JazzCash, Easypaisa ... I wanted to manually add my
+// accounts"). JazzCash / Easypaisa are Bank-kind: money that is not cash in hand.
+// Accounts are never deleted, only hidden, because their movements are history.
+
+const accountSchema = z.object({
+  name: z.string().trim().min(1, "Give the account a name, e.g. UBL 1").max(40, "Keep the name under 40 letters"),
+  kind: z.enum(["CASH", "BANK"]).default("BANK"),
+  detail: z.string().trim().max(80, "Keep the account number / note under 80 letters").optional(),
+  openingRs: z.coerce.number().default(0),
+});
+
+export async function addMoneyAccount(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requirePermApi("cashAdjust");
+    const parsed = accountSchema.safeParse(Object.fromEntries(formData));
+    if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
+    const { name, kind, detail, openingRs } = parsed.data;
+    const clash = await prisma.moneyAccount.findFirst({ where: { name: { equals: name, mode: "insensitive" } } });
+    if (clash) return { ok: false, error: `There is already an account called ${clash.name}.` };
+    const opening = rupeesToPaisa(openingRs);
+    const account = await prisma.$transaction(async (tx) => {
+      const account = await tx.moneyAccount.create({ data: { name, kind, detail: detail || null } });
+      if (opening !== 0) {
+        await tx.moneyMovement.create({
+          data: { accountId: account.id, type: "ADJUST", amountPaisa: opening, note: "Opening balance" },
+        });
+      }
+      return account;
+    });
+    await audit(user, "ACCOUNT_ADD", "MoneyAccount", account.id, `Added ${kind === "CASH" ? "cash" : "bank / wallet"} account ${name}${opening ? ` with opening balance ${formatPKR(opening)}` : ""}`);
+    revalidatePath("/cash-bank");
+    return { ok: true };
+  }, (error) => ({ ok: false, error }));
+}
+
+const editAccountSchema = z.object({
+  accountId: z.string().min(1),
+  name: accountSchema.shape.name,
+  detail: accountSchema.shape.detail,
+});
+
+export async function editMoneyAccount(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requirePermApi("cashAdjust");
+    const parsed = editAccountSchema.safeParse(Object.fromEntries(formData));
+    if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
+    const { accountId, name, detail } = parsed.data;
+    const clash = await prisma.moneyAccount.findFirst({
+      where: { name: { equals: name, mode: "insensitive" }, id: { not: accountId } },
+    });
+    if (clash) return { ok: false, error: `There is already an account called ${clash.name}.` };
+    const before = await prisma.moneyAccount.findUnique({ where: { id: accountId } });
+    if (!before) return { ok: false, error: "That account no longer exists. Refresh the page." };
+    await prisma.moneyAccount.update({ where: { id: accountId }, data: { name, detail: detail || null } });
+    if (before.name !== name) await audit(user, "ACCOUNT_RENAME", "MoneyAccount", accountId, `Renamed account ${before.name} to ${name}`);
+    revalidatePath("/cash-bank");
+    return { ok: true };
+  }, (error) => ({ ok: false, error }));
+}
+
+// Hide an account nobody pays into any more, or bring it back. The first Cash
+// and first Bank account stay: every older payment with no account of its own
+// belongs to them. An account still holding money can't be hidden, or that
+// money would drop out of the pick lists while still counting in the totals.
+export async function setMoneyAccountActive(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const user = await requirePermApi("cashAdjust");
+    const accountId = String(formData.get("accountId") ?? "");
+    const active = formData.get("active") === "true";
+    const account = await prisma.moneyAccount.findUnique({ where: { id: accountId } });
+    if (!account) return { ok: false, error: "That account no longer exists. Refresh the page." };
+    if (!active) {
+      const first = await prisma.moneyAccount.findFirst({ where: { kind: account.kind }, orderBy: { createdAt: "asc" }, select: { id: true } });
+      if (first?.id === account.id) {
+        return { ok: false, error: `${account.name} is the main ${account.kind === "CASH" ? "cash" : "bank"} account, so it can't be hidden. Rename it instead.` };
+      }
+      const bal = await prisma.moneyMovement.aggregate({ where: { accountId }, _sum: { amountPaisa: true } });
+      const balance = bal._sum.amountPaisa ?? 0;
+      if (balance !== 0) {
+        return { ok: false, error: `${account.name} still holds ${formatPKR(balance)}. Transfer it to another account first, then hide it.` };
+      }
+    }
+    await prisma.moneyAccount.update({ where: { id: accountId }, data: { active } });
+    await audit(user, active ? "ACCOUNT_SHOW" : "ACCOUNT_HIDE", "MoneyAccount", accountId, `${active ? "Brought back" : "Hid"} account ${account.name}`);
+    revalidatePath("/cash-bank");
+    return { ok: true };
+  }, (error) => ({ ok: false, error }));
 }
