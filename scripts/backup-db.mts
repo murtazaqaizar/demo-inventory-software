@@ -33,27 +33,28 @@ const tables = (
   await c.query(`select table_name from information_schema.tables where table_schema='public' and table_type='BASE TABLE' order by table_name`)
 ).rows.map((r) => r.table_name as string);
 const q = (n: string) => `"${n.replace(/"/g, '""')}"`;
-const lit = (v: unknown): string => {
-  if (v === null || v === undefined) return "NULL";
-  if (Buffer.isBuffer(v)) return "'" + String.fromCharCode(92) + "x" + v.toString("hex") + "'::bytea";
-  if (v instanceof Date) return `'${v.toISOString()}'`;
-  if (typeof v === "boolean") return v ? "true" : "false";
-  if (typeof v === "number") return String(v);
-  if (typeof v === "object") return c.escapeLiteral(JSON.stringify(v));
-  return c.escapeLiteral(String(v));
-};
+// Every value is read as Postgres's own text and written back as a quoted
+// literal, so Postgres casts it straight back to the column's type. node-pg's
+// parsed values were wrong for two types: a `timestamp` (no zone) was read as
+// local time and written as UTC (5 hours early on a PKT machine), and a text[]
+// came out as JSON '[]', which Postgres won't load into an array column.
+const raw = { getTypeParser: () => (v: string) => v };
+const lit = (v: string | null): string => (v === null ? "NULL" : c.escapeLiteral(v));
+// For the .json copy: timestamps and dates kept as the text stored in the database.
+const jsonTypes = { getTypeParser: (oid: number, format?: string) => ([1082, 1114].includes(oid) ? (v: string) => v : pg.types.getTypeParser(oid, format as "text")) };
 
 let sql = `-- Backup of ${host} at ${new Date().toISOString()}\n-- Restore: empty DB -> npx prisma migrate deploy -> run this file.\nBEGIN;\nSET session_replication_role = replica;\n`;
 const counts: Record<string, number> = {};
 const json: Record<string, unknown[]> = {};
 for (const t of tables) {
-  const { rows, fields } = await c.query(`select * from ${q(t)}`);
+  const { rows, fields } = await c.query({ text: `select * from ${q(t)}`, types: raw });
+  const typed = (await c.query({ text: `select * from ${q(t)}`, types: jsonTypes })).rows;
   counts[t] = rows.length;
-  json[t] = rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, Buffer.isBuffer(v) ? { bytea_hex: v.toString("hex") } : v])));
+  json[t] = typed.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, Buffer.isBuffer(v) ? { bytea_hex: v.toString("hex") } : v])));
   if (t === "_prisma_migrations" || rows.length === 0) continue;
   const cols = fields.map((f) => q(f.name)).join(", ");
   sql += `\n-- ${t}: ${rows.length} rows\nDELETE FROM ${q(t)};\n`;
-  for (const r of rows) sql += `INSERT INTO ${q(t)} (${cols}) VALUES (${fields.map((f) => lit(r[f.name])).join(", ")});\n`;
+  for (const r of rows) sql += `INSERT INTO ${q(t)} (${cols}) VALUES (${fields.map((f) => lit(r[f.name] as string | null)).join(", ")});\n`;
 }
 const seqs = (
   await c.query(
