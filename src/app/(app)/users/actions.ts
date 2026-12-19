@@ -28,10 +28,15 @@ export async function changePassword(formData: FormData): Promise<ActionResult> 
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) return { ok: false, error: "User not found" };
 
+    const now = new Date();
     await prisma.user.update({
       where: { id: userId },
       data: { passwordHash: await bcrypt.hash(newPassword, 10) },
     });
+    await Promise.all([
+      prisma.oAuthToken.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: now } }),
+      prisma.oAuthAuthCode.updateMany({ where: { userId, usedAt: null }, data: { usedAt: now } }),
+    ]);
 
     await audit({ id: actor.id, username: actor.username }, "PASSWORD_CHANGE", "User", userId, `Changed password for ${user.username}`);
     revalidatePath("/users");
@@ -69,6 +74,7 @@ export async function createUser(formData: FormData): Promise<ActionResult> {
         // A new staff login starts with what staff could always open; the owner
         // can change it straight away on this page.
         permissions: d.role === "STAFF" ? DEFAULT_STAFF_PERMISSIONS : [],
+        mcpEnabled: d.role === "OWNER",
       },
     });
 
@@ -97,6 +103,13 @@ export async function toggleUserActive(formData: FormData): Promise<ActionResult
     }
 
     await prisma.user.update({ where: { id: user.id }, data: { active: !user.active } });
+    if (user.active) {
+      const now = new Date();
+      await Promise.all([
+        prisma.oAuthToken.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: now } }),
+        prisma.oAuthAuthCode.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: now } }),
+      ]);
+    }
     await audit(
       { id: actor.id, username: actor.username },
       user.active ? "USER_DEACTIVATE" : "USER_ACTIVATE",
@@ -143,5 +156,68 @@ export async function setPermissions(formData: FormData): Promise<ActionResult> 
     );
     revalidatePath("/users");
     return { ok: true, message: change ? `Saved for ${user.username}` : "No change" };
+  }, (error) => ({ ok: false, error }));
+}
+
+export async function toggleUserMcp(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const actor = await requireOwnerApi();
+    const parsed = toggleSchema.safeParse(Object.fromEntries(formData));
+    if (!parsed.success) return { ok: false, error: "Invalid input" };
+
+    const user = await prisma.user.findUnique({ where: { id: parsed.data.userId } });
+    if (!user) return { ok: false, error: "User not found" };
+
+    const next = !user.mcpEnabled;
+    await prisma.user.update({ where: { id: user.id }, data: { mcpEnabled: next } });
+    if (!next) {
+      const now = new Date();
+      await Promise.all([
+        prisma.oAuthToken.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: now } }),
+        prisma.oAuthAuthCode.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: now } }),
+      ]);
+    }
+    await audit(
+      { id: actor.id, username: actor.username },
+      "USER_MCP_TOGGLE",
+      "User",
+      user.id,
+      `${next ? "Enabled" : "Disabled"} AI (MCP) access for “${user.username}”`
+    );
+    revalidatePath("/users");
+    return { ok: true, message: `AI (MCP) ${next ? "enabled" : "disabled"} for ${user.username}` };
+  }, (error) => ({ ok: false, error }));
+}
+
+const revokeSchema = z.object({ tokenId: z.string().min(1) });
+
+export async function revokeMcpToken(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const actor = await requireOwnerApi();
+    const parsed = revokeSchema.safeParse(Object.fromEntries(formData));
+    if (!parsed.success) return { ok: false, error: "Invalid token ID" };
+
+    const token = await prisma.oAuthToken.findUnique({
+      where: { id: parsed.data.tokenId },
+      include: { user: { select: { username: true } } },
+    });
+    if (!token) return { ok: false, error: "Session not found" };
+
+    // Revoke the entire rotation family so a token rotated between page render and click cannot stay active.
+    const res = await prisma.oAuthToken.updateMany({
+      where: { familyId: token.familyId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    if (res.count > 0) {
+      await audit(
+        { id: actor.id, username: actor.username },
+        "MCP_TOKEN_REVOKE",
+        "OAuthToken",
+        token.id,
+        `Revoked AI session “${token.clientName}” for ${token.user.username}`
+      );
+    }
+    revalidatePath("/users");
+    return { ok: true, message: `Revoked ${token.clientName}` };
   }, (error) => ({ ok: false, error }));
 }

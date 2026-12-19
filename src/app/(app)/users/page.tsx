@@ -1,14 +1,40 @@
+import { headers } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { requireOwnerPage } from "@/lib/guards";
+import { getMcpResourceUrl, getOriginFromHost } from "@/lib/mcp/oauth";
 import { Badge, EmptyState, Panel, PanelHeader, PageHeader } from "@/components/ui";
-import { AddUserForm, ChangePasswordForm, PermissionsForm, ToggleActive } from "./user-forms";
+import {
+  AddUserForm,
+  ChangePasswordForm,
+  McpEndpointCopy,
+  PermissionsForm,
+  RevokeMcpTokenButton,
+  ToggleActive,
+  ToggleMcp,
+} from "./user-forms";
 
 export default async function UsersPage() {
   await requireOwnerPage(); // OWNER only (feature 30)
 
-  const users = await prisma.user.findMany({
-    orderBy: [{ active: "desc" }, { role: "asc" }, { name: "asc" }],
-  });
+  const [users, mcpTokens, reqHeaders] = await Promise.all([
+    prisma.user.findMany({
+      orderBy: [{ active: "desc" }, { role: "asc" }, { name: "asc" }],
+    }),
+    prisma.oAuthToken.findMany({
+      where: { revokedAt: null, refreshExpiresAt: { gt: new Date() } },
+      select: {
+        id: true,
+        clientName: true,
+        scope: true,
+        createdAt: true,
+        expiresAt: true,
+        user: { select: { username: true, role: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    }),
+    headers(),
+  ]);
+  const mcpEndpoint = getMcpResourceUrl(getOriginFromHost(reqHeaders.get("host")));
 
   return (
     <div>
@@ -41,9 +67,11 @@ export default async function UsersPage() {
                   username: <span className="font-mono">{u.username}</span>
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge tone="neutral">{u.role}</Badge>
+                {u.mcpEnabled && <Badge tone="green">AI / MCP</Badge>}
                 {!u.active && <Badge tone="red">Deactivated</Badge>}
+                {u.active && <ToggleMcp userId={u.id} enabled={u.mcpEnabled} />}
                 <ToggleActive userId={u.id} active={u.active} />
               </div>
             </div>
@@ -54,6 +82,39 @@ export default async function UsersPage() {
           </div>
         ))}
       </Panel>
+
+      <div className="mt-6">
+        <Panel>
+          <PanelHeader title={`AI Assistant (MCP) Access (${mcpTokens.length} active)`} />
+          <div className="border-b border-line px-6 py-4">
+            <p className="mb-2 text-[13px] text-ink-muted">
+              Connect Claude, ChatGPT, or Gemini (read-only) using OAuth 2.1 with any login that has AI / MCP enabled.
+            </p>
+            <p className="mb-2 text-[13px] font-medium text-ink-muted">Remote MCP Server URL</p>
+            <McpEndpointCopy endpoint={mcpEndpoint} />
+          </div>
+          {mcpTokens.length === 0 ? (
+            <EmptyState>No AI assistants connected yet.</EmptyState>
+          ) : (
+            mcpTokens.map((t) => (
+              <div
+                key={t.id}
+                className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-6 py-4 last:border-0"
+              >
+                <div>
+                  <p className="font-medium text-ink">{t.clientName}</p>
+                  <p className="text-[13px] text-ink-muted">
+                    User: <span className="font-mono">{t.user.username}</span> ({t.user.role}) · Scope:{" "}
+                    <span className="font-mono">{t.scope}</span> · Connected{" "}
+                    {t.createdAt.toLocaleDateString("en-PK", { day: "numeric", month: "short", year: "numeric" })}
+                  </p>
+                </div>
+                <RevokeMcpTokenButton tokenId={t.id} />
+              </div>
+            ))
+          )}
+        </Panel>
+      </div>
 
       <p className="mt-6 max-w-[72ch] text-[15px] text-ink-muted">
         Deactivating a login keeps its history in the activity log. Change the default

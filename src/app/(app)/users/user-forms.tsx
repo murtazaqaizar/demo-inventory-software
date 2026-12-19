@@ -1,7 +1,15 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { changePassword, createUser, setPermissions, toggleUserActive, type ActionResult } from "./actions";
+import {
+  changePassword,
+  createUser,
+  revokeMcpToken,
+  setPermissions,
+  toggleUserActive,
+  toggleUserMcp,
+  type ActionResult,
+} from "./actions";
 import { NEEDS, PERMISSIONS, type Permission } from "@/lib/permissions";
 import { Button, Panel, Input, Label, Select } from "@/components/ui";
 import { PasswordInput } from "@/components/password-input";
@@ -168,5 +176,64 @@ export function PermissionsForm({
         {state.ok && state.message && <span className="text-sm text-ok">{state.message}</span>}
       </div>
     </form>
+  );
+}
+
+export function ToggleMcp({ userId, enabled }: { userId: string; enabled: boolean }) {
+  const [state, formAction, pending] = useActionState(
+    async (_p: ActionResult, fd: FormData) => toggleUserMcp(fd),
+    { ok: false }
+  );
+  return (
+    <form action={formAction} className="flex items-center gap-2">
+      <input type="hidden" name="userId" value={userId} />
+      <Button type="submit" variant="secondary" disabled={pending} className="px-3 py-1.5">
+        {pending ? "…" : enabled ? "Disable AI" : "Enable AI"}
+      </Button>
+      {state.error && <span className="text-[13px] text-bad">{state.error}</span>}
+    </form>
+  );
+}
+
+export function RevokeMcpTokenButton({ tokenId }: { tokenId: string }) {
+  const [state, formAction, pending] = useActionState(
+    async (_p: ActionResult, fd: FormData) => revokeMcpToken(fd),
+    { ok: false }
+  );
+  return (
+    <form action={formAction} className="flex items-center gap-2">
+      <input type="hidden" name="tokenId" value={tokenId} />
+      <Button type="submit" variant="secondary" disabled={pending} className="px-3 py-1.5">
+        {pending ? "…" : "Revoke"}
+      </Button>
+      {state.error && <span className="text-[13px] text-bad">{state.error}</span>}
+    </form>
+  );
+}
+
+export function McpEndpointCopy({ endpoint }: { endpoint: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <code className="rounded-control border border-line bg-surface-alt px-3 py-1.5 font-mono text-[13px] text-ink">
+        {endpoint}
+      </code>
+      <Button
+        type="button"
+        variant="secondary"
+        className="px-3 py-1.5"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(endpoint);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+          } catch {
+            // clipboard unavailable
+          }
+        }}
+      >
+        {copied ? "Copied" : "Copy URL"}
+      </Button>
+    </div>
   );
 }

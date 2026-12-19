@@ -31,10 +31,15 @@ model User {
   // Pages a STAFF login may open (client request 2026-12-05). Keys from
   // src/lib/permissions.ts. Ignored for OWNER, who can open everything.
   permissions  String[] @default([])
+  // Whether this login may connect via the remote MCP server (Claude/ChatGPT/Gemini).
+  // Migration 33 turns this on for OWNER logins and leaves STAFF opt-in.
+  mcpEnabled   Boolean  @default(false)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  auditLogs AuditLog[]
+  auditLogs      AuditLog[]
+  oauthAuthCodes OAuthAuthCode[]
+  oauthTokens    OAuthToken[]
 }
 
 // Who did what (improvement 10): staff accountability for money/stock actions.
@@ -1015,4 +1020,62 @@ model PurchaseOrderItem {
   color           Color?        @relation(fields: [colorId], references: [id], onDelete: SetNull)
 
   @@index([purchaseOrderId])
+}
+
+// ---------------------------------------------------------------------------
+// Remote MCP server OAuth 2.1 (PKCE + Dynamic Client Registration)
+// ---------------------------------------------------------------------------
+// All codes and tokens are stored as SHA-256 hex hashes — plaintext is sent
+// once at issuance and never persisted. Read-only MCP tool calls never write
+// to these tables.
+
+model OAuthClient {
+  id                      String   @id @default(cuid())
+  clientId                String   @unique
+  clientName              String
+  redirectUris            String[]
+  tokenEndpointAuthMethod String   @default("none")
+  createdAt               DateTime @default(now())
+}
+
+model OAuthAuthCode {
+  id                  String    @id @default(cuid())
+  codeHash            String    @unique
+  clientId            String
+  userId              String
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  redirectUri         String
+  codeChallenge       String
+  codeChallengeMethod String    @default("S256")
+  scope               String    @default("mcp:read")
+  resource            String?
+  expiresAt           DateTime
+  usedAt              DateTime?
+  createdAt           DateTime  @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model OAuthToken {
+  id               String    @id @default(cuid())
+  familyId         String
+  authCodeId       String?
+  accessTokenHash  String    @unique
+  refreshTokenHash String    @unique
+  clientId         String
+  clientName       String
+  userId           String
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scope            String    @default("mcp:read")
+  resource         String?
+  expiresAt        DateTime
+  refreshExpiresAt DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@index([familyId])
+  @@index([authCodeId])
 }
