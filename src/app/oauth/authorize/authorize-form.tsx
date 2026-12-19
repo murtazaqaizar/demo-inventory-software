@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { handleAuthorize, type AuthorizeState } from "./actions";
 import { PasswordInput } from "@/components/password-input";
 import { Button, inputClass } from "@/components/ui";
@@ -13,9 +13,13 @@ export function AuthorizeForm(props: {
   codeChallenge: string;
   state: string;
   resource: string;
+  requestedScope: string;
   signedInUser: { name: string; username: string; role: string; mcpEnabled: boolean } | null;
 }) {
   const [formState, formAction, pending] = useActionState<AuthorizeState, FormData>(handleAuthorize, {});
+  const requestsWrite = props.requestedScope.split(/\s+/).includes("mcp:write");
+  // Controlled so React 19 form reset on invalid password never silently reverts a downgrade to mcp:read.
+  const [grantedScope, setGrantedScope] = useState<string>(requestsWrite ? "mcp:read mcp:write" : "mcp:read");
 
   return (
     <form action={formAction} className="space-y-4">
@@ -33,6 +37,44 @@ export function AuthorizeForm(props: {
         <p className="mt-1 break-all font-mono text-[12px]">{props.redirectUri}</p>
       </div>
 
+      <fieldset className="rounded-control border border-line bg-surface-alt px-4 py-3 text-sm">
+        <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-ink-muted">Access level</legend>
+        <div className="space-y-2 pt-1">
+          <label className="flex cursor-pointer items-start gap-2">
+            <input
+              type="radio"
+              name="granted_scope"
+              value="mcp:read"
+              checked={grantedScope === "mcp:read"}
+              onChange={() => setGrantedScope("mcp:read")}
+              className="mt-1 h-4 w-4 accent-[var(--color-accent)]"
+            />
+            <span>
+              <span className="font-medium text-ink">Read-only</span>
+              <span className="block text-xs text-ink-muted">
+                View reports, stock, balances, and statements matching your login permissions.
+              </span>
+            </span>
+          </label>
+          <label className="flex cursor-pointer items-start gap-2">
+            <input
+              type="radio"
+              name="granted_scope"
+              value="mcp:read mcp:write"
+              checked={grantedScope === "mcp:read mcp:write"}
+              onChange={() => setGrantedScope("mcp:read mcp:write")}
+              className="mt-1 h-4 w-4 accent-[var(--color-accent)]"
+            />
+            <span>
+              <span className="font-medium text-ink">Read + Guided Data Entry</span>
+              <span className="block text-xs text-ink-muted">
+                Also record expenses, customer/supplier payments, and cheques (preview-first; no voids or deletes).
+              </span>
+            </span>
+          </label>
+        </div>
+      </fieldset>
+
       {props.signedInUser ? (
         <div className="rounded-control border border-line bg-surface-alt px-4 py-3 text-sm">
           <p className="font-medium text-ink">
@@ -40,7 +82,7 @@ export function AuthorizeForm(props: {
             <span className="font-mono text-ink-muted">({props.signedInUser.username})</span>
           </p>
           <p className="mt-1 text-ink-muted">
-            Role: <span className="font-medium text-ink">{props.signedInUser.role}</span> · Read-only shop data matching your account permissions.
+            Role: <span className="font-medium text-ink">{props.signedInUser.role}</span> · Access stays strictly limited to your account permissions.
           </p>
           {!props.signedInUser.mcpEnabled && (
             <p className="mt-2 font-medium text-bad">

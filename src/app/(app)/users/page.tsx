@@ -88,7 +88,7 @@ export default async function UsersPage() {
           <PanelHeader title={`AI Assistant (MCP) Access (${mcpTokens.length} active)`} />
           <div className="border-b border-line px-6 py-4">
             <p className="mb-2 text-[13px] text-ink-muted">
-              Connect Claude, ChatGPT, or Gemini (read-only) using OAuth 2.1 with any login that has AI / MCP enabled.
+              Connect Claude, ChatGPT, or Gemini using OAuth 2.1 with any login that has AI / MCP enabled (read-only or guided data entry chosen at sign-in).
             </p>
             <p className="mb-2 text-[13px] font-medium text-ink-muted">Remote MCP Server URL</p>
             <McpEndpointCopy endpoint={mcpEndpoint} />

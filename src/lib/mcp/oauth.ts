@@ -4,10 +4,25 @@ import { cleanPermissions, type Access } from "@/lib/permissions";
 import type { Role } from "@/generated/prisma/enums";
 
 export const MCP_SCOPE_READ = "mcp:read";
+export const MCP_SCOPE_WRITE = "mcp:write";
+export const MCP_SCOPES_SUPPORTED = [MCP_SCOPE_READ, MCP_SCOPE_WRITE] as const;
 export const AUTH_CODE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 export const ACCESS_TOKEN_TTL_SEC = 60 * 60; // 1 hour
 export const REFRESH_TOKEN_TTL_SEC = 30 * 24 * 60 * 60; // 30 days
 export const MAX_OAUTH_CLIENTS = 500;
+
+export function normalizeScopes(raw?: string | null): string {
+  if (!raw || !raw.trim()) return MCP_SCOPE_READ;
+  const parts = new Set(raw.trim().split(/\s+/));
+  const granted: string[] = [];
+  if (parts.has(MCP_SCOPE_READ) || parts.has(MCP_SCOPE_WRITE)) granted.push(MCP_SCOPE_READ);
+  if (parts.has(MCP_SCOPE_WRITE)) granted.push(MCP_SCOPE_WRITE);
+  return granted.length ? granted.join(" ") : MCP_SCOPE_READ;
+}
+
+export function hasScope(actor: McpActor, required: string): boolean {
+  return actor.scope.split(/\s+/).includes(required);
+}
 
 export type McpActor = {
   id: string;
@@ -202,7 +217,7 @@ export async function issueAuthCode(input: {
       redirectUri: input.redirectUri,
       codeChallenge: input.codeChallenge,
       codeChallengeMethod: "S256",
-      scope: input.scope || MCP_SCOPE_READ,
+      scope: normalizeScopes(input.scope),
       resource: parsedRes.ok ? parsedRes.value : null,
       expiresAt: new Date(Date.now() + AUTH_CODE_TTL_MS),
     },

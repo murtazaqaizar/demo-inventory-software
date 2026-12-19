@@ -2,7 +2,7 @@ import { headers } from "next/headers";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { getBusinessSettings } from "@/lib/settings";
-import { getMcpResourceUrl, getOriginFromHost, parseStrictResource } from "@/lib/mcp/oauth";
+import { getMcpResourceUrl, getOriginFromHost, MCP_SCOPE_WRITE, normalizeScopes, parseStrictResource } from "@/lib/mcp/oauth";
 import { AuthorizeForm } from "./authorize-form";
 
 export const dynamic = "force-dynamic";
@@ -31,6 +31,8 @@ export default async function OAuthAuthorizePage({
   const codeChallengeMethod = pick("code_challenge_method");
   const state = pick("state");
   const resource = pick("resource");
+  const requestedScope = normalizeScopes(pick("scope"));
+  const requestsWrite = requestedScope.split(/\s+/).includes(MCP_SCOPE_WRITE);
 
   const [settings, client, session, origin] = await Promise.all([
     getBusinessSettings(),
@@ -85,7 +87,9 @@ export default async function OAuthAuthorizePage({
           <p className="mt-1 text-[15px] text-ink-muted">
             {error
               ? "This authorization request cannot be completed."
-              : `${client!.clientName} wants read-only access to your shop reports, stock, and ledgers.`}
+              : requestsWrite
+                ? `${client!.clientName} wants to read your shop reports/stock and record expenses, payments, and cheques (no voids or deletes).`
+                : `${client!.clientName} wants read-only access to your shop reports, stock, and ledgers.`}
           </p>
         </div>
 
@@ -102,6 +106,7 @@ export default async function OAuthAuthorizePage({
             codeChallenge={codeChallenge}
             state={state}
             resource={parsedRes.ok && parsedRes.value ? parsedRes.value : ""}
+            requestedScope={requestedScope}
             signedInUser={signedInUser}
           />
         )}

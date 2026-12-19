@@ -37,9 +37,10 @@ model User {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  auditLogs      AuditLog[]
-  oauthAuthCodes OAuthAuthCode[]
-  oauthTokens    OAuthToken[]
+  auditLogs       AuditLog[]
+  oauthAuthCodes  OAuthAuthCode[]
+  oauthTokens     OAuthToken[]
+  mcpIdempotency  McpIdempotency[]
 }
 
 // Who did what (improvement 10): staff accountability for money/stock actions.
@@ -1078,4 +1079,20 @@ model OAuthToken {
   @@index([expiresAt])
   @@index([familyId])
   @@index([authCodeId])
+}
+
+// Idempotency store for Phase 2+ MCP write tools so retries/double calls execute at most once.
+model McpIdempotency {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  toolName     String
+  key          String
+  requestHash  String
+  status       String   @default("IN_PROGRESS") // "IN_PROGRESS" | "COMPLETED"
+  responseJson String?
+  createdAt    DateTime @default(now())
+
+  @@unique([userId, toolName, key])
+  @@index([createdAt])
 }

@@ -3,6 +3,7 @@ import { auth } from "@/auth";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { can, cleanPermissions, type Access, type Permission } from "@/lib/permissions";
+import { getMcpActor } from "@/lib/mcp/context";
 
 // Role, active flag and page permissions are read from the database on every
 // request, not from the login cookie. So when the owner unticks a page or
@@ -57,6 +58,23 @@ export class ForbiddenError extends Error {
 }
 
 export async function requireUserApi() {
+  const mcpActor = getMcpActor();
+  if (mcpActor) {
+    const u = await prisma.user.findUnique({
+      where: { id: mcpActor.id },
+      select: { role: true, active: true, permissions: true, mcpEnabled: true },
+    });
+    if (!u || !u.active || !u.mcpEnabled) {
+      throw new ForbiddenError("This login or its AI access has been switched off");
+    }
+    return {
+      id: mcpActor.id,
+      name: mcpActor.name,
+      username: mcpActor.username,
+      role: u.role,
+      access: { role: u.role, permissions: cleanPermissions(u.permissions) },
+    };
+  }
   const session = await auth();
   if (!session?.user) throw new ForbiddenError("Not authenticated");
   const access = await loadAccess(session.user.id);

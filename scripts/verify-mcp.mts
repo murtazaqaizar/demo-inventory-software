@@ -170,7 +170,8 @@ async function listTools(token: string) {
 async function mintOAuthTokenForUser(
   userId: string,
   clientName = "VerifyMCPTestClient",
-  resource: string | undefined = MCP_URL
+  resource: string | undefined = MCP_URL,
+  scope = "mcp:read"
 ): Promise<{ clientId: string; accessToken: string; refreshToken: string; tokenId: string }> {
   const regRes = await fetch(`${BASE_URL}/api/oauth/register`, {
     method: "POST",
@@ -189,6 +190,7 @@ async function mintOAuthTokenForUser(
     userId,
     redirectUri: "http://127.0.0.1:9999/cb",
     codeChallenge: challenge,
+    scope,
     resource,
   });
 
@@ -273,8 +275,12 @@ try {
     const prmText = await prm.text();
     collectedOutputs.push({ label: "well-known/oauth-protected-resource", text: prmText });
     assert(prm.status === 200, "PRM discovery returns 200");
-    const prmJson = JSON.parse(prmText) as { resource: string; authorization_servers: string[] };
+    const prmJson = JSON.parse(prmText) as { resource: string; authorization_servers: string[]; scopes_supported: string[] };
     assert(prmJson.resource === MCP_URL, "PRM resource ignores spoofed X-Forwarded-Host", prmJson.resource);
+    assert(
+      prmJson.scopes_supported.includes("mcp:read") && prmJson.scopes_supported.includes("mcp:write"),
+      "PRM advertises mcp:read and mcp:write scopes"
+    );
 
     const prmScoped = await fetch(`${BASE_URL}/.well-known/oauth-protected-resource/api/mcp`);
     assert(prmScoped.status === 200, "Path-scoped PRM discovery returns 200");
@@ -283,8 +289,9 @@ try {
     const asText = await asMeta.text();
     collectedOutputs.push({ label: "well-known/oauth-authorization-server", text: asText });
     assert(asMeta.status === 200, "AS metadata returns 200");
-    const asJson = JSON.parse(asText) as { code_challenge_methods_supported: string[] };
+    const asJson = JSON.parse(asText) as { code_challenge_methods_supported: string[]; scopes_supported: string[] };
     assert(asJson.code_challenge_methods_supported.includes("S256"), "AS metadata advertises PKCE S256");
+    assert(asJson.scopes_supported.includes("mcp:write"), "AS metadata advertises mcp:write scope");
 
     // DCR redirect URI rejections: non-HTTPS non-localhost, empty # fragment, userinfo
     for (const badUri of [
@@ -311,13 +318,15 @@ try {
 
     const { verifier, challenge } = pkcePair();
     const authPageOk = await fetch(
-      `${BASE_URL}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(reg.client_id)}&redirect_uri=${encodeURIComponent("http://127.0.0.1:9999/cb")}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&resource=${encodeURIComponent(MCP_URL)}`
+      `${BASE_URL}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(reg.client_id)}&redirect_uri=${encodeURIComponent("http://127.0.0.1:9999/cb")}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&scope=${encodeURIComponent("mcp:read mcp:write")}&resource=${encodeURIComponent(MCP_URL)}`
     );
     const authHtmlOk = await authPageOk.text();
     assert(authPageOk.status === 200, "GET /oauth/authorize valid request returns 200");
     assert(
-      authHtmlOk.includes("http://127.0.0.1:9999/cb") && authHtmlOk.includes("Verify redirect destination"),
-      "Consent page displays full redirect_uri and destination host"
+      authHtmlOk.includes("http://127.0.0.1:9999/cb") &&
+        authHtmlOk.includes("Verify redirect destination") &&
+        authHtmlOk.includes("Read + Guided Data Entry"),
+      "Consent page displays full redirect_uri, destination host, and access-level choice"
     );
 
     const authPageBadRes = await fetch(
@@ -436,7 +445,8 @@ try {
       }),
     });
     assert(refRes.status === 200, "Refresh token grant rotates tokens");
-    const rotated = (await refRes.json()) as { access_token: string; refresh_token: string };
+    const rotated = (await refRes.json()) as { access_token: string; refresh_token: string; scope: string };
+    assert(rotated.scope === "mcp:read", "Refresh on mcp:read token cannot escalate scope", rotated.scope);
     const oldAfterRotate = await mcpRpc(rotTok.accessToken, { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
     assert(oldAfterRotate.status === 401, "Old access token revoked after refresh rotation");
 
@@ -456,9 +466,11 @@ try {
     assert(familyRevoked.status === 401, "Refresh token reuse detection revokes entire token family");
   }
 
-  // Mint one clean owner token for authenticated checks
-  const ownerTok = await mintOAuthTokenForUser(owner.id, "VerifyOwnerClient", MCP_URL);
+  // Mint clean owner tokens: read-only (mcp:read) and read+write (mcp:read mcp:write)
+  const ownerTok = await mintOAuthTokenForUser(owner.id, "VerifyOwnerRead", MCP_URL, "mcp:read");
   createdClientIds.push(ownerTok.clientId);
+  const ownerWriteTok = await mintOAuthTokenForUser(owner.id, "VerifyOwnerWrite", MCP_URL, "mcp:read mcp:write");
+  createdClientIds.push(ownerWriteTok.clientId);
 
   // ── Invariant 1: No auth, no access ─────────────────────────────────────
   if (!ONLY || ONLY === "inv1") {
@@ -672,24 +684,25 @@ try {
     await prisma.user.update({ where: { id: staff.id }, data: originalStaff });
   }
 
-  // ── Invariant 3 & 4: Read-only tools never write + Zero write tools ─────
-  const needAllTools = !ONLY || ONLY === "inv3" || ONLY === "inv4" || ONLY === "inv5" || ONLY === "inv7";
-  if (needAllTools) {
-    console.log("\n[Invariants 3 & 4] All 21 read-only tools execute with zero DB writes & zero write tools exposed");
+  // ── Invariant 3: Read-only tools & write previews never write ───────────
+  const needReadSuite = !ONLY || ONLY === "inv3" || ONLY === "inv5" || ONLY === "inv7";
+  if (needReadSuite) {
+    console.log("\n[Invariant 3] All 21 read-only tools + 4 write previews execute with ZERO DB writes");
 
     const ownerToolsRes = await listTools(ownerTok.accessToken);
-    assert(ownerToolsRes.status === 200, "Owner tools/list returns 200");
-    assert(ownerToolsRes.tools.length === 21, "Owner sees all 21 Phase-1 read-only tools", `got ${ownerToolsRes.tools.length}`);
+    assert(ownerToolsRes.status === 200, "Owner read-only tools/list returns 200");
+    assert(ownerToolsRes.tools.length === 21, "Read-only token sees strictly 21 read-only tools", `got ${ownerToolsRes.tools.length}`);
     for (const t of ownerToolsRes.tools) {
       assert(
         t.annotations?.readOnlyHint === true && t.annotations?.destructiveHint === false,
-        `Tool ${t.name} is strictly marked readOnlyHint=true, destructiveHint=false`
+        `Read-only tool ${t.name} is strictly marked readOnlyHint=true, destructiveHint=false`
       );
     }
 
-    for (const writeName of ["create_invoice", "record_expense", "void_invoice"]) {
+    // Read-only token (mcp:read) MUST be refused on write tools
+    for (const writeName of ["record_expense", "record_customer_payment", "record_supplier_payment", "record_cheque", "void_invoice"]) {
       const wr = await callTool(ownerTok.accessToken, writeName, {});
-      assert(wr.isError || Boolean(wr.rpcError), `Non-existent write tool ${writeName} is refused`);
+      assert(wr.isError || Boolean(wr.rpcError), `Read-only token refused on ${writeName}`);
     }
 
     const sampleProduct = await prisma.product.findFirstOrThrow({ where: { active: true }, orderBy: { code: "asc" } });
@@ -733,6 +746,19 @@ try {
       repliesByTool.set(c.name, out);
       collectedOutputs.push({ label: `tool:${c.name}`, text: out.rawText });
       toolEvidence.push({ tool: c.name, args: c.args, status: out.httpStatus, isError: out.isError, reply: out.parsed });
+    }
+
+    // Also prove all 4 write tools in mode='preview' perform ZERO DB writes!
+    const previewCalls: { name: string; args: Record<string, unknown> }[] = [
+      { name: "record_expense", args: { mode: "preview", category: "Transport", amountRs: 500, note: "Preview only" } },
+      { name: "record_customer_payment", args: { mode: "preview", customerId: sampleCustomer.id, amountRs: 500, method: "CASH" } },
+      { name: "record_supplier_payment", args: { mode: "preview", supplierId: sampleSupplier.id, amountRs: 400, method: "BANK" } },
+      { name: "record_cheque", args: { mode: "preview", number: "PREV-001", bank: "HBL", amountRs: 2500, direction: "RECEIVED" } },
+    ];
+    for (const pc of previewCalls) {
+      const out = await callTool(ownerWriteTok.accessToken, pc.name, pc.args);
+      assert(out.httpStatus === 200 && !out.isError && !out.rpcError, `Write preview ${pc.name} succeeds`, out.rawText.slice(0, 200));
+      collectedOutputs.push({ label: `preview:${pc.name}`, text: out.rawText });
     }
 
     const afterSnap = await snapshotAllTables();
@@ -904,6 +930,297 @@ try {
     }
   }
 
+  // ── Invariant 4: Phase 2A Write Tools via Server Actions + Double-Call Idempotency ──
+  if (!ONLY || ONLY === "inv4" || ONLY === "inv7") {
+    console.log("\n[Invariant 4] Phase 2A Write Tools via App Server Actions + Double-Call Idempotency");
+
+    const ownerWriteTools = await listTools(ownerWriteTok.accessToken);
+    assert(ownerWriteTools.tools.length === 25, "Owner mcp:read+write token sees all 25 tools (21 read + 4 Phase 2A writes)", `got ${ownerWriteTools.tools.length}`);
+    for (const t of ownerWriteTools.tools) {
+      assert(t.annotations?.destructiveHint === false, `Tool ${t.name} has destructiveHint=false`);
+    }
+
+    // Staff with mcp:write scope still restricted strictly by app permissions!
+    await prisma.user.update({
+      where: { id: staff.id },
+      data: { mcpEnabled: true, active: true, permissions: ["expenses", "expenseAdd"] },
+    });
+    const staffWriteTok = await mintOAuthTokenForUser(staff.id, "StaffWriteLimited", MCP_URL, "mcp:read mcp:write");
+    createdClientIds.push(staffWriteTok.clientId);
+    const swTools = new Set((await listTools(staffWriteTok.accessToken)).tools.map((t) => t.name));
+    assert(swTools.has("record_expense"), "Staff with expenseAdd + mcp:write sees record_expense");
+    assert(
+      !swTools.has("record_customer_payment") && !swTools.has("record_supplier_payment") && !swTools.has("record_cheque"),
+      "Staff without customerPay/supplierPay/chequeAdd does NOT see other write tools"
+    );
+    const swDenied = await callTool(staffWriteTok.accessToken, "record_cheque", {
+      mode: "preview",
+      number: "X1",
+      bank: "HBL",
+      amountRs: 100,
+      direction: "RECEIVED",
+    });
+    assert(swDenied.isError || Boolean(swDenied.rpcError), "Staff without chequeAdd refused on record_cheque");
+    await prisma.user.update({ where: { id: staff.id }, data: originalStaff });
+
+    const sampleCustomer = await prisma.customer.findFirstOrThrow({
+      where: { isCashCustomer: false, active: true },
+      orderBy: { name: "asc" },
+    });
+    const sampleSupplier = await prisma.supplier.findFirstOrThrow({ where: { active: true }, orderBy: { name: "asc" } });
+    const cashAcct = await prisma.moneyAccount.findFirstOrThrow({ where: { kind: "CASH", active: true }, orderBy: { createdAt: "asc" } });
+    const bankAcct = await prisma.moneyAccount.findFirstOrThrow({ where: { kind: "BANK", active: true }, orderBy: { createdAt: "asc" } });
+
+    const beforeWriteTime = new Date(Date.now() - 1000);
+    const runId = crypto.randomBytes(4).toString("hex");
+    const initAccounts = await getAccountBalances();
+    const initCash = initAccounts.find((a) => a.id === cashAcct.id)!.balancePaisa;
+    const initBank = initAccounts.find((a) => a.id === bankAcct.id)!.balancePaisa;
+    const initCustBal = (await getCustomerBalances([sampleCustomer.id])).get(sampleCustomer.id) ?? 0;
+    const initSupBal = await getSupplierBalance(sampleSupplier.id);
+    const initCounts = {
+      expense: await prisma.expense.count(),
+      payment: await prisma.payment.count(),
+      supEntry: await prisma.supplierLedgerEntry.count(),
+      cheque: await prisma.cheque.count(),
+      moneyMove: await prisma.moneyMovement.count(),
+      audit: await prisma.auditLog.count(),
+    };
+
+    try {
+      // 4a. record_expense + sequential double-call + payload mismatch + concurrent race
+      const expArgs = {
+        mode: "commit",
+        idempotencyKey: `verify-exp-${runId}`,
+        category: "Transport",
+        amountRs: 1234.5,
+        accountId: cashAcct.id,
+        note: `MCP verify expense ${runId}`,
+      };
+      const exp1 = await callTool(ownerWriteTok.accessToken, "record_expense", expArgs);
+      assert(!exp1.isError, "record_expense commit succeeds", exp1.rawText);
+      assert((exp1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "First expense call is not a replay");
+      collectedOutputs.push({ label: "write:record_expense", text: exp1.rawText });
+      toolEvidence.push({ tool: "record_expense", args: expArgs, status: exp1.httpStatus, isError: exp1.isError, reply: exp1.parsed });
+
+      // Double call with same key & payload -> executes ONLY ONCE
+      const exp2 = await callTool(ownerWriteTok.accessToken, "record_expense", expArgs);
+      assert(!exp2.isError, "record_expense double-call returns cached OK", exp2.rawText);
+      assert((exp2.parsed as { idempotentReplay?: boolean })?.idempotentReplay === true, "Second expense call is flagged idempotentReplay=true");
+
+      // Reusing same key with different payload -> refused cleanly
+      const expMismatch = await callTool(ownerWriteTok.accessToken, "record_expense", { ...expArgs, amountRs: 999 });
+      assert(expMismatch.isError, "Reusing idempotencyKey with different arguments is refused");
+
+      const afterExpCash = (await getAccountBalances()).find((a) => a.id === cashAcct.id)!.balancePaisa;
+      assert(afterExpCash === initCash - 123450, `Cash dropped by exact 123450 paisa once (${initCash - afterExpCash})`);
+      assert((await prisma.expense.count()) === initCounts.expense + 1, "Expense table grew by exactly 1 row after double-call");
+
+      // Concurrent double-call race test (Promise.all)
+      const raceArgs = {
+        mode: "commit",
+        idempotencyKey: `verify-exp-race-${runId}`,
+        category: "Transport",
+        amountRs: 100,
+        accountId: cashAcct.id,
+        note: `MCP race ${runId}`,
+      };
+      const [rA, rB] = await Promise.all([
+        callTool(ownerWriteTok.accessToken, "record_expense", raceArgs),
+        callTool(ownerWriteTok.accessToken, "record_expense", raceArgs),
+      ]);
+      const raceOkCount = [!rA.isError, !rB.isError].filter(Boolean).length;
+      assert(raceOkCount >= 1, "At least one concurrent double-call succeeds cleanly");
+      for (const r of [rA, rB]) {
+        assert(!/at\s+\S+\s+\(|PrismaClient|SELECT\s+/i.test(r.rawText), "Concurrent double-call leaks no stack trace or SQL");
+      }
+      assert((await prisma.expense.count()) === initCounts.expense + 2, "Concurrent double-call wrote exactly 1 Expense row (never 2)");
+
+      // Personal owner drawing + Bank CHEQUE expense + rejected CHEQUE on Cash account
+      const cashChequeBad = await callTool(ownerWriteTok.accessToken, "record_expense", {
+        mode: "preview",
+        category: "Transport",
+        amountRs: 50,
+        accountId: cashAcct.id,
+        payMethod: "CHEQUE",
+        chequeNo: "999",
+      });
+      assert(cashChequeBad.isError, "Non-CASH payMethod on Cash account is refused cleanly");
+
+      const bankExp = await callTool(ownerWriteTok.accessToken, "record_expense", {
+        mode: "commit",
+        idempotencyKey: `verify-exp-bank-${runId}`,
+        personal: true,
+        amountRs: 250,
+        accountId: bankAcct.id,
+        payMethod: "CHEQUE",
+        chequeNo: `EXP-${runId}`,
+        paidTo: "Owner Test",
+        note: `MCP personal drawing ${runId}`,
+      });
+      assert(!bankExp.isError, "Personal owner drawing via bank CHEQUE succeeds", bankExp.rawText);
+
+      // 4b. record_customer_payment + allocated bill FULL settle + idempotent replay AFTER bill owes Rs 0!
+      const openBills = await prisma.invoice.findMany({
+        where: { customerId: sampleCustomer.id, status: "ACTIVE" },
+        include: {
+          items: { select: { qtyMilli: true, ratePaisa: true, isSample: true } },
+          payments: PAYMENTS_WITH_CHEQUE,
+          allocations: { select: { amountPaisa: true, payment: { select: { amountPaisa: true, reversedAt: true, cheque: { select: { status: true } } } } } },
+        },
+        orderBy: { date: "asc" },
+      });
+      let targetBill: { id: string; owingPaisa: number } | null = null;
+      for (const b of openBills) {
+        const linked = b.allocations.reduce((s, a) => s + (a.payment.reversedAt || a.payment.cheque?.status === "BOUNCED" ? 0 : a.amountPaisa), 0);
+        const owing = docTotal(b) - sumPaid(b.payments) - linked;
+        if (owing >= 50000) {
+          targetBill = { id: b.id, owingPaisa: owing };
+          break;
+        }
+      }
+      assert(Boolean(targetBill), "Found an open unpaid bill to test allocated customer payment");
+      const allocRs = Number((targetBill!.owingPaisa / 100).toFixed(2));
+
+      const overpayBlocked = await callTool(ownerWriteTok.accessToken, "record_customer_payment", {
+        mode: "commit",
+        idempotencyKey: `verify-overpay-${runId}`,
+        customerId: sampleCustomer.id,
+        amountRs: 9999999,
+        method: "CASH",
+        accountId: cashAcct.id,
+      });
+      assert(overpayBlocked.isError && /confirmOverpay/i.test(overpayBlocked.rawText), "Overpayment refused without confirmOverpay");
+      assert((await prisma.payment.count()) === initCounts.payment, "Refused overpayment wrote 0 Payment rows");
+
+      const cpayArgs = {
+        mode: "commit",
+        idempotencyKey: `verify-cpay-${runId}`,
+        customerId: sampleCustomer.id,
+        amountRs: allocRs,
+        method: "CASH",
+        accountId: cashAcct.id,
+        allocations: [{ invoiceId: targetBill!.id, amountRs: allocRs }],
+        note: `MCP verify cpay ${runId}`,
+      };
+      const cpay1 = await callTool(ownerWriteTok.accessToken, "record_customer_payment", cpayArgs);
+      assert(!cpay1.isError && (cpay1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "Allocated record_customer_payment commit succeeds", cpay1.rawText);
+      collectedOutputs.push({ label: "write:record_customer_payment", text: cpay1.rawText });
+      toolEvidence.push({ tool: "record_customer_payment", args: cpayArgs, status: cpay1.httpStatus, isError: cpay1.isError, reply: cpay1.parsed });
+
+      // CRITICAL Finding #1 regression check: retrying full-settlement allocated payment MUST replay cleanly, NOT fail with "only owes Rs 0.00"!
+      const cpay2 = await callTool(ownerWriteTok.accessToken, "record_customer_payment", cpayArgs);
+      assert(!cpay2.isError && (cpay2.parsed as { idempotentReplay?: boolean })?.idempotentReplay === true, "Allocated record_customer_payment replay succeeds even when bill now owes Rs 0", cpay2.rawText);
+
+      const afterCustBal = (await getCustomerBalances([sampleCustomer.id])).get(sampleCustomer.id) ?? 0;
+      assert(afterCustBal === initCustBal - targetBill!.owingPaisa, `Customer balance dropped by exact ${targetBill!.owingPaisa} paisa`);
+      assert((await prisma.payment.count()) === initCounts.payment + 1, "Payment table grew by exactly 1 row after allocated double-call");
+
+      // Customer payment by CHEQUE + confirmOverpay: true
+      const cpayChq = await callTool(ownerWriteTok.accessToken, "record_customer_payment", {
+        mode: "commit",
+        idempotencyKey: `verify-cpay-chq-${runId}`,
+        customerId: sampleCustomer.id,
+        amountRs: 100,
+        method: "CHEQUE",
+        chequeNumber: `CPCHQ-${runId}`,
+        chequeBank: "UBL",
+        confirmOverpay: true,
+        note: `MCP cheque payment ${runId}`,
+      });
+      assert(!cpayChq.isError, "Customer payment via CHEQUE with confirmOverpay succeeds", cpayChq.rawText);
+
+      // 4c. record_supplier_payment with full credit purchase allocation + idempotent replay AFTER purchase owes Rs 0!
+      const openPurchases = await prisma.purchase.findMany({
+        where: { supplierId: sampleSupplier.id, status: "ACTIVE", onCredit: true },
+        include: {
+          ledgerEntries: { where: { direction: "CHARGE" }, select: { amountPaisa: true } },
+          supplierPaid: { select: { amountPaisa: true } },
+        },
+        orderBy: { date: "asc" },
+      });
+      let targetPur: { id: string; owingPaisa: number } | null = null;
+      for (const p of openPurchases) {
+        const owing = p.ledgerEntries.reduce((s, e) => s + e.amountPaisa, 0) - p.supplierPaid.reduce((s, a) => s + a.amountPaisa, 0);
+        if (owing > 0) {
+          targetPur = { id: p.id, owingPaisa: owing };
+          break;
+        }
+      }
+      assert(Boolean(targetPur), "Found an open credit purchase to test allocated supplier payment");
+      const supAllocRs = Number((targetPur!.owingPaisa / 100).toFixed(2));
+
+      const spayArgs = {
+        mode: "commit",
+        idempotencyKey: `verify-spay-${runId}`,
+        supplierId: sampleSupplier.id,
+        amountRs: supAllocRs,
+        method: "BANK",
+        accountId: bankAcct.id,
+        allocations: [{ purchaseId: targetPur!.id, amountRs: supAllocRs }],
+        note: `MCP verify spay ${runId}`,
+      };
+      const spay1 = await callTool(ownerWriteTok.accessToken, "record_supplier_payment", spayArgs);
+      assert(!spay1.isError && (spay1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "Allocated record_supplier_payment commit succeeds", spay1.rawText);
+      collectedOutputs.push({ label: "write:record_supplier_payment", text: spay1.rawText });
+      toolEvidence.push({ tool: "record_supplier_payment", args: spayArgs, status: spay1.httpStatus, isError: spay1.isError, reply: spay1.parsed });
+
+      // CRITICAL Finding #1 regression check on supplier payment replay
+      const spay2 = await callTool(ownerWriteTok.accessToken, "record_supplier_payment", spayArgs);
+      assert(!spay2.isError && (spay2.parsed as { idempotentReplay?: boolean })?.idempotentReplay === true, "Allocated record_supplier_payment replay succeeds even when purchase now owes Rs 0", spay2.rawText);
+
+      const afterSupBal = await getSupplierBalance(sampleSupplier.id);
+      const afterBank = (await getAccountBalances()).find((a) => a.id === bankAcct.id)!.balancePaisa;
+      assert(afterSupBal === initSupBal - targetPur!.owingPaisa, `Supplier payable dropped by exact ${targetPur!.owingPaisa} paisa`);
+      assert(afterBank === initBank - 25000 - targetPur!.owingPaisa, `Bank balance dropped by exact drawing + supplier payment`);
+      assert((await prisma.supplierLedgerEntry.count()) === initCounts.supEntry + 1, "SupplierLedgerEntry grew by exactly 1 row");
+
+      // 4d. record_cheque + double-call
+      const chqArgs = {
+        mode: "commit",
+        idempotencyKey: `verify-chq-${runId}`,
+        number: `CHQ-${runId}`,
+        bank: "HBL",
+        amountRs: 2500,
+        chequeDate: "2026-12-25",
+        direction: "RECEIVED",
+        partyName: sampleCustomer.name,
+      };
+      const chq1 = await callTool(ownerWriteTok.accessToken, "record_cheque", chqArgs);
+      assert(!chq1.isError && (chq1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "record_cheque commit succeeds", chq1.rawText);
+      collectedOutputs.push({ label: "write:record_cheque", text: chq1.rawText });
+      toolEvidence.push({ tool: "record_cheque", args: chqArgs, status: chq1.httpStatus, isError: chq1.isError, reply: chq1.parsed });
+
+      const chq2 = await callTool(ownerWriteTok.accessToken, "record_cheque", chqArgs);
+      assert(!chq2.isError && (chq2.parsed as { idempotentReplay?: boolean })?.idempotentReplay === true, "record_cheque double-call replays without duplicate");
+      assert((await prisma.cheque.count()) === initCounts.cheque + 2, "Cheque table grew by exactly 2 rows total (1 from CHEQUE payment + 1 from record_cheque, never 3)");
+
+      // Audit logs written by BOTH existing Server Actions AND [MCP] wrapper
+      const newAudits = await prisma.auditLog.findMany({ where: { createdAt: { gte: beforeWriteTime } } });
+      assert(newAudits.some((a) => a.action === "PAYMENT_CREATE"), "Server Action wrote PAYMENT_CREATE audit log");
+      assert(newAudits.some((a) => a.action === "SUPPLIER_PAYMENT"), "Server Action wrote SUPPLIER_PAYMENT audit log");
+      assert(newAudits.filter((a) => a.summary.startsWith("[MCP]")).length >= 4, "All 4 MCP writes logged [MCP] audit entries");
+    } finally {
+      // Restore scratch DB to exact pre-test state
+      await prisma.moneyMovement.deleteMany({
+        where: {
+          OR: [
+            { note: { contains: runId } },
+            { expense: { note: { contains: runId } } },
+            { supplierEntry: { note: { contains: runId } } },
+            { type: "CUSTOMER_PAYMENT", date: { gte: beforeWriteTime } },
+          ],
+        },
+      });
+      await prisma.expense.deleteMany({ where: { note: { contains: runId } } });
+      await prisma.payment.deleteMany({ where: { note: { contains: runId } } });
+      await prisma.supplierLedgerEntry.deleteMany({ where: { note: { contains: runId } } });
+      await prisma.cheque.deleteMany({ where: { number: { in: [`CHQ-${runId}`, `CPCHQ-${runId}`] } } });
+      await prisma.mcpIdempotency.deleteMany({ where: { key: { contains: runId } } });
+      await prisma.auditLog.deleteMany({ where: { createdAt: { gte: beforeWriteTime } } });
+    }
+  }
+
   // ── Invariant 6: Bad input is refused cleanly ───────────────────────────
   if (!ONLY || ONLY === "inv6") {
     console.log("\n[Invariant 6] Bad input is refused cleanly");
@@ -930,10 +1247,20 @@ try {
       { label: "missing both invoiceId and number", tool: "get_invoice_detail", args: {} },
       { label: "both invoiceId and number provided", tool: "get_invoice_detail", args: { invoiceId: "abc", number: 1 } },
       { label: "both productId and brandId provided", tool: "get_stock_ledger", args: { productId: "p1", brandId: "b1" } },
+      { label: "write commit missing idempotencyKey", tool: "record_expense", args: { mode: "commit", category: "Transport", amountRs: 100 } },
+      { label: "write negative amountRs", tool: "record_expense", args: { mode: "preview", category: "Transport", amountRs: -50 } },
+      { label: "write sub-paisa amountRs (0.001)", tool: "record_expense", args: { mode: "preview", category: "Transport", amountRs: 0.001 } },
+      { label: "write 3-decimal amountRs (10.005)", tool: "record_cheque", args: { mode: "preview", number: "123", bank: "HBL", amountRs: 10.005, direction: "RECEIVED" } },
+      { label: "write INT4 overflow amountRs (50M)", tool: "record_expense", args: { mode: "preview", category: "Transport", amountRs: 50_000_000 } },
+      { label: "write huge amountRs", tool: "record_expense", args: { mode: "preview", category: "Transport", amountRs: 9_999_999_999 } },
+      { label: "write text amountRs", tool: "record_cheque", args: { mode: "preview", number: "123", bank: "HBL", amountRs: "five hundred", direction: "RECEIVED" } },
+      { label: "write unknown expense head", tool: "record_expense", args: { mode: "preview", category: "NotARealHead", amountRs: 100 } },
+      { label: "write extra field rejected", tool: "record_cheque", args: { mode: "preview", number: "123", bank: "HBL", amountRs: 100, direction: "RECEIVED", extraHack: true } },
     ];
 
     for (const bc of badCases) {
-      const r = await callTool(ownerTok.accessToken, bc.tool, bc.args);
+      const tok = bc.tool.startsWith("record_") ? ownerWriteTok.accessToken : ownerTok.accessToken;
+      const r = await callTool(tok, bc.tool, bc.args);
       collectedOutputs.push({ label: `bad:${bc.label}`, text: r.rawText });
       assert(r.isError || Boolean(r.rpcError), `Bad input refused (${bc.label})`);
       assert(

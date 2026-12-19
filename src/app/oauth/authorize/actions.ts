@@ -10,7 +10,7 @@ import {
   getMcpResourceUrl,
   getOriginFromHost,
   issueAuthCode,
-  MCP_SCOPE_READ,
+  normalizeScopes,
   parseStrictResource,
 } from "@/lib/mcp/oauth";
 
@@ -31,6 +31,7 @@ export async function handleAuthorize(
   const codeChallenge = String(formData.get("code_challenge") ?? "");
   const state = String(formData.get("state") ?? "");
   const resource = String(formData.get("resource") ?? "") || null;
+  const grantedScope = normalizeScopes(String(formData.get("granted_scope") ?? ""));
 
   const client = await prisma.oAuthClient.findUnique({ where: { clientId } });
   if (!client || !client.redirectUris.includes(redirectUri)) {
@@ -104,7 +105,7 @@ export async function handleAuthorize(
     userId: user.id,
     redirectUri,
     codeChallenge,
-    scope: MCP_SCOPE_READ,
+    scope: grantedScope,
     resource: parsedRes.value ?? expectedResource,
   });
 
@@ -113,7 +114,7 @@ export async function handleAuthorize(
     "MCP_AUTHORIZE",
     "OAuthClient",
     client.id,
-    `Authorized AI client “${client.clientName}” (read-only)`
+    `Authorized AI client “${client.clientName}” (${grantedScope})`
   );
 
   const target = new URL(redirectUri);
