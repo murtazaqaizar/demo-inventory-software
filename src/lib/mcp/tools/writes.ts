@@ -26,47 +26,13 @@ import {
   money,
   runTool,
 } from "@/lib/mcp/helpers";
-
-const WRITE_ANNOTATIONS = {
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: false,
-} as const;
-
-// Postgres INT4 max paisa is 2,147,483,647 (= Rs 21,474,836.47).
-// Enforce >= 0.01 Rs and at most 2 decimal places so sub-paisa values never round to Rs 0.00.
-const MAX_AMOUNT_RS = 21_474_836.47;
-
-const amountRsSchema = z
-  .number()
-  .finite("Amount must be a finite number")
-  .min(0.01, "Amount must be at least Rs 0.01")
-  .max(MAX_AMOUNT_RS, `Amount exceeds maximum allowed (Rs ${MAX_AMOUNT_RS.toLocaleString("en-US")})`)
-  .refine(
-    (v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6 && rupeesToPaisa(v) >= 1,
-    "Amount may have at most 2 decimal places (whole paisa)"
-  );
-
-const idempotencyKeySchema = z
-  .string()
-  .trim()
-  .min(8, "idempotencyKey must be at least 8 characters")
-  .max(128, "idempotencyKey is too long")
-  .regex(/^[a-zA-Z0-9._:-]+$/, "idempotencyKey may only contain letters, numbers, dot, dash, underscore, or colon");
-
-function assertWriteScope(actor: McpActor) {
-  if (!hasScope(actor, MCP_SCOPE_WRITE)) {
-    throw new McpToolError("Scope denied: this AI token only has read-only access (mcp:read). Reconnect with write access to record entries.");
-  }
-}
-
-function requireIdempotencyKey(mode: "preview" | "commit", key?: string): string {
-  if (mode === "commit" && !key) {
-    throw new McpToolError("idempotencyKey is required when mode is 'commit'.");
-  }
-  return key ?? "";
-}
+import {
+  amountRsSchema,
+  assertWriteScope,
+  idempotencyKeySchema,
+  requireIdempotencyKey,
+  WRITE_ANNOTATIONS,
+} from "@/lib/mcp/write-helpers";
 
 function assertUniqueIds(items: { id: string }[], label: string) {
   const seen = new Set<string>();

@@ -51,7 +51,8 @@ applyAppTimeZone();
 // Dynamic imports AFTER env guard passes so Prisma connects strictly to localhost.
 const { prisma } = await import("../src/lib/prisma");
 const { issueAuthCode, sha256Hex } = await import("../src/lib/mcp/oauth");
-const { getStockMap } = await import("../src/lib/stock");
+const { getLocationStockMap, getStockMap } = await import("../src/lib/stock");
+const { locStockKey } = await import("../src/lib/locations");
 const { docTotal, getAging, getCustomerBalances, getLaterPaidByInvoice, PAYMENTS_WITH_CHEQUE, sumPaid } = await import(
   "../src/lib/receivables"
 );
@@ -687,7 +688,7 @@ try {
   // ── Invariant 3: Read-only tools & write previews never write ───────────
   const needReadSuite = !ONLY || ONLY === "inv3" || ONLY === "inv5" || ONLY === "inv7";
   if (needReadSuite) {
-    console.log("\n[Invariant 3] All 21 read-only tools + 4 write previews execute with ZERO DB writes");
+    console.log("\n[Invariant 3] All 21 read-only tools + 13 write previews execute with ZERO DB writes");
 
     const ownerToolsRes = await listTools(ownerTok.accessToken);
     assert(ownerToolsRes.status === 200, "Owner read-only tools/list returns 200");
@@ -699,13 +700,31 @@ try {
       );
     }
 
-    // Read-only token (mcp:read) MUST be refused on write tools
-    for (const writeName of ["record_expense", "record_customer_payment", "record_supplier_payment", "record_cheque", "void_invoice"]) {
+    // Read-only token (mcp:read) MUST be refused on all write tools
+    for (const writeName of [
+      "record_expense",
+      "record_customer_payment",
+      "record_supplier_payment",
+      "record_cheque",
+      "create_invoice",
+      "create_quotation",
+      "create_purchase",
+      "create_purchase_order",
+      "create_return",
+      "create_stock_transfer",
+      "create_customer",
+      "create_supplier",
+      "create_product",
+      "void_invoice",
+    ]) {
       const wr = await callTool(ownerTok.accessToken, writeName, {});
       assert(wr.isError || Boolean(wr.rpcError), `Read-only token refused on ${writeName}`);
     }
 
-    const sampleProduct = await prisma.product.findFirstOrThrow({ where: { active: true }, orderBy: { code: "asc" } });
+    const sampleProduct = await prisma.product.findFirstOrThrow({
+      where: { active: true, colors: { none: {} } },
+      orderBy: { code: "asc" },
+    });
     const sampleCustomer = await prisma.customer.findFirstOrThrow({
       where: { isCashCustomer: false, active: true },
       orderBy: { name: "asc" },
@@ -748,12 +767,29 @@ try {
       toolEvidence.push({ tool: c.name, args: c.args, status: out.httpStatus, isError: out.isError, reply: out.parsed });
     }
 
-    // Also prove all 4 write tools in mode='preview' perform ZERO DB writes!
+    // Also prove all 13 write tools in mode='preview' perform ZERO DB writes!
+    const sampleCategory = await prisma.category.findFirstOrThrow({ orderBy: { name: "asc" } });
+    const allLocs = await prisma.location.findMany({ orderBy: { name: "asc" } });
+    const fromLoc = allLocs.find((l) => l.id === "loc_shop") ?? allLocs[0];
+    const toLoc = allLocs.find((l) => l.id !== fromLoc.id) ?? allLocs[0];
+    const previewLocStock = await getLocationStockMap([sampleProduct.id]);
+    const hasPreviewTransferStock = (previewLocStock.get(locStockKey(sampleProduct.id, null, fromLoc.id)) ?? 0) >= 1000;
     const previewCalls: { name: string; args: Record<string, unknown> }[] = [
       { name: "record_expense", args: { mode: "preview", category: "Transport", amountRs: 500, note: "Preview only" } },
       { name: "record_customer_payment", args: { mode: "preview", customerId: sampleCustomer.id, amountRs: 500, method: "CASH" } },
       { name: "record_supplier_payment", args: { mode: "preview", supplierId: sampleSupplier.id, amountRs: 400, method: "BANK" } },
       { name: "record_cheque", args: { mode: "preview", number: "PREV-001", bank: "HBL", amountRs: 2500, direction: "RECEIVED" } },
+      { name: "create_customer", args: { mode: "preview", name: "Preview Customer XYZ", phone: "0300-1234567" } },
+      { name: "create_supplier", args: { mode: "preview", name: "Preview Supplier XYZ", phone: "0300-7654321" } },
+      { name: "create_product", args: { mode: "preview", categoryId: sampleCategory.id, size: "99 inch", variant: "PreviewOnly" } },
+      { name: "create_quotation", args: { mode: "preview", customerId: sampleCustomer.id, items: [{ productId: sampleProduct.id, qty: 2, rateRs: 500 }] } },
+      { name: "create_invoice", args: { mode: "preview", customerId: sampleCustomer.id, items: [{ productId: sampleProduct.id, qty: 2, rateRs: 500 }] } },
+      { name: "create_purchase", args: { mode: "preview", supplierId: sampleSupplier.id, paidBy: "CREDIT", items: [{ productId: sampleProduct.id, qty: 2, unitCostRs: 100 }] } },
+      { name: "create_purchase_order", args: { mode: "preview", vendorName: "Preview Vendor", lines: [{ description: "Test Item", qty: 5, rateRs: 200 }] } },
+      { name: "create_return", args: { mode: "preview", customerId: sampleCustomer.id, items: [{ productId: sampleProduct.id, qty: 1, rateRs: 500 }] } },
+      ...(fromLoc.id !== toLoc.id && hasPreviewTransferStock
+        ? [{ name: "create_stock_transfer", args: { mode: "preview", fromLocationId: fromLoc.id, toLocationId: toLoc.id, items: [{ productId: sampleProduct.id, qty: 1 }] } }]
+        : []),
     ];
     for (const pc of previewCalls) {
       const out = await callTool(ownerWriteTok.accessToken, pc.name, pc.args);
@@ -930,28 +966,32 @@ try {
     }
   }
 
-  // ── Invariant 4: Phase 2A Write Tools via Server Actions + Double-Call Idempotency ──
+  // ── Invariant 4: Phase 2A + 2B Write Tools via Server Actions + Double-Call Idempotency ──
   if (!ONLY || ONLY === "inv4" || ONLY === "inv7") {
-    console.log("\n[Invariant 4] Phase 2A Write Tools via App Server Actions + Double-Call Idempotency");
+    console.log("\n[Invariant 4] Phase 2A + 2B Write Tools via App Server Actions + Double-Call Idempotency");
 
     const ownerWriteTools = await listTools(ownerWriteTok.accessToken);
-    assert(ownerWriteTools.tools.length === 25, "Owner mcp:read+write token sees all 25 tools (21 read + 4 Phase 2A writes)", `got ${ownerWriteTools.tools.length}`);
+    assert(ownerWriteTools.tools.length === 34, "Owner mcp:read+write token sees all 34 tools (21 read + 13 Phase 2A/2B writes)", `got ${ownerWriteTools.tools.length}`);
     for (const t of ownerWriteTools.tools) {
       assert(t.annotations?.destructiveHint === false, `Tool ${t.name} has destructiveHint=false`);
     }
 
-    // Staff with mcp:write scope still restricted strictly by app permissions!
+    // Staff with mcp:write scope still restricted strictly by app permissions + owner-only guards!
     await prisma.user.update({
       where: { id: staff.id },
-      data: { mcpEnabled: true, active: true, permissions: ["expenses", "expenseAdd"] },
+      data: { mcpEnabled: true, active: true, permissions: ["expenses", "expenseAdd", "customers", "customerEdit", "products", "productEdit"] },
     });
     const staffWriteTok = await mintOAuthTokenForUser(staff.id, "StaffWriteLimited", MCP_URL, "mcp:read mcp:write");
     createdClientIds.push(staffWriteTok.clientId);
     const swTools = new Set((await listTools(staffWriteTok.accessToken)).tools.map((t) => t.name));
-    assert(swTools.has("record_expense"), "Staff with expenseAdd + mcp:write sees record_expense");
+    assert(swTools.has("record_expense") && swTools.has("create_customer") && swTools.has("create_product"), "Staff sees permitted write tools");
     assert(
-      !swTools.has("record_customer_payment") && !swTools.has("record_supplier_payment") && !swTools.has("record_cheque"),
-      "Staff without customerPay/supplierPay/chequeAdd does NOT see other write tools"
+      !swTools.has("record_customer_payment") &&
+        !swTools.has("record_supplier_payment") &&
+        !swTools.has("record_cheque") &&
+        !swTools.has("create_invoice") &&
+        !swTools.has("create_purchase"),
+      "Staff without those permissions does NOT see other write tools"
     );
     const swDenied = await callTool(staffWriteTok.accessToken, "record_cheque", {
       mode: "preview",
@@ -961,6 +1001,67 @@ try {
       direction: "RECEIVED",
     });
     assert(swDenied.isError || Boolean(swDenied.rpcError), "Staff without chequeAdd refused on record_cheque");
+    const swOpeningDenied = await callTool(staffWriteTok.accessToken, "create_customer", {
+      mode: "preview",
+      name: "Staff Blocked Cust",
+      openingBalanceRs: 5000,
+    });
+    assert(swOpeningDenied.isError, "Staff refused from setting openingBalanceRs on create_customer");
+    const swLimitDenied = await callTool(staffWriteTok.accessToken, "create_customer", {
+      mode: "preview",
+      name: "Staff Blocked Limit",
+      creditLimitRs: 10000,
+    });
+    assert(swLimitDenied.isError, "Staff refused from setting creditLimitRs on create_customer");
+    const sampleCatForStaff = await prisma.category.findFirstOrThrow({ orderBy: { name: "asc" } });
+    const swCostDenied = await callTool(staffWriteTok.accessToken, "create_product", {
+      mode: "preview",
+      categoryId: sampleCatForStaff.id,
+      size: "StaffBlocked",
+      initialCostRs: 500,
+    });
+    assert(swCostDenied.isError, "Staff without 'costs' refused from setting initialCostRs on create_product");
+    const swProdPrev = await callTool(staffWriteTok.accessToken, "create_product", {
+      mode: "preview",
+      categoryId: sampleCatForStaff.id,
+      size: "StaffCleanPrev",
+    });
+    assert(!swProdPrev.isError && !("initialCost" in ((swProdPrev.parsed as { summary?: Record<string, unknown> })?.summary ?? {})), "Staff without 'costs' sees no initialCost field in create_product preview");
+    for (const deniedTool of [
+      "create_supplier",
+      "create_quotation",
+      "create_invoice",
+      "create_purchase",
+      "create_purchase_order",
+      "create_return",
+      "create_stock_transfer",
+    ]) {
+      const r = await callTool(staffWriteTok.accessToken, deniedTool, {});
+      assert(r.isError || Boolean(r.rpcError), `Staff without permission refused on ${deniedTool}`);
+    }
+
+    // Staff WITH quotations + billMake + returns, but WITHOUT costs: refused custom costRs & confirmShortStock
+    await prisma.user.update({
+      where: { id: staff.id },
+      data: { mcpEnabled: true, active: true, permissions: ["quotations", "billMake", "returns"] },
+    });
+    const staffCust = await prisma.customer.findFirstOrThrow({ where: { isCashCustomer: false, active: true }, orderBy: { name: "asc" } });
+    for (const costTool of ["create_quotation", "create_invoice", "create_return"] as const) {
+      const r = await callTool(staffWriteTok.accessToken, costTool, {
+        mode: "preview",
+        customerId: staffCust.id,
+        items: [{ description: "Custom Item", qty: 1, rateRs: 500, costRs: 200 }],
+      });
+      assert(r.isError, `Staff without 'costs' refused custom costRs on ${costTool}`);
+    }
+    const swShortDenied = await callTool(staffWriteTok.accessToken, "create_invoice", {
+      mode: "preview",
+      customerId: staffCust.id,
+      items: [{ description: "Custom Item", qty: 1, rateRs: 500 }],
+      confirmShortStock: true,
+      shortStockReason: "Trying override",
+    });
+    assert(swShortDenied.isError, "Staff refused confirmShortStock on create_invoice");
     await prisma.user.update({ where: { id: staff.id }, data: originalStaff });
 
     const sampleCustomer = await prisma.customer.findFirstOrThrow({
@@ -971,6 +1072,14 @@ try {
     const cashAcct = await prisma.moneyAccount.findFirstOrThrow({ where: { kind: "CASH", active: true }, orderBy: { createdAt: "asc" } });
     const bankAcct = await prisma.moneyAccount.findFirstOrThrow({ where: { kind: "BANK", active: true }, orderBy: { createdAt: "asc" } });
 
+    const sampleProduct = await prisma.product.findFirstOrThrow({
+      where: { active: true, colors: { none: {} } },
+      orderBy: { code: "asc" },
+    });
+    const origLatestCostPaisa = sampleProduct.latestCostPaisa;
+    const origCustProdPrice = await prisma.customerProductPrice.findUnique({
+      where: { customerId_productId: { customerId: sampleCustomer.id, productId: sampleProduct.id } },
+    });
     const beforeWriteTime = new Date(Date.now() - 1000);
     const runId = crypto.randomBytes(4).toString("hex");
     const initAccounts = await getAccountBalances();
@@ -1199,23 +1308,340 @@ try {
       const newAudits = await prisma.auditLog.findMany({ where: { createdAt: { gte: beforeWriteTime } } });
       assert(newAudits.some((a) => a.action === "PAYMENT_CREATE"), "Server Action wrote PAYMENT_CREATE audit log");
       assert(newAudits.some((a) => a.action === "SUPPLIER_PAYMENT"), "Server Action wrote SUPPLIER_PAYMENT audit log");
-      assert(newAudits.filter((a) => a.summary.startsWith("[MCP]")).length >= 4, "All 4 MCP writes logged [MCP] audit entries");
+      assert(newAudits.filter((a) => a.summary.startsWith("[MCP]")).length >= 4, "All 4 Phase 2A MCP writes logged [MCP] audit entries");
+
+      // ── Phase 2B: Catalog, Quotation, Invoice, PO, Purchase, Return, Stock Transfer ──
+      const sampleCat = await prisma.category.findFirstOrThrow({ orderBy: { name: "asc" } });
+      const locs = await prisma.location.findMany({ orderBy: { name: "asc" } });
+      const shopLoc = locs.find((l) => l.id === "loc_shop") ?? locs[0];
+      const otherLoc = locs.find((l) => l.id !== shopLoc.id);
+      const initProdStock = (await getStockMap([sampleProduct.id])).get(sampleProduct.id) ?? 0;
+
+      // 4e. create_customer + double-call
+      const newCustArgs = {
+        mode: "commit",
+        idempotencyKey: `verify-newcust-${runId}`,
+        name: `MCP Test Cust ${runId}`,
+        phone: "0300-5550199",
+        creditLimitRs: 50000,
+      };
+      const nc1 = await callTool(ownerWriteTok.accessToken, "create_customer", newCustArgs);
+      assert(!nc1.isError && (nc1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "create_customer commit succeeds", nc1.rawText);
+      collectedOutputs.push({ label: "write:create_customer", text: nc1.rawText });
+      toolEvidence.push({ tool: "create_customer", args: newCustArgs, status: nc1.httpStatus, isError: nc1.isError, reply: nc1.parsed });
+      const nc2 = await callTool(ownerWriteTok.accessToken, "create_customer", newCustArgs);
+      assert(!nc2.isError && (nc2.parsed as { idempotentReplay?: boolean })?.idempotentReplay === true, "create_customer double-call replays cleanly");
+      assert((await prisma.customer.count({ where: { name: `MCP Test Cust ${runId}` } })) === 1, "create_customer wrote exactly 1 row");
+
+      // 4f. create_supplier + double-call
+      const newSupArgs = {
+        mode: "commit",
+        idempotencyKey: `verify-newsup-${runId}`,
+        name: `MCP Test Sup ${runId}`,
+        phone: "0300-5550200",
+        notes: "Phase 2B test",
+      };
+      const ns1 = await callTool(ownerWriteTok.accessToken, "create_supplier", newSupArgs);
+      assert(!ns1.isError && (ns1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "create_supplier commit succeeds", ns1.rawText);
+      collectedOutputs.push({ label: "write:create_supplier", text: ns1.rawText });
+      toolEvidence.push({ tool: "create_supplier", args: newSupArgs, status: ns1.httpStatus, isError: ns1.isError, reply: ns1.parsed });
+      const ns2 = await callTool(ownerWriteTok.accessToken, "create_supplier", newSupArgs);
+      assert(!ns2.isError && (ns2.parsed as { idempotentReplay?: boolean })?.idempotentReplay === true, "create_supplier double-call replays cleanly");
+      assert((await prisma.supplier.count({ where: { name: `MCP Test Sup ${runId}` } })) === 1, "create_supplier wrote exactly 1 row");
+
+      // 4g. create_product + double-call (fast-path replay must succeed even though twin now exists!)
+      const newProdArgs = {
+        mode: "commit",
+        idempotencyKey: `verify-newprod-${runId}`,
+        categoryId: sampleCat.id,
+        size: `Sz-${runId}`,
+        variant: `Var-${runId}`,
+        minStock: 10,
+        initialCostRs: 120,
+      };
+      const np1 = await callTool(ownerWriteTok.accessToken, "create_product", newProdArgs);
+      assert(!np1.isError && (np1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "create_product commit succeeds", np1.rawText);
+      collectedOutputs.push({ label: "write:create_product", text: np1.rawText });
+      toolEvidence.push({ tool: "create_product", args: newProdArgs, status: np1.httpStatus, isError: np1.isError, reply: np1.parsed });
+      const np2 = await callTool(ownerWriteTok.accessToken, "create_product", newProdArgs);
+      assert(!np2.isError && (np2.parsed as { idempotentReplay?: boolean })?.idempotentReplay === true, "create_product double-call replays cleanly despite twin", np2.rawText);
+      assert((await prisma.product.count({ where: { variant: `Var-${runId}` } })) === 1, "create_product wrote exactly 1 row");
+
+      // 4h. create_quotation + double-call
+      const qArgs = {
+        mode: "commit",
+        idempotencyKey: `verify-quote-${runId}`,
+        customerId: sampleCustomer.id,
+        discountRs: 50,
+        notes: `MCP quote ${runId}`,
+        items: [{ productId: sampleProduct.id, qty: 2, rateRs: 500 }],
+      };
+      const q1 = await callTool(ownerWriteTok.accessToken, "create_quotation", qArgs);
+      assert(!q1.isError && (q1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "create_quotation commit succeeds", q1.rawText);
+      collectedOutputs.push({ label: "write:create_quotation", text: q1.rawText });
+      toolEvidence.push({ tool: "create_quotation", args: qArgs, status: q1.httpStatus, isError: q1.isError, reply: q1.parsed });
+      const q2 = await callTool(ownerWriteTok.accessToken, "create_quotation", qArgs);
+      assert(!q2.isError && (q2.parsed as { idempotentReplay?: boolean })?.idempotentReplay === true, "create_quotation double-call replays cleanly");
+      const createdQuoteId = (q1.parsed as { quotationId: string }).quotationId;
+
+      // 4i. create_invoice (converting quotation + stock + custom + discount + split Cash & Cheque payments) + double-call
+      const invArgs = {
+        mode: "commit",
+        idempotencyKey: `verify-inv-${runId}`,
+        customerId: sampleCustomer.id,
+        locationId: shopLoc.id,
+        quotationId: createdQuoteId,
+        discountRs: 100,
+        notes: `MCP inv ${runId}`,
+        items: [
+          { productId: sampleProduct.id, qty: 3, rateRs: 500 },
+          { description: `Outside item ${runId}`, qty: 1, rateRs: 400 },
+        ],
+        payments: [
+          { method: "CASH", amountRs: 800, accountId: cashAcct.id },
+          { method: "CHEQUE", amountRs: 200, chequeNumber: `INVCHQ-${runId}`, chequeBank: "MCB" },
+        ],
+      };
+      const inv1 = await callTool(ownerWriteTok.accessToken, "create_invoice", invArgs);
+      assert(!inv1.isError && (inv1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "create_invoice commit succeeds", inv1.rawText);
+      assert(Array.isArray((inv1.parsed as { summary?: { payments?: unknown[] } })?.summary?.payments) && (inv1.parsed as { summary: { payments: unknown[] } }).summary.payments.length === 2, "create_invoice summary includes resolved payments");
+      collectedOutputs.push({ label: "write:create_invoice", text: inv1.rawText });
+      toolEvidence.push({ tool: "create_invoice", args: invArgs, status: inv1.httpStatus, isError: inv1.isError, reply: inv1.parsed });
+      // Replay MUST succeed even though quotationId is now ACCEPTED!
+      const inv2 = await callTool(ownerWriteTok.accessToken, "create_invoice", invArgs);
+      assert(!inv2.isError && (inv2.parsed as { idempotentReplay?: boolean })?.idempotentReplay === true, "create_invoice double-call replays cleanly even after quotation ACCEPTED", inv2.rawText);
+      const quoteAfter = await prisma.quotation.findUniqueOrThrow({ where: { id: createdQuoteId }, select: { status: true } });
+      assert(quoteAfter.status === "ACCEPTED", "Quotation marked ACCEPTED by createInvoice Server Action");
+      const stockAfterInv = (await getStockMap([sampleProduct.id])).get(sampleProduct.id) ?? 0;
+      assert(stockAfterInv === initProdStock - 3000, `Stock dropped by exact 3000 milli after invoice (${initProdStock - stockAfterInv})`);
+      const createdInvoiceId = (inv1.parsed as { invoiceId: string }).invoiceId;
+
+      // Walk-in Cash Sale regression test (High #1): unpaid refused, paid-in-full succeeds!
+      const cashCust = await prisma.customer.findFirst({ where: { isCashCustomer: true, active: true } });
+      if (cashCust) {
+        const cashUnpaid = await callTool(ownerWriteTok.accessToken, "create_invoice", {
+          mode: "preview",
+          customerId: cashCust.id,
+          items: [{ description: "Walk-in item", qty: 1, rateRs: 300 }],
+          payments: [{ method: "CASH", amountRs: 100 }],
+        });
+        assert(cashUnpaid.isError, "Unpaid/partial walk-in Cash Sale is refused cleanly");
+        const cashPaid = await callTool(ownerWriteTok.accessToken, "create_invoice", {
+          mode: "commit",
+          idempotencyKey: `verify-cashsale-${runId}`,
+          customerId: cashCust.id,
+          notes: `MCP cashsale ${runId}`,
+          items: [{ description: "Walk-in item", qty: 1, rateRs: 300 }],
+          payments: [{ method: "CASH", amountRs: 300, accountId: cashAcct.id }],
+        });
+        assert(!cashPaid.isError, "Paid-in-full walk-in Cash Sale commits cleanly", cashPaid.rawText);
+      }
+
+      // 4j. create_purchase_order + double-call
+      const poArgs = {
+        mode: "commit",
+        idempotencyKey: `verify-po-${runId}`,
+        supplierId: sampleSupplier.id,
+        vendorName: sampleSupplier.name,
+        notes: `MCP PO ${runId}`,
+        lines: [{ description: sampleProduct.name, productId: sampleProduct.id, unit: "pcs", qty: 5, rateRs: 100 }],
+      };
+      const po1 = await callTool(ownerWriteTok.accessToken, "create_purchase_order", poArgs);
+      assert(!po1.isError && (po1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "create_purchase_order commit succeeds", po1.rawText);
+      collectedOutputs.push({ label: "write:create_purchase_order", text: po1.rawText });
+      toolEvidence.push({ tool: "create_purchase_order", args: poArgs, status: po1.httpStatus, isError: po1.isError, reply: po1.parsed });
+      const po2 = await callTool(ownerWriteTok.accessToken, "create_purchase_order", poArgs);
+      assert(!po2.isError && (po2.parsed as { idempotentReplay?: boolean })?.idempotentReplay === true, "create_purchase_order double-call replays cleanly");
+      const createdPoId = (po1.parsed as { purchaseOrderId: string }).purchaseOrderId;
+
+      // 4k. create_purchase (receiving that PO on credit + freight) + double-call replay even after PO is RECEIVED!
+      const purArgs = {
+        mode: "commit",
+        idempotencyKey: `verify-pur-${runId}`,
+        supplierId: sampleSupplier.id,
+        paidBy: "CREDIT",
+        purchaseOrderId: createdPoId,
+        isImport: true,
+        freightRs: 100,
+        locationId: shopLoc.id,
+        notes: `MCP pur ${runId}`,
+        items: [{ productId: sampleProduct.id, qty: 5, unitCostRs: 100 }],
+      };
+      const pur1 = await callTool(ownerWriteTok.accessToken, "create_purchase", purArgs);
+      assert(!pur1.isError && (pur1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "create_purchase (PO receive) commit succeeds", pur1.rawText);
+      collectedOutputs.push({ label: "write:create_purchase", text: pur1.rawText });
+      toolEvidence.push({ tool: "create_purchase", args: purArgs, status: pur1.httpStatus, isError: pur1.isError, reply: pur1.parsed });
+      const pur2 = await callTool(ownerWriteTok.accessToken, "create_purchase", purArgs);
+      assert(!pur2.isError && (pur2.parsed as { idempotentReplay?: boolean })?.idempotentReplay === true, "create_purchase double-call replays cleanly even after PO is RECEIVED", pur2.rawText);
+      const stockAfterPur = (await getStockMap([sampleProduct.id])).get(sampleProduct.id) ?? 0;
+      assert(stockAfterPur === stockAfterInv + 5000, `Stock rose by exact 5000 milli after purchase (${stockAfterPur - stockAfterInv})`);
+      const poAfter = await prisma.purchaseOrder.findUniqueOrThrow({ where: { id: createdPoId }, select: { status: true } });
+      assert(poAfter.status === "RECEIVED", "Purchase order marked RECEIVED by createPurchase Server Action");
+
+      // Re-receiving an already-RECEIVED PO with a new key is refused cleanly
+      const poAgain = await callTool(ownerWriteTok.accessToken, "create_purchase", {
+        mode: "preview",
+        supplierId: sampleSupplier.id,
+        paidBy: "CREDIT",
+        purchaseOrderId: createdPoId,
+        items: [{ productId: sampleProduct.id, qty: 1, unitCostRs: 100 }],
+      });
+      assert(poAgain.isError, "Already-RECEIVED PO is refused on new create_purchase");
+
+      // Cash purchase with landed extras + noStock=true: Cash drops by goods+extras, stock unchanged!
+      const cashBeforeCashPur = (await getAccountBalances()).find((a) => a.id === cashAcct.id)!.balancePaisa;
+      const cashPur = await callTool(ownerWriteTok.accessToken, "create_purchase", {
+        mode: "commit",
+        idempotencyKey: `verify-cashpur-${runId}`,
+        supplierId: sampleSupplier.id,
+        paidBy: "CASH",
+        paidFromAccountId: cashAcct.id,
+        freightRs: 75,
+        noStock: true,
+        notes: `MCP cashpur ${runId}`,
+        items: [{ productId: sampleProduct.id, qty: 2, unitCostRs: 100 }],
+      });
+      assert(!cashPur.isError, "CASH + freight + noStock purchase commits cleanly", cashPur.rawText);
+      const cashPurSummary = (cashPur.parsed as { summary?: { cashBankOutflow?: { paisa: number } } })?.summary;
+      assert(cashPurSummary?.cashBankOutflow?.paisa === 27500, "create_purchase summary shows goods+extras cashBankOutflow (27500 paisa)");
+      const cashAfterCashPur = (await getAccountBalances()).find((a) => a.id === cashAcct.id)!.balancePaisa;
+      assert(cashAfterCashPur === cashBeforeCashPur - 27500, `Cash dropped by exact goods+freight (27500 paisa, got ${cashBeforeCashPur - cashAfterCashPur})`);
+      assert(((await getStockMap([sampleProduct.id])).get(sampleProduct.id) ?? 0) === stockAfterPur, "noStock=true purchase leaves stock unchanged");
+
+      // 4l. create_return (CREDIT_TO_ACCOUNT + double-call) + CASH_REFUND
+      const retArgs = {
+        mode: "commit",
+        idempotencyKey: `verify-ret-${runId}`,
+        customerId: sampleCustomer.id,
+        invoiceId: createdInvoiceId,
+        refundMethod: "CREDIT_TO_ACCOUNT",
+        locationId: shopLoc.id,
+        reason: `MCP return ${runId}`,
+        items: [{ productId: sampleProduct.id, qty: 1, rateRs: 500 }],
+      };
+      const ret1 = await callTool(ownerWriteTok.accessToken, "create_return", retArgs);
+      assert(!ret1.isError && (ret1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "create_return commit succeeds", ret1.rawText);
+      collectedOutputs.push({ label: "write:create_return", text: ret1.rawText });
+      toolEvidence.push({ tool: "create_return", args: retArgs, status: ret1.httpStatus, isError: ret1.isError, reply: ret1.parsed });
+      const ret2 = await callTool(ownerWriteTok.accessToken, "create_return", retArgs);
+      assert(!ret2.isError && (ret2.parsed as { idempotentReplay?: boolean })?.idempotentReplay === true, "create_return double-call replays cleanly");
+      const stockAfterRet = (await getStockMap([sampleProduct.id])).get(sampleProduct.id) ?? 0;
+      assert(stockAfterRet === stockAfterPur + 1000, `Stock rose by exact 1000 milli after return (${stockAfterRet - stockAfterPur})`);
+
+      const cashBeforeCashRet = (await getAccountBalances()).find((a) => a.id === cashAcct.id)!.balancePaisa;
+      const cashRet = await callTool(ownerWriteTok.accessToken, "create_return", {
+        mode: "commit",
+        idempotencyKey: `verify-cashret-${runId}`,
+        customerId: sampleCustomer.id,
+        refundMethod: "CASH_REFUND",
+        locationId: shopLoc.id,
+        reason: `MCP cashret ${runId}`,
+        items: [{ description: `Custom returned item ${runId}`, qty: 1, rateRs: 250 }],
+      });
+      assert(!cashRet.isError, "CASH_REFUND return commits cleanly", cashRet.rawText);
+      assert(Boolean((cashRet.parsed as { summary?: { refundAccount?: { id: string } } })?.summary?.refundAccount?.id), "CASH_REFUND summary includes refundAccount");
+      const cashAfterCashRet = (await getAccountBalances()).find((a) => a.id === cashAcct.id)!.balancePaisa;
+      assert(cashAfterCashRet === cashBeforeCashRet - 25000, `Cash dropped by exact 25000 paisa on CASH_REFUND`);
+
+      // 4m. create_stock_transfer + double-call (check BOTH per-location delta AND total stock unchanged!)
+      if (otherLoc) {
+        const locBefore = await getLocationStockMap([sampleProduct.id]);
+        const fromBefore = locBefore.get(locStockKey(sampleProduct.id, null, shopLoc.id)) ?? 0;
+        const toBefore = locBefore.get(locStockKey(sampleProduct.id, null, otherLoc.id)) ?? 0;
+        const trArgs = {
+          mode: "commit",
+          idempotencyKey: `verify-tr-${runId}`,
+          fromLocationId: shopLoc.id,
+          toLocationId: otherLoc.id,
+          note: `MCP transfer ${runId}`,
+          items: [{ productId: sampleProduct.id, qty: 2 }],
+        };
+        const tr1 = await callTool(ownerWriteTok.accessToken, "create_stock_transfer", trArgs);
+        assert(!tr1.isError && (tr1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "create_stock_transfer commit succeeds", tr1.rawText);
+        collectedOutputs.push({ label: "write:create_stock_transfer", text: tr1.rawText });
+        toolEvidence.push({ tool: "create_stock_transfer", args: trArgs, status: tr1.httpStatus, isError: tr1.isError, reply: tr1.parsed });
+        const tr2 = await callTool(ownerWriteTok.accessToken, "create_stock_transfer", trArgs);
+        assert(!tr2.isError && (tr2.parsed as { idempotentReplay?: boolean })?.idempotentReplay === true, "create_stock_transfer double-call replays cleanly");
+        const locAfter = await getLocationStockMap([sampleProduct.id]);
+        const fromAfter = locAfter.get(locStockKey(sampleProduct.id, null, shopLoc.id)) ?? 0;
+        const toAfter = locAfter.get(locStockKey(sampleProduct.id, null, otherLoc.id)) ?? 0;
+        assert(fromAfter === fromBefore - 2000 && toAfter === toBefore + 2000, `Per-location stock shifted by exact 2000 milli (from ${fromBefore}->${fromAfter}, to ${toBefore}->${toAfter})`);
+        const stockAfterTr = (await getStockMap([sampleProduct.id])).get(sampleProduct.id) ?? 0;
+        assert(stockAfterTr === stockAfterRet, "Total stock unchanged after location transfer");
+
+        // Transfer exceeding available stock at source refused cleanly
+        const trTooMuch = await callTool(ownerWriteTok.accessToken, "create_stock_transfer", {
+          mode: "preview",
+          fromLocationId: shopLoc.id,
+          toLocationId: otherLoc.id,
+          items: [{ productId: sampleProduct.id, qty: 999999 }],
+        });
+        assert(trTooMuch.isError, "Transfer exceeding available source stock refused cleanly");
+      }
+
+      // Colored product colorId enforcement on create_invoice & create_purchase
+      const coloredProd = await prisma.product.findFirst({ where: { active: true, colors: { some: {} } } });
+      if (coloredProd) {
+        const invNoColor = await callTool(ownerWriteTok.accessToken, "create_invoice", {
+          mode: "preview",
+          customerId: sampleCustomer.id,
+          items: [{ productId: coloredProd.id, qty: 1, rateRs: 500 }],
+        });
+        assert(invNoColor.isError, "Colored product without colorId refused on create_invoice");
+        const purNoColor = await callTool(ownerWriteTok.accessToken, "create_purchase", {
+          mode: "preview",
+          supplierId: sampleSupplier.id,
+          paidBy: "CREDIT",
+          items: [{ productId: coloredProd.id, qty: 1, unitCostRs: 100 }],
+        });
+        assert(purNoColor.isError, "Colored product without colorId refused on create_purchase");
+      }
     } finally {
-      // Restore scratch DB to exact pre-test state
+      // Restore scratch DB to exact pre-test state (Phase 2A + Phase 2B test records)
+      await prisma.stockMovement.deleteMany({ where: { createdAt: { gte: beforeWriteTime } } });
+      await prisma.stockTransfer.deleteMany({ where: { note: { contains: runId } } });
+      await prisma.creditNote.deleteMany({ where: { reason: { contains: runId } } });
+      await prisma.purchaseOrder.deleteMany({ where: { notes: { contains: runId } } });
+      await prisma.purchase.deleteMany({ where: { notes: { contains: runId } } });
+      await prisma.quotation.deleteMany({ where: { notes: { contains: runId } } });
+      await prisma.invoice.deleteMany({ where: { notes: { contains: runId } } });
       await prisma.moneyMovement.deleteMany({
         where: {
           OR: [
             { note: { contains: runId } },
             { expense: { note: { contains: runId } } },
             { supplierEntry: { note: { contains: runId } } },
-            { type: "CUSTOMER_PAYMENT", date: { gte: beforeWriteTime } },
+            { date: { gte: beforeWriteTime } },
           ],
         },
       });
       await prisma.expense.deleteMany({ where: { note: { contains: runId } } });
       await prisma.payment.deleteMany({ where: { note: { contains: runId } } });
       await prisma.supplierLedgerEntry.deleteMany({ where: { note: { contains: runId } } });
-      await prisma.cheque.deleteMany({ where: { number: { in: [`CHQ-${runId}`, `CPCHQ-${runId}`] } } });
+      await prisma.cheque.deleteMany({ where: { number: { in: [`CHQ-${runId}`, `CPCHQ-${runId}`, `INVCHQ-${runId}`] } } });
+      await prisma.product.deleteMany({ where: { variant: `Var-${runId}` } });
+      await prisma.customer.deleteMany({ where: { name: `MCP Test Cust ${runId}` } });
+      await prisma.supplier.deleteMany({ where: { name: `MCP Test Sup ${runId}` } });
+      await prisma.product.update({
+        where: { id: sampleProduct.id },
+        data: { latestCostPaisa: origLatestCostPaisa },
+      });
+      if (origCustProdPrice) {
+        await prisma.customerProductPrice.upsert({
+          where: { customerId_productId: { customerId: sampleCustomer.id, productId: sampleProduct.id } },
+          update: { lastRatePaisa: origCustProdPrice.lastRatePaisa, updatedAt: origCustProdPrice.updatedAt },
+          create: {
+            customerId: sampleCustomer.id,
+            productId: sampleProduct.id,
+            lastRatePaisa: origCustProdPrice.lastRatePaisa,
+            updatedAt: origCustProdPrice.updatedAt,
+          },
+        });
+      } else {
+        await prisma.customerProductPrice.deleteMany({
+          where: { customerId: sampleCustomer.id, productId: sampleProduct.id },
+        });
+      }
       await prisma.mcpIdempotency.deleteMany({ where: { key: { contains: runId } } });
       await prisma.auditLog.deleteMany({ where: { createdAt: { gte: beforeWriteTime } } });
     }
@@ -1256,10 +1682,22 @@ try {
       { label: "write text amountRs", tool: "record_cheque", args: { mode: "preview", number: "123", bank: "HBL", amountRs: "five hundred", direction: "RECEIVED" } },
       { label: "write unknown expense head", tool: "record_expense", args: { mode: "preview", category: "NotARealHead", amountRs: 100 } },
       { label: "write extra field rejected", tool: "record_cheque", args: { mode: "preview", number: "123", bank: "HBL", amountRs: 100, direction: "RECEIVED", extraHack: true } },
+      { label: "transfer same source and dest rejected", tool: "create_stock_transfer", args: { mode: "preview", fromLocationId: "loc_shop", toLocationId: "loc_shop", items: [{ productId: "p1", qty: 1 }] } },
+      { label: "purchase CREDIT without supplierId rejected", tool: "create_purchase", args: { mode: "preview", paidBy: "CREDIT", items: [{ productId: "p1", qty: 1, unitCostRs: 100 }] } },
+      { label: "invoice negative qty rejected", tool: "create_invoice", args: { mode: "preview", customerId: "c1", items: [{ description: "X", qty: -2, rateRs: 100 }] } },
+      { label: "invoice 4-decimal qty rejected", tool: "create_invoice", args: { mode: "preview", customerId: "c1", items: [{ description: "X", qty: 1.0005, rateRs: 100 }] } },
+      { label: "quotation extra field rejected", tool: "create_quotation", args: { mode: "preview", customerId: "c1", items: [{ description: "X", qty: 1, rateRs: 100 }], quotationId: "cannot_edit" } },
+      { label: "invoice forbidden replacesInvoiceId rejected", tool: "create_invoice", args: { mode: "preview", customerId: "c1", items: [{ description: "X", qty: 1, rateRs: 100 }], replacesInvoiceId: "inv_1" } },
+      { label: "invoice forbidden isOld rejected", tool: "create_invoice", args: { mode: "preview", customerId: "c1", items: [{ description: "X", qty: 1, rateRs: 100 }], isOld: true } },
+      { label: "invoice forbidden recordOnly rejected", tool: "create_invoice", args: { mode: "preview", customerId: "c1", items: [{ description: "X", qty: 1, rateRs: 100 }], recordOnly: true } },
+      { label: "invoice CHEQUE payment with accountId rejected", tool: "create_invoice", args: { mode: "preview", customerId: (await prisma.customer.findFirstOrThrow({ where: { isCashCustomer: false, active: true } })).id, items: [{ description: "X", qty: 1, rateRs: 100 }], payments: [{ method: "CHEQUE", amountRs: 100, accountId: "acct_1", chequeNumber: "1", chequeBank: "HBL" }] } },
+      { label: "purchase INT4 goods total overflow rejected", tool: "create_purchase", args: { mode: "preview", supplierId: (await prisma.supplier.findFirstOrThrow({ where: { active: true } })).id, paidBy: "CREDIT", items: [{ productId: (await prisma.product.findFirstOrThrow({ where: { active: true, colors: { none: {} } } })).id, qty: 1000, unitCostRs: 30000 }] } },
+      { label: "return CASH_REFUND INT4 total overflow rejected", tool: "create_return", args: { mode: "preview", customerId: (await prisma.customer.findFirstOrThrow({ where: { isCashCustomer: false, active: true } })).id, refundMethod: "CASH_REFUND", items: [{ description: "Huge item", qty: 1000, rateRs: 30000 }] } },
+      { label: "transfer duplicate-line INT4 qtyMilli overflow rejected", tool: "create_stock_transfer", args: { mode: "preview", fromLocationId: (await prisma.location.findMany({ orderBy: { name: "asc" } }))[0].id, toLocationId: (await prisma.location.findMany({ orderBy: { name: "asc" } }))[1]?.id ?? "loc_other", items: [{ productId: (await prisma.product.findFirstOrThrow({ where: { active: true, colors: { none: {} } } })).id, qty: 900000 }, { productId: (await prisma.product.findFirstOrThrow({ where: { active: true, colors: { none: {} } } })).id, qty: 900000 }, { productId: (await prisma.product.findFirstOrThrow({ where: { active: true, colors: { none: {} } } })).id, qty: 900000 }] } },
     ];
 
     for (const bc of badCases) {
-      const tok = bc.tool.startsWith("record_") ? ownerWriteTok.accessToken : ownerTok.accessToken;
+      const tok = bc.tool.startsWith("record_") || bc.tool.startsWith("create_") ? ownerWriteTok.accessToken : ownerTok.accessToken;
       const r = await callTool(tok, bc.tool, bc.args);
       collectedOutputs.push({ label: `bad:${bc.label}`, text: r.rawText });
       assert(r.isError || Boolean(r.rpcError), `Bad input refused (${bc.label})`);

@@ -68,7 +68,7 @@ export function AuthorizeForm(props: {
             <span>
               <span className="font-medium text-ink">Read + Guided Data Entry</span>
               <span className="block text-xs text-ink-muted">
-                Also record expenses, customer/supplier payments, and cheques (preview-first; no voids or deletes).
+                Also create bills, quotations, purchases, POs, returns, transfers, payments, expenses, cheques, and catalog entries (preview-first; no voids, reversals, or deletes).
               </span>
             </span>
           </label>

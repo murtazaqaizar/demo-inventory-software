@@ -88,7 +88,7 @@ export default async function OAuthAuthorizePage({
             {error
               ? "This authorization request cannot be completed."
               : requestsWrite
-                ? `${client!.clientName} wants to read your shop reports/stock and record expenses, payments, and cheques (no voids or deletes).`
+                ? `${client!.clientName} wants to read your shop reports/stock and create guided entries like bills, quotations, purchases, payments, expenses, and transfers (no voids or deletes).`
                 : `${client!.clientName} wants read-only access to your shop reports, stock, and ledgers.`}
           </p>
         </div>
