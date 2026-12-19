@@ -779,4 +779,52 @@ Yes. The Owner and Staff can both be logged in on different devices at the same 
 
 ---
 
+## 21. Connecting your own AI (Claude, ChatGPT, Gemini)
+
+You can connect your own **Claude**, **ChatGPT**, or **Gemini** account directly to this shop app
+using its **Remote MCP** link. You pay only your own AI subscription — there is no AI fee from your
+developer.
+
+### Step 1: Turn on AI access *(Owner only)*
+1. Go to **Users**.
+2. In the **AI Access** panel, copy the **Remote MCP URL** (it ends in `/api/mcp`).
+3. **Owner** logins have AI access on by default. **Staff** logins start off — toggle a staff
+   member on only if you want them to connect their own AI.
+
+### Step 2: Connect from Claude, ChatGPT, or Gemini
+1. In your AI app's connector / MCP settings, paste the **Remote MCP URL** copied above.
+2. When the sign-in screen opens, enter your normal shop **username and password**.
+3. Choose the access level:
+   - **Read-only (`mcp:read`)** — ask questions and read reports, statements, stock, and lists.
+     Nothing can ever be saved or changed.
+   - **Read + Guided Data Entry (`mcp:write`)** — also prepare new entries by chat, voice, or
+     uploading a photo of a slip.
+4. Tap **Allow**. (Tap **Deny** if you do not recognize the app name or redirect address shown.)
+
+### Step 3: Everyday use (always Preview → Confirm)
+- **Ask questions:** *"How much does Demo Hardware Store owe me?"*, *"Show December income
+  statement"*, *"Which products are low in stock?"*
+- **Record entries by voice or photo:** Snap a photo of an expense receipt, cheque, or supplier
+  slip and say *"Record this expense from Cash in Hand"*. Your AI will **always show a preview
+  first** (amounts, account, customer/supplier, stock impact, and any warnings). Check it and say
+  *"Yes, confirm"* before anything is saved.
+- **No accidental duplicates:** If a network glitch makes your AI retry the same confirmed entry,
+  it is saved only **once**.
+
+### What your AI follows & cannot do
+- **Same permissions as the web app:** A staff member's AI can only see the pages ticked on
+  **Users**. If **See cost prices & profit** is off, their AI never receives costs, margins, or
+  stock valuation.
+- **Web-only actions (AI cannot do these):** Voiding or editing bills, reversing payments, bouncing
+  cheques, deleting products/customers, closing accounting periods, changing passwords/users, or
+  editing shop settings.
+
+### Disconnecting or revoking access
+- Open **Users → AI Access** and tap **Revoke** next to any active AI session to cut it off
+  immediately.
+- Changing a user's password, switching a user inactive, or turning off their AI toggle also signs
+  out all of their connected AI sessions right away.
+
+---
+
 *Demo Traders — Inventory, Billing & Accounts. For support, contact your developer.*

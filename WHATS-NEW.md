@@ -3,6 +3,24 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Connect your own AI (Claude, ChatGPT, Gemini) — Remote MCP *(ready on branch, not yet live)* (2026-12-19)
+
+- **Use your own AI assistant with the shop.** Connect Claude, ChatGPT, or Gemini to this app's
+  **AI Access** link (**Users → AI Access**) using your normal username and password — no extra AI
+  bill from the developer.
+- **21 read-only lookup & report tools.** Ask for today's sales, income statement, sales by
+  brand/party/bill, receivables aging, customer & supplier statements, stock per location, stock
+  ledger, cash/bank movements, cheques, expenses, quotations, and purchase orders. Numbers match
+  the web pages exactly.
+- **13 guided data-entry tools (preview first).** Upload a photo of a slip or use voice to prepare
+  an expense, customer/supplier payment, cheque, new customer/supplier/product, quotation, bill,
+  purchase, purchase order, return, or stock transfer. Your AI shows a preview first and only saves
+  after you confirm — double calls never save twice.
+- **Safe by design.** Owner logins can turn AI access on/off for each staff member and revoke any
+  connected AI session from **Users**. Staff AI sessions respect the exact same page permissions
+  and cost-visibility rules as the web app. Voiding, editing, reversing, deleting, and closing
+  periods stay strictly inside the web app.
+
 ## Discount in rupees, many bank accounts, and how expenses were paid (2026-12-18)
 
 - **Discount in rupees.** The bill and quotation discount box now takes rupees, not a percent:
