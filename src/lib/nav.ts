@@ -36,6 +36,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: "/expenses", label: "Expenses", section: "Money", access: "expenses" },
   { href: "/reports", label: "Reports", section: "Money", access: "reports" },
   { href: "/activity", label: "Activity log", section: "Admin", access: "owner" },
+  { href: "/ai-activity", label: "AI Activity", section: "Admin", access: "owner" },
   { href: "/users", label: "Users", section: "Admin", access: "owner" },
   { href: "/settings", label: "Shop details", section: "Admin", access: "owner" },
 ];

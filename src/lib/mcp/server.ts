@@ -16,7 +16,7 @@ export function createMcpServer(actor: McpActor, origin: string): McpServer {
         tools: {},
       },
       instructions:
-        "MCP server for this shop's Inventory, Billing & Accounts software. All monetary values include exact integer paisa (1 PKR = 100 paisa), rupees, and formatted PKR. Quantities use thousandths of the unit (qtyMilli) plus formatted strings. All data and actions are strictly scoped to the authenticated user's live shop permissions and granted OAuth scope. For ALL write tools (expenses, payments, cheques, quotations, bills, purchases, POs, returns, transfers, customers, suppliers, products), ALWAYS call with mode='preview' first, show the resolved summary and any warnings to the user for confirmation, and only then call with mode='commit' and a unique idempotencyKey.",
+        "MCP server for this shop's Inventory, Billing & Accounts software. All monetary values include exact integer paisa (1 PKR = 100 paisa), rupees, and formatted PKR. Quantities use thousandths of the unit (qtyMilli) plus formatted strings. All data and actions are strictly scoped to the authenticated user's live shop permissions and granted OAuth scope. For ALL write tools (expenses, payments, cheques, quotations, bills, purchases, POs, returns, transfers, customers, suppliers, products), ALWAYS call with mode='preview' first, display the returned visualCard (formatted invoice/voucher preview) and clickable verificationUrl to the user for confirmation, and only then call with mode='commit' and a unique idempotencyKey. Owners can monitor and undo AI changes within 24 hours at /ai-activity.",
       maxToolInputElements: 200,
     }
   );

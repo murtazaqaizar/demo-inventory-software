@@ -89,7 +89,7 @@ export async function runIdempotentWrite<T extends Record<string, unknown>>(opts
   toolName: string;
   key: string;
   payload: unknown;
-  execute: (markCommitted: () => void) => Promise<T>;
+  execute: (markCommitted: (entity?: { entityType: string; entityId: string }) => void) => Promise<T>;
 }): Promise<T & { idempotentReplay: boolean }> {
   const requestHash = hashWritePayload(opts.payload);
 
@@ -125,8 +125,10 @@ export async function runIdempotentWrite<T extends Record<string, unknown>>(opts
   }
 
   let committed = false;
-  const markCommitted = () => {
+  let trackedEntity: { entityType: string; entityId: string } | undefined;
+  const markCommitted = (entity?: { entityType: string; entityId: string }) => {
     committed = true;
+    if (entity) trackedEntity = entity;
   };
 
   let result: T;
@@ -149,6 +151,8 @@ export async function runIdempotentWrite<T extends Record<string, unknown>>(opts
       data: {
         status: "COMPLETED",
         responseJson: JSON.stringify(result),
+        entityType: trackedEntity?.entityType ?? null,
+        entityId: trackedEntity?.entityId ?? null,
       },
     })
     .catch(() => {});

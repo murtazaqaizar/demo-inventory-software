@@ -92,6 +92,12 @@ export default async function UsersPage() {
             </p>
             <p className="mb-2 text-[13px] font-medium text-ink-muted">Remote MCP Server URL</p>
             <McpEndpointCopy endpoint={mcpEndpoint} />
+            <p className="mt-3 text-[13px] text-ink-muted">
+              Monitor what AI assistants did and undo changes within 24 hours on{" "}
+              <a href="/ai-activity" className="font-medium text-accent underline underline-offset-2">
+                AI Activity Monitor →
+              </a>
+            </p>
           </div>
           {mcpTokens.length === 0 ? (
             <EmptyState>No AI assistants connected yet.</EmptyState>

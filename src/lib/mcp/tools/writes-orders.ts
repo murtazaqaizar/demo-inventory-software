@@ -32,6 +32,7 @@ import { createReturn } from "@/app/(app)/returns/actions";
 import { saveTransfer } from "@/app/(app)/transfers/actions";
 import { runWithMcpActor } from "@/lib/mcp/context";
 import { checkIdempotentReplay, runIdempotentWrite } from "@/lib/mcp/idempotency";
+import { buildPreviewUrl, formatVisualCard } from "@/lib/mcp/preview-card";
 import { hasScope, MCP_SCOPE_WRITE, type McpActor } from "@/lib/mcp/oauth";
 import {
   assertPerm,
@@ -141,12 +142,28 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           };
 
           if (args.mode === "preview") {
+            const doc = {
+              kind: "CUSTOMER" as const,
+              title: "New Customer Card",
+              partyLabel: "Customer Name",
+              partyName: args.name,
+              fields: [
+                ...(summary.phone ? [{ label: "Phone", value: summary.phone }] : []),
+                { label: "Opening Balance", value: summary.openingBalance.formatted },
+                { label: "Credit Limit", value: summary.creditLimit.formatted },
+              ],
+              warnings,
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
             return {
               mode: "preview",
               readyToCommit: true,
               warnings,
               summary,
-              nextStep: "Confirm these details with the user, then call create_customer with mode='commit' and a unique idempotencyKey.",
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep: "Show the visualCard and verificationUrl to the user for confirmation, then call create_customer with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -156,6 +173,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
+              const beforeAt = new Date();
               const fd = new FormData();
               fd.set("name", args.name);
               if (args.phone) fd.set("phone", args.phone);
@@ -165,6 +183,14 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
               const res = await runWithMcpActor(actor, () => createCustomer(fd));
               if (!res.ok) throw new McpToolError(res.error ?? "Could not create customer.");
               markCommitted();
+              const createdCust = await prisma.customer
+                .findFirst({
+                  where: { name: args.name, createdAt: { gte: new Date(beforeAt.getTime() - 2000) } },
+                  orderBy: { createdAt: "desc" },
+                  select: { id: true },
+                })
+                .catch(() => null);
+              if (createdCust) markCommitted({ entityType: "Customer", entityId: createdCust.id });
 
               await audit(
                 { id: actor.id, username: actor.username },
@@ -235,12 +261,27 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           };
 
           if (args.mode === "preview") {
+            const doc = {
+              kind: "SUPPLIER" as const,
+              title: "New Supplier Card",
+              partyLabel: "Supplier Name",
+              partyName: args.name,
+              fields: [
+                ...(summary.phone ? [{ label: "Phone", value: summary.phone }] : []),
+                ...(summary.notes ? [{ label: "Notes", value: summary.notes }] : []),
+              ],
+              warnings,
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
             return {
               mode: "preview",
               readyToCommit: true,
               warnings,
               summary,
-              nextStep: "Confirm these details with the user, then call create_supplier with mode='commit' and a unique idempotencyKey.",
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep: "Show the visualCard and verificationUrl to the user for confirmation, then call create_supplier with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -250,6 +291,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
+              const beforeAt = new Date();
               const fd = new FormData();
               fd.set("name", args.name);
               if (args.phone) fd.set("phone", args.phone);
@@ -258,6 +300,14 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
               const res = await runWithMcpActor(actor, () => createSupplier(fd));
               if (!res.ok) throw new McpToolError(res.error ?? "Could not create supplier.");
               markCommitted();
+              const createdSup = await prisma.supplier
+                .findFirst({
+                  where: { name: args.name, createdAt: { gte: new Date(beforeAt.getTime() - 2000) } },
+                  orderBy: { createdAt: "desc" },
+                  select: { id: true },
+                })
+                .catch(() => null);
+              if (createdSup) markCommitted({ entityType: "Supplier", entityId: createdSup.id });
 
               await audit(
                 { id: actor.id, username: actor.username },
@@ -386,12 +436,30 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           };
 
           if (args.mode === "preview") {
+            const doc = {
+              kind: "PRODUCT" as const,
+              title: "New Product Card",
+              partyLabel: "Product",
+              partyName: label,
+              fields: [
+                { label: "Category", value: `${category.name} (${category.unit.short})` },
+                ...(summary.brand ? [{ label: "Brand", value: summary.brand.name }] : []),
+                ...(summary.model ? [{ label: "Model", value: summary.model }] : []),
+                { label: "Min Stock", value: summary.minStockFormatted },
+                ...(summary.colors.length > 0 ? [{ label: "Colors", value: summary.colors.join(", ") }] : []),
+                ...(showCosts && summary.initialCost ? [{ label: "Initial Cost", value: summary.initialCost.formatted }] : []),
+              ],
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
             return {
               mode: "preview",
               readyToCommit: true,
               warnings: [],
               summary,
-              nextStep: "Confirm these product details with the user, then call create_product with mode='commit' and a unique idempotencyKey.",
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep: "Show the visualCard and verificationUrl to the user for confirmation, then call create_product with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -401,6 +469,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
+              const beforeAt = new Date();
               const fd = new FormData();
               fd.set("categoryId", category.id);
               if (brand) fd.set("brandId", brand.id);
@@ -415,6 +484,14 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
               const res = await runWithMcpActor(actor, () => createProduct(fd));
               if (!res.ok) throw new McpToolError(res.error ?? "Could not create product.");
               markCommitted();
+              const createdProd = await prisma.product
+                .findFirst({
+                  where: { categoryId: category.id, createdAt: { gte: new Date(beforeAt.getTime() - 2000) } },
+                  orderBy: { createdAt: "desc" },
+                  select: { id: true },
+                })
+                .catch(() => null);
+              if (createdProd) markCommitted({ entityType: "Product", entityId: createdProd.id });
 
               await audit(
                 { id: actor.id, username: actor.username },
@@ -521,13 +598,38 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           };
 
           if (args.mode === "preview") {
+            const doc = {
+              kind: "QUOTATION" as const,
+              title: "Quotation Preview",
+              partyLabel: "Customer",
+              partyName: customer.name,
+              date: summary.date,
+              fields: summary.notes ? [{ label: "Notes", value: summary.notes }] : [],
+              lines: summary.items.map((it) => ({
+                name: it.name,
+                qty: it.qtyFormatted,
+                rate: it.rate.formatted,
+                amount: it.lineTotal.formatted,
+                note: it.isSample ? "Sample" : undefined,
+              })),
+              totals: [
+                { label: "Subtotal", value: summary.subtotal.formatted },
+                ...(disc.paisa > 0 ? [{ label: "Discount", value: `− ${summary.discount.formatted}` }] : []),
+                { label: "Total", value: summary.total.formatted },
+              ],
+              warnings,
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
             return {
               mode: "preview",
               readyToCommit: true,
               requiresConfirmBelowCost: below.length > 0,
               warnings,
               summary,
-              nextStep: "Confirm this quotation with the user, then call create_quotation with mode='commit' and a unique idempotencyKey.",
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep: "Show the visualCard and verificationUrl to the user for confirmation, then call create_quotation with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -556,7 +658,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
                 }
                 throw new McpToolError(res.error ?? "Could not create quotation.");
               }
-              markCommitted();
+              markCommitted({ entityType: "Quotation", entityId: res.quotationId });
 
               await audit(
                 { id: actor.id, username: actor.username },
@@ -786,6 +888,38 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           };
 
           if (args.mode === "preview") {
+            const doc = {
+              kind: "INVOICE" as const,
+              title: "Sales Invoice / Bill",
+              subtitle: `From location: ${location.name}`,
+              partyLabel: "Customer",
+              partyName: customer.name,
+              date: summary.date,
+              fields: [
+                ...(summary.payments.map((p, i) => ({
+                  label: `Payment ${i + 1} (${p.method})`,
+                  value: `${p.amount.formatted}${p.account ? ` → ${p.account.name}` : p.cheque ? ` #${p.cheque.number} (${p.cheque.bank})` : ""}`,
+                }))),
+                ...(summary.notes ? [{ label: "Notes", value: summary.notes }] : []),
+              ],
+              lines: summary.items.map((it) => ({
+                name: it.name,
+                qty: it.qtyFormatted,
+                rate: it.rate.formatted,
+                amount: it.lineTotal.formatted,
+                note: it.isSample ? "Sample" : undefined,
+              })),
+              totals: [
+                { label: "Subtotal", value: summary.subtotal.formatted },
+                ...(disc.paisa > 0 ? [{ label: "Discount", value: `− ${summary.discount.formatted}` }] : []),
+                { label: "Bill Total", value: summary.total.formatted },
+                { label: "Paid Now", value: summary.paidAtBilling.formatted },
+                { label: "On Udhaar", value: summary.onUdhaar.formatted },
+              ],
+              warnings,
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
             return {
               mode: "preview",
               readyToCommit: shortWarnings.length === 0 || actor.role === "OWNER",
@@ -794,7 +928,9 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
               requiresConfirmOverLimit: Boolean(overLimitWarning),
               warnings,
               summary,
-              nextStep: "Confirm this invoice and any warnings with the user, then call create_invoice with mode='commit' and a unique idempotencyKey.",
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep: "Show the visualCard, verificationUrl, and any warnings to the user for confirmation, then call create_invoice with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -838,7 +974,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
                 }
                 throw new McpToolError(res.error ?? "Could not create invoice.");
               }
-              markCommitted();
+              markCommitted({ entityType: "Invoice", entityId: res.invoiceId });
 
               await audit(
                 { id: actor.id, username: actor.username },
@@ -1042,12 +1178,41 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           };
 
           if (args.mode === "preview") {
+            const doc = {
+              kind: "PURCHASE" as const,
+              title: "Purchase Voucher",
+              subtitle: summary.noStock ? "No stock added (outside sale)" : `Receive into: ${location.name}`,
+              partyLabel: "Supplier",
+              partyName: supplier?.name ?? "Cash / No supplier",
+              fields: [
+                { label: "Paid By", value: args.paidBy },
+                ...(paidFromAccount ? [{ label: "Paid From", value: paidFromAccount.name }] : []),
+                ...(summary.purchaseOrder ? [{ label: "Linked PO", value: summary.purchaseOrder }] : []),
+                ...(resolvedNotes ? [{ label: "Notes", value: resolvedNotes }] : []),
+              ],
+              lines: summary.items.map((it) => ({
+                name: it.label,
+                qty: it.qtyFormatted,
+                rate: it.supplierUnitCost.formatted,
+                amount: it.landedUnitCost.formatted,
+                note: "Landed/unit",
+              })),
+              totals: [
+                { label: "Goods Value", value: summary.goodsValue.formatted },
+                ...(extrasPaisa > 0 ? [{ label: "Landed Extras", value: summary.landedExtras.formatted }] : []),
+                { label: "Total Cost", value: summary.totalCost.formatted },
+              ],
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
             return {
               mode: "preview",
               readyToCommit: true,
               warnings: [],
               summary,
-              nextStep: "Confirm this purchase with the user, then call create_purchase with mode='commit' and a unique idempotencyKey.",
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep: "Show the visualCard and verificationUrl to the user for confirmation, then call create_purchase with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -1077,7 +1242,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
               if (!res.ok || !res.purchaseId) {
                 throw new McpToolError(res.error ?? "Could not record purchase.");
               }
-              markCommitted();
+              markCommitted({ entityType: "Purchase", entityId: res.purchaseId });
 
               await audit(
                 { id: actor.id, username: actor.username },
@@ -1192,12 +1357,34 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           };
 
           if (args.mode === "preview") {
+            const doc = {
+              kind: "PURCHASE_ORDER" as const,
+              title: "Purchase Order Preview",
+              partyLabel: "Vendor",
+              partyName: summary.vendorName,
+              date: summary.date,
+              fields: [
+                ...(summary.vendorPhone ? [{ label: "Phone", value: summary.vendorPhone }] : []),
+                ...(summary.notes ? [{ label: "Notes", value: summary.notes }] : []),
+              ],
+              lines: summary.lines.map((l) => ({
+                name: l.description,
+                qty: l.qtyFormatted,
+                rate: l.rate.formatted,
+                amount: l.lineTotal.formatted,
+              })),
+              totals: [{ label: "Order Total", value: summary.total.formatted }],
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
             return {
               mode: "preview",
               readyToCommit: true,
               warnings: [],
               summary,
-              nextStep: "Confirm this purchase order with the user, then call create_purchase_order with mode='commit' and a unique idempotencyKey.",
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep: "Show the visualCard and verificationUrl to the user for confirmation, then call create_purchase_order with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -1220,7 +1407,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
                 })
               );
               if (!res.ok) throw new McpToolError(res.error ?? "Could not create purchase order.");
-              markCommitted();
+              markCommitted({ entityType: "PurchaseOrder", entityId: res.id });
 
               await audit(
                 { id: actor.id, username: actor.username },
@@ -1388,12 +1575,35 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           };
 
           if (args.mode === "preview") {
+            const doc = {
+              kind: "RETURN" as const,
+              title: "Customer Return / Credit Note",
+              subtitle: `Back into: ${location.name}`,
+              partyLabel: "Customer",
+              partyName: customer.name,
+              fields: [
+                { label: "Refund Method", value: args.refundMethod },
+                ...(refundAccount ? [{ label: "Refund Account", value: refundAccount.name }] : []),
+                ...(summary.reason ? [{ label: "Reason", value: summary.reason }] : []),
+              ],
+              lines: previewItems.map((it) => ({
+                name: it.name,
+                qty: it.qtyFormatted,
+                rate: it.rate.formatted,
+                amount: it.lineTotal.formatted,
+              })),
+              totals: [{ label: "Total Return", value: summary.total.formatted }],
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
             return {
               mode: "preview",
               readyToCommit: true,
               warnings: [],
               summary,
-              nextStep: "Confirm this return with the user, then call create_return with mode='commit' and a unique idempotencyKey.",
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep: "Show the visualCard and verificationUrl to the user for confirmation, then call create_return with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -1414,7 +1624,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
                 })
               );
               if (!res.ok) throw new McpToolError(res.error ?? "Could not record return.");
-              markCommitted();
+              markCommitted({ entityType: "CreditNote", entityId: res.creditNoteId });
 
               await audit(
                 { id: actor.id, username: actor.username },
@@ -1541,12 +1751,27 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           };
 
           if (args.mode === "preview") {
+            const doc = {
+              kind: "TRANSFER" as const,
+              title: "Stock Transfer Challan",
+              subtitle: `${fromLoc.name} → ${toLoc.name}`,
+              fields: summary.note ? [{ label: "Note", value: summary.note }] : [],
+              lines: previewItems.map((it) => ({
+                name: it.label,
+                qty: it.qtyFormatted,
+                note: `Available: ${it.availableAtSource}`,
+              })),
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
             return {
               mode: "preview",
               readyToCommit: true,
               warnings: [],
               summary,
-              nextStep: "Confirm this stock transfer with the user, then call create_stock_transfer with mode='commit' and a unique idempotencyKey.",
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep: "Show the visualCard and verificationUrl to the user for confirmation, then call create_stock_transfer with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -1565,7 +1790,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
                 })
               );
               if (!res.ok) throw new McpToolError(res.error ?? "Could not transfer stock.");
-              markCommitted();
+              markCommitted({ entityType: "StockTransfer", entityId: res.id });
 
               await audit(
                 { id: actor.id, username: actor.username },

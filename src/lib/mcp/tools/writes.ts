@@ -17,6 +17,7 @@ import { recordSupplierPayment } from "@/app/(app)/suppliers/actions";
 import { createCheque } from "@/app/(app)/cheques/actions";
 import { runWithMcpActor } from "@/lib/mcp/context";
 import { checkIdempotentReplay, runIdempotentWrite } from "@/lib/mcp/idempotency";
+import { buildPreviewUrl, formatVisualCard } from "@/lib/mcp/preview-card";
 import { hasScope, MCP_SCOPE_WRITE, type McpActor } from "@/lib/mcp/oauth";
 import {
   assertPerm,
@@ -144,12 +145,31 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
           };
 
           if (args.mode === "preview") {
+            const doc = {
+              kind: "EXPENSE" as const,
+              title: personal ? "Owner Withdrawal / Drawing" : "Expense Voucher",
+              subtitle: personal ? "Personal drawing (excluded from profit)" : category,
+              partyLabel: "Paid To",
+              partyName: summary.paidTo ?? undefined,
+              date: summary.date,
+              fields: [
+                { label: "Account", value: `${account.name} (${account.kind})` },
+                { label: "Method", value: resolvedPayMethod },
+                ...(chequeNo ? [{ label: "Cheque #", value: chequeNo }] : []),
+                ...(summary.note ? [{ label: "Note", value: summary.note }] : []),
+              ],
+              totals: [{ label: "Total Amount", value: summary.amount.formatted }],
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
             return {
               mode: "preview",
               readyToCommit: true,
               warnings: [],
               summary,
-              nextStep: "Confirm these details with the user, then call record_expense with mode='commit' and a unique idempotencyKey.",
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep: "Show the visualCard and verificationUrl to the user for confirmation, then call record_expense with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -159,6 +179,7 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
+              const beforeAt = new Date();
               const fd = new FormData();
               if (!personal) fd.set("category", category);
               fd.set("amountRs", String(args.amountRs));
@@ -175,6 +196,18 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
                 throw new McpToolError(res.error ?? "Could not record expense.");
               }
               markCommitted();
+              const createdExp = await prisma.expense
+                .findFirst({
+                  where: {
+                    amountPaisa,
+                    category: personal ? "Owner drawing" : category,
+                    createdAt: { gte: new Date(beforeAt.getTime() - 2000) },
+                  },
+                  orderBy: { createdAt: "desc" },
+                  select: { id: true },
+                })
+                .catch(() => null);
+              if (createdExp) markCommitted({ entityType: "Expense", entityId: createdExp.id });
 
               await audit(
                 { id: actor.id, username: actor.username },
@@ -351,15 +384,41 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
           };
 
           if (args.mode === "preview") {
+            const doc = {
+              kind: "CUSTOMER_PAYMENT" as const,
+              title: "Customer Payment Receipt",
+              partyLabel: "Received From",
+              partyName: customer.name,
+              fields: [
+                { label: "Method", value: args.method },
+                ...(resolvedAccount ? [{ label: "Account", value: resolvedAccount.name }] : []),
+                ...(args.chequeNumber ? [{ label: "Cheque #", value: `${args.chequeNumber} (${args.chequeBank ?? ""})` }] : []),
+                ...(summary.note ? [{ label: "Note", value: summary.note }] : []),
+              ],
+              lines: summary.allocations.map((a) => ({
+                name: `Bill #${a.billNumber}`,
+                amount: a.amount.formatted,
+              })),
+              totals: [
+                { label: "Balance Before", value: summary.balanceBefore.formatted },
+                { label: "Amount Received", value: summary.amount.formatted },
+                { label: "Projected Balance", value: summary.projectedBalanceAfter.formatted },
+              ],
+              warnings,
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
             return {
               mode: "preview",
               readyToCommit: true,
               requiresConfirmOverpay: Boolean(overpay),
               warnings,
               summary,
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
               nextStep: overpay
-                ? "Show the overpayment warning and summary to the user. Only commit with confirmOverpay: true and a unique idempotencyKey if they explicitly confirm."
-                : "Confirm these details with the user, then call record_customer_payment with mode='commit' and a unique idempotencyKey.",
+                ? "Show the overpayment warning, visualCard, and verificationUrl to the user. Only commit with confirmOverpay: true and a unique idempotencyKey if they explicitly confirm."
+                : "Show the visualCard and verificationUrl to the user for confirmation, then call record_customer_payment with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -369,6 +428,7 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
+              const beforeAt = new Date();
               const fd = new FormData();
               fd.set("customerId", customer.id);
               fd.set("amountRs", String(args.amountRs));
@@ -392,6 +452,19 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
                 throw new McpToolError(res.error ?? "Could not record customer payment.");
               }
               markCommitted();
+              const createdPay = await prisma.payment
+                .findFirst({
+                  where: {
+                    customerId: customer.id,
+                    amountPaisa,
+                    method: args.method,
+                    date: { gte: new Date(beforeAt.getTime() - 2000) },
+                  },
+                  orderBy: { date: "desc" },
+                  select: { id: true },
+                })
+                .catch(() => null);
+              if (createdPay) markCommitted({ entityType: "Payment", entityId: createdPay.id });
 
               let balanceAfter = balanceBefore - amountPaisa;
               try {
@@ -549,12 +622,37 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
           };
 
           if (args.mode === "preview") {
+            const doc = {
+              kind: "SUPPLIER_PAYMENT" as const,
+              title: "Supplier Payment Voucher",
+              partyLabel: "Paid To",
+              partyName: supplier.name,
+              fields: [
+                { label: "Method", value: args.method },
+                ...(resolvedAccount ? [{ label: "Account", value: resolvedAccount.name }] : []),
+                ...(summary.note ? [{ label: "Note", value: summary.note }] : []),
+              ],
+              lines: summary.allocations.map((a) => ({
+                name: `Purchase #${a.purchaseNumber}`,
+                amount: a.amount.formatted,
+              })),
+              totals: [
+                { label: "Payable Before", value: summary.payableBefore.formatted },
+                { label: "Amount Paid", value: summary.amount.formatted },
+                { label: "Projected Payable", value: summary.projectedPayableAfter.formatted },
+              ],
+              warnings,
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
             return {
               mode: "preview",
               readyToCommit: true,
               warnings,
               summary,
-              nextStep: "Confirm these details with the user, then call record_supplier_payment with mode='commit' and a unique idempotencyKey.",
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep: "Show the visualCard and verificationUrl to the user for confirmation, then call record_supplier_payment with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -564,6 +662,7 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
+              const beforeAt = new Date();
               const fd = new FormData();
               fd.set("supplierId", supplier.id);
               fd.set("amountRs", String(args.amountRs));
@@ -579,6 +678,19 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
                 throw new McpToolError(res.error ?? "Could not record supplier payment.");
               }
               markCommitted();
+              const createdEntry = await prisma.supplierLedgerEntry
+                .findFirst({
+                  where: {
+                    supplierId: supplier.id,
+                    direction: "PAYMENT",
+                    amountPaisa,
+                    date: { gte: new Date(beforeAt.getTime() - 2000) },
+                  },
+                  orderBy: { date: "desc" },
+                  select: { id: true },
+                })
+                .catch(() => null);
+              if (createdEntry) markCommitted({ entityType: "SupplierLedgerEntry", entityId: createdEntry.id });
 
               let payableAfter = payableBefore - amountPaisa;
               try {
@@ -658,12 +770,29 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
           };
 
           if (args.mode === "preview") {
+            const doc = {
+              kind: "CHEQUE" as const,
+              title: `Cheque Slip (${args.direction})`,
+              partyLabel: args.direction === "RECEIVED" ? "From Party" : "To Party",
+              partyName: summary.partyName ?? undefined,
+              date: chequeDateStr,
+              fields: [
+                { label: "Cheque #", value: args.number },
+                { label: "Bank", value: args.bank },
+                { label: "Status", value: "PENDING" },
+              ],
+              totals: [{ label: "Amount", value: summary.amount.formatted }],
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
             return {
               mode: "preview",
               readyToCommit: true,
               warnings: [],
               summary,
-              nextStep: "Confirm these details with the user, then call record_cheque with mode='commit' and a unique idempotencyKey.",
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep: "Show the visualCard and verificationUrl to the user for confirmation, then call record_cheque with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -673,6 +802,7 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
+              const beforeAt = new Date();
               const fd = new FormData();
               fd.set("number", args.number);
               fd.set("bank", args.bank);
@@ -686,6 +816,19 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
                 throw new McpToolError(res.error ?? "Could not record cheque.");
               }
               markCommitted();
+              const createdChq = await prisma.cheque
+                .findFirst({
+                  where: {
+                    number: args.number,
+                    bank: args.bank,
+                    amountPaisa,
+                    createdAt: { gte: new Date(beforeAt.getTime() - 2000) },
+                  },
+                  orderBy: { createdAt: "desc" },
+                  select: { id: true },
+                })
+                .catch(() => null);
+              if (createdChq) markCommitted({ entityType: "Cheque", entityId: createdChq.id });
 
               await audit(
                 { id: actor.id, username: actor.username },

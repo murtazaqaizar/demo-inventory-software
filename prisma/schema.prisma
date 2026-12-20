@@ -1083,16 +1083,22 @@ model OAuthToken {
 
 // Idempotency store for Phase 2+ MCP write tools so retries/double calls execute at most once.
 model McpIdempotency {
-  id           String   @id @default(cuid())
+  id           String    @id @default(cuid())
   userId       String
-  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   toolName     String
   key          String
   requestHash  String
-  status       String   @default("IN_PROGRESS") // "IN_PROGRESS" | "COMPLETED"
+  status       String    @default("IN_PROGRESS") // "IN_PROGRESS" | "COMPLETED"
   responseJson String?
-  createdAt    DateTime @default(now())
+  entityType   String? // Invoice, Quotation, Purchase, Expense, Payment, etc.
+  entityId     String? // Exact created record ID for 1-click Undo & deep links
+  undoneAt     DateTime?
+  undoneBy     String?
+  undoNote     String?
+  createdAt    DateTime  @default(now())
 
   @@unique([userId, toolName, key])
   @@index([createdAt])
+  @@index([entityType, entityId])
 }
