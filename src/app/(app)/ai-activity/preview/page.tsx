@@ -1,18 +1,25 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/guards";
 import { getBusinessSettings } from "@/lib/settings";
+import { contactLine, dateFieldOf, drawsTextHeader } from "@/lib/letterhead";
+import { PAPER, chunkRows, parsePaper } from "@/lib/paper";
+import { ItemGrid, PagedSheet } from "@/components/paged-sheet";
+import { PaperSelect } from "@/components/paper-select";
+import { PrintButton } from "@/components/print-button";
 import { verifyPreviewToken } from "@/lib/mcp/preview-card";
-import { Badge, PageHeader, Panel } from "@/components/ui";
+import { PageHeader, Panel } from "@/components/ui";
 
 export default async function AiPreviewVerificationPage({
   searchParams,
 }: {
-  searchParams: Promise<{ p?: string; s?: string }>;
+  searchParams: Promise<{ p?: string; s?: string; paper?: string }>;
 }) {
   await requireUser();
   const sp = await searchParams;
   const doc = sp.p && sp.s ? verifyPreviewToken(sp.p, sp.s) : null;
   const settings = await getBusinessSettings();
+  const paper = parsePaper(sp.paper);
+  const { rowsPerPage } = PAPER[paper];
 
   if (!doc) {
     return (
@@ -35,145 +42,167 @@ export default async function AiPreviewVerificationPage({
   }
 
   const isPreview = doc.mode === "preview";
+  const parsedDate = doc.date ? new Date(doc.date) : new Date();
+  const docDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+  const items = doc.lines ?? [];
+  const hasLines = items.length > 0;
+  const pages = hasLines
+    ? chunkRows(
+        items.map((it, i) => ({ it, n: i + 1 })),
+        rowsPerPage
+      )
+    : [[]];
 
   return (
-    <div className="mx-auto max-w-[760px]">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 no-print">
-        <Link href="/ai-activity" className="text-[13px] font-medium text-accent hover:underline">
-          ← AI Activity Monitor
+    <div>
+      {/* Screen-only toolbar */}
+      <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2">
+        <Link href="/ai-activity" className="text-sm text-ink-muted underline hover:text-ink">
+          ← Back to AI Activity
         </Link>
-        <span className="text-[12px] text-ink-faint">Read-only verification sheet</span>
+        <div className="flex items-center gap-2">
+          <PaperSelect value={paper} explicit={sp.paper !== undefined} />
+          <PrintButton label="Print / Save as PDF" />
+        </div>
       </div>
 
-      {/* Prominent Status Banner */}
+      {/* Prominent Status Banner (never printed onto the actual letterhead sheet) */}
       <div
-        className={`mb-4 rounded-card border px-4 py-3 text-[14px] font-medium ${
+        className={`no-print mx-auto mb-4 max-w-[794px] rounded-card border px-4 py-3 text-[14px] font-medium ${
           isPreview
             ? "border-amber-300 bg-amber-50 text-amber-900"
             : "border-green-300 bg-green-50 text-green-900"
         }`}
       >
         {isPreview
-          ? "PREVIEW — NOT SAVED YET. Check every line and amount below, then confirm in your AI chat to save."
-          : "SAVED & CONFIRMED via AI Assistant. You can review or undo this within 24 hours in AI Activity Monitor."}
+          ? "PREVIEW — NOT SAVED YET. This is rendered on your real shop template and letterhead. Confirm in your AI chat to save."
+          : "SAVED & CONFIRMED via AI Assistant. Review or undo within 24 hours in AI Activity Monitor."}
       </div>
 
-      {/* Invoice / Voucher Styled Sheet */}
-      <div className="overflow-hidden rounded-card border border-line-strong bg-surface shadow-sm">
-        {/* Letterhead Header */}
-        <div className="border-b border-line bg-surface-alt px-6 py-5">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <p className="text-[20px] font-bold tracking-tight text-ink">{settings.name}</p>
-              {settings.address && <p className="text-[13px] text-ink-muted">{settings.address}</p>}
-              {settings.phone && <p className="text-[13px] text-ink-muted">Tel: {settings.phone}</p>}
-            </div>
-            <div className="text-right">
-              <Badge tone={isPreview ? "amber" : "green"}>{isPreview ? "PREVIEW" : "CONFIRMED"}</Badge>
-              <p className="mt-1.5 text-[18px] font-semibold text-ink">{doc.title}</p>
-              {doc.date && <p className="font-mono text-[13px] text-ink-muted">{doc.date}</p>}
-            </div>
-          </div>
-        </div>
-
-        {/* Party & Metadata */}
-        <div className="border-b border-line px-6 py-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {doc.partyName && (
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-faint">
-                  {doc.partyLabel ?? "Party"}
-                </p>
-                <p className="text-[15px] font-semibold text-ink">{doc.partyName}</p>
-              </div>
-            )}
-            {doc.subtitle && (
-              <div className={doc.partyName ? "sm:text-right" : ""}>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-faint">Detail</p>
-                <p className="text-[14px] text-ink">{doc.subtitle}</p>
-              </div>
-            )}
-          </div>
-          {doc.fields.length > 0 && (
-            <div className="mt-4 grid grid-cols-2 gap-3 border-t border-line pt-3 sm:grid-cols-3">
-              {doc.fields.map((f) => (
-                <div key={f.label}>
-                  <p className="text-[11px] font-medium uppercase tracking-wide text-ink-faint">{f.label}</p>
-                  <p className="text-[13px] font-medium text-ink">{f.value}</p>
+      {/* Real PagedSheet — renders the uploaded letterhead artwork & margins identically to /billing/[id]/print */}
+      <PagedSheet
+        settings={settings}
+        paper={paper}
+        documentDate={docDate}
+        pages={pages.map((lines, i) => {
+          const first = i === 0;
+          const last = i === pages.length - 1;
+          return (
+            <>
+              {/* Header — matches /billing/[id]/print exactly (hides duplicate name when letterhead artwork is uploaded) */}
+              <div className="flex items-start justify-between border-b border-black pb-2">
+                {drawsTextHeader(settings) ? (
+                  <div>
+                    <h1 className="text-xl font-bold">{settings.name}</h1>
+                    <p className="text-xs text-ink-muted">{settings.tagline}</p>
+                    <p className="mt-1 text-xs text-ink-muted">{contactLine(settings)}</p>
+                  </div>
+                ) : (
+                  <div />
+                )}
+                <div className="text-right">
+                  <p className="text-lg font-semibold leading-tight">{doc.title.toUpperCase()}</p>
+                  <p className="text-xs font-semibold tracking-wide text-amber-700">
+                    {isPreview ? "PREVIEW — NOT SAVED" : "CONFIRMED"}
+                  </p>
+                  {!dateFieldOf(settings) && (
+                    <p className="text-xs text-ink-muted">
+                      {docDate.toLocaleDateString("en-PK", { year: "numeric", month: "short", day: "numeric" })}
+                    </p>
+                  )}
+                  {pages.length > 1 && (
+                    <p className="text-xs text-ink-muted">
+                      Page {i + 1} of {pages.length}
+                    </p>
+                  )}
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
+              </div>
 
-        {/* Line Items Table (for Invoices, Quotations, Purchases, POs, Returns, Transfers) */}
-        {doc.lines && doc.lines.length > 0 && (
-          <div className="border-b border-line">
-            <table className="w-full text-left text-[13px]">
-              <thead className="bg-surface-alt text-[11px] font-semibold uppercase tracking-wider text-ink-faint">
-                <tr>
-                  <th className="px-6 py-2.5">Item</th>
-                  <th className="px-3 py-2.5 text-right">Qty</th>
-                  <th className="px-3 py-2.5 text-right">Rate</th>
-                  <th className="px-6 py-2.5 text-right">Amount</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {doc.lines.map((l, idx) => (
-                  <tr key={`${l.name}-${idx}`}>
-                    <td className="px-6 py-2.5 font-medium text-ink">
-                      {l.name}
-                      {l.note && <span className="ml-1.5 text-[11px] text-ink-faint">({l.note})</span>}
-                    </td>
-                    <td className="px-3 py-2.5 text-right font-mono text-ink-muted">{l.qty ?? "—"}</td>
-                    <td className="px-3 py-2.5 text-right font-mono text-ink-muted">{l.rate ?? "—"}</td>
-                    <td className="px-6 py-2.5 text-right font-mono font-medium text-ink">{l.amount ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {/* Totals */}
-        {doc.totals && doc.totals.length > 0 && (
-          <div className="flex justify-end px-6 py-4">
-            <div className="w-full max-w-[300px] space-y-1.5">
-              {doc.totals.map((t, idx) => (
-                <div
-                  key={t.label}
-                  className={`flex items-center justify-between text-[14px] ${
-                    idx === doc.totals!.length - 1
-                      ? "border-t border-line pt-2 text-[16px] font-bold text-ink"
-                      : "text-ink-muted"
-                  }`}
-                >
-                  <span>{t.label}</span>
-                  <span className="font-mono">{t.value}</span>
+              {first && (
+                <div className="mt-2 flex flex-wrap justify-between gap-4">
+                  <div>
+                    {doc.partyName && (
+                      <>
+                        <p className="text-ink-muted">{doc.partyLabel ?? "Bill to"}</p>
+                        <p className="font-medium">{doc.partyName}</p>
+                      </>
+                    )}
+                    {doc.subtitle && <p className="mt-0.5 text-xs text-ink-muted">{doc.subtitle}</p>}
+                  </div>
+                  {doc.fields.length > 0 && (
+                    <div className="text-right text-xs">
+                      {doc.fields.map((f) => (
+                        <p key={f.label}>
+                          <span className="text-ink-muted">{f.label}:</span>{" "}
+                          <span className="font-medium">{f.value}</span>
+                        </p>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              ))}
-            </div>
-          </div>
-        )}
+              )}
 
-        {/* Warnings */}
-        {doc.warnings && doc.warnings.length > 0 && (
-          <div className="border-t border-amber-200 bg-amber-50 px-6 py-3">
-            <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-amber-800">Warnings to review</p>
-            <ul className="list-disc space-y-0.5 pl-4 text-[13px] text-amber-900">
-              {doc.warnings.map((w) => (
-                <li key={w}>{w}</li>
-              ))}
-            </ul>
-          </div>
-        )}
+              {hasLines && (
+                <ItemGrid
+                  columns="1.5rem minmax(0,1fr) auto auto auto"
+                  header={["#", "Item", "Qty", "Rate", "Amount"]}
+                  rowCount={rowsPerPage}
+                  rows={lines.map(({ it, n }) => [
+                    n,
+                    <>
+                      <span className="font-medium">{it.name}</span>
+                      {it.note && <span className="ml-1 text-xs text-ink-muted">({it.note})</span>}
+                    </>,
+                    it.qty ?? "—",
+                    it.rate ?? "—",
+                    it.amount ?? "—",
+                  ])}
+                />
+              )}
 
-        {/* Footer */}
-        <div className="border-t border-line bg-surface-alt px-6 py-3 text-[12px] text-ink-faint">
-          Prepared via AI Assistant{doc.actorName ? ` for ${doc.actorName}` : ""} ·{" "}
-          {isPreview ? "Nothing has been written to your books yet." : "Recorded in your shop books."}
-        </div>
-      </div>
+              {last && (
+                <div className="mt-auto pt-4">
+                  {doc.totals && doc.totals.length > 0 && (
+                    <div className="flex justify-end">
+                      <div className="w-64 shrink-0 space-y-0.5">
+                        {doc.totals.map((t, idx) => (
+                          <div
+                            key={t.label}
+                            className={`flex justify-between ${
+                              idx === doc.totals!.length - 1
+                                ? "border-t border-black pt-1 font-semibold"
+                                : "text-ink-muted"
+                            }`}
+                          >
+                            <span>{t.label}</span>
+                            <span>{t.value}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {doc.warnings && doc.warnings.length > 0 && (
+                    <div className="mt-3 border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      <p className="font-semibold">Warnings to review:</p>
+                      <ul className="list-disc pl-4">
+                        {doc.warnings.map((w) => (
+                          <li key={w}>{w}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="mt-3 border-t border-line pt-2 text-xs text-ink-muted">
+                    Prepared via AI Assistant{doc.actorName ? ` for ${doc.actorName}` : ""} ·{" "}
+                    {isPreview ? "Preview only — nothing has been saved yet." : "Saved in shop books."}
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        })}
+      />
     </div>
   );
 }
