@@ -22,6 +22,18 @@ export function resolveEntityLink(entityType: string | null, entityId: string | 
     case "Invoice":
     case "InvoiceVoid":
       return `/billing/${entityId}/print`;
+    case "PurchaseVoid":
+      return `/purchases/${entityId}`;
+    case "ExpenseVoid":
+      return `/expenses`;
+    case "PaymentReverse":
+      return `/customers`;
+    case "ChequeStatus":
+      return `/cheques`;
+    case "StockAdjustment":
+      return `/products/${entityId}/ledger`;
+    case "MoneyTransfer":
+      return `/cash-bank`;
     case "Quotation":
       return `/quotations/${entityId}/print`;
     case "Purchase":
@@ -53,6 +65,20 @@ export function toolLabel(toolName: string): string {
       return "Invoice / Bill";
     case "void_invoice":
       return "Void Invoice";
+    case "void_purchase":
+      return "Void Purchase";
+    case "void_expense":
+      return "Void Expense";
+    case "reverse_customer_payment":
+      return "Reverse Payment";
+    case "set_cheque_status":
+      return "Cheque Status";
+    case "adjust_stock":
+      return "Stock Adjustment";
+    case "cash_bank_transfer":
+      return "Cash/Bank Transfer";
+    case "add_money_account":
+      return "New Money Account";
     case "create_quotation":
       return "Quotation";
     case "create_purchase":
