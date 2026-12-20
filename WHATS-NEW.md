@@ -3,7 +3,7 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
-## Connect your own AI (Claude, ChatGPT, Gemini) — Remote MCP *(ready on branch, not yet live)* (2026-12-19)
+## Connect your own AI (Claude, ChatGPT, Gemini) — Remote MCP (2026-12-20)
 
 - **Use your own AI assistant with the shop.** Connect Claude, ChatGPT, or Gemini to this app's
   **AI Access** link (**Users → AI Access**) using your normal username and password — no extra AI
