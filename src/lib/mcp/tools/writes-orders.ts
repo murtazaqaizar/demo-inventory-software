@@ -25,7 +25,8 @@ import { createCustomer } from "@/app/(app)/customers/actions";
 import { createSupplier } from "@/app/(app)/suppliers/actions";
 import { createProduct } from "@/app/(app)/products/actions";
 import { saveQuotation } from "@/app/(app)/quotations/actions";
-import { createInvoice } from "@/app/(app)/billing/actions";
+import { createInvoice, voidInvoice } from "@/app/(app)/billing/actions";
+import { docTotal, lineTotal, PAYMENTS_WITH_CHEQUE, sumPaid } from "@/lib/receivables";
 import { createPurchase } from "@/app/(app)/purchases/actions";
 import { savePurchaseOrder } from "@/app/(app)/purchase-orders/actions";
 import { createReturn } from "@/app/(app)/returns/actions";
@@ -1808,6 +1809,171 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
                 links: {
                   transferUrl: `${origin}/transfers/${res.id}`,
                   transfersUrl: `${origin}/transfers`,
+                },
+              };
+            },
+          });
+        })
+    );
+  }
+
+  // 10. void_invoice (via src/app/(app)/billing/actions.ts -> voidInvoice)
+  if (can(actor.access, "billVoid")) {
+    server.registerTool(
+      "void_invoice",
+      {
+        title: "Void an existing invoice / bill",
+        description:
+          "Voids an active invoice via the app's own voidInvoice Server Action (restores stock, reverses payments, handles cheques, and reopens any linked quotation). Requires billVoid permission (and oldBills for old bills) plus a reason. ALWAYS call with mode='preview' first, show the visualCard and verificationUrl to the user, and only then commit with a unique idempotencyKey.",
+        inputSchema: z.strictObject({
+          mode: z.enum(["preview", "commit"]),
+          idempotencyKey: idempotencyKeySchema.optional(),
+          invoiceId: idSchema.optional(),
+          number: z.number().int().positive().max(1_000_000_000).optional(),
+          reason: z.string().trim().min(1, "Give a reason for voiding").max(200),
+        }),
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      (args) =>
+        runTool(async () => {
+          assertWriteScope(actor);
+          assertPerm(actor, "billVoid");
+          if ((args.invoiceId ? 1 : 0) + (args.number ? 1 : 0) !== 1) {
+            throw new McpToolError("Provide exactly one of invoiceId or number.");
+          }
+          const key = requireIdempotencyKey(args.mode, args.idempotencyKey);
+          const idempPayload = { ...args, mode: "commit", idempotencyKey: undefined };
+          if (args.mode === "commit") {
+            const replayed = await checkIdempotentReplay({
+              userId: actor.id,
+              toolName: "void_invoice",
+              key,
+              payload: idempPayload,
+            });
+            if (replayed) return replayed;
+          }
+
+          const invoice = await prisma.invoice.findFirst({
+            where: args.invoiceId ? { id: args.invoiceId } : { number: args.number! },
+            include: {
+              customer: { select: { id: true, name: true } },
+              items: {
+                include: {
+                  product: { select: { name: true, size: true, variant: true } },
+                },
+              },
+              payments: PAYMENTS_WITH_CHEQUE,
+            },
+          });
+          if (!invoice) throw new McpToolError("Invoice not found.");
+          if (invoice.isOld && !can(actor.access, "oldBills")) {
+            throw new McpToolError("Permission denied: voiding old bills requires oldBills permission.");
+          }
+          if (invoice.status === "VOIDED") {
+            throw new McpToolError(`Bill #${invoice.number} is already voided.`);
+          }
+
+          const totalPaisa = docTotal(invoice);
+          const paidPaisa = sumPaid(invoice.payments);
+          const summary = {
+            invoiceId: invoice.id,
+            number: invoice.number,
+            date: dateInputValue(invoice.date),
+            customer: invoice.customer,
+            reason: args.reason,
+            total: money(totalPaisa),
+            paidAtBilling: money(paidPaisa),
+            itemCount: invoice.items.length,
+            items: invoice.items.map((it) => ({
+              name: it.product
+                ? [it.product.name, it.product.size, it.product.variant].filter(Boolean).join(" · ")
+                : it.description ?? "Custom item",
+              qtyFormatted: formatQtyUnit(it.qtyMilli, it.unit),
+              rate: money(it.ratePaisa),
+              lineTotal: money(lineTotal(it)),
+              isSample: it.isSample,
+            })),
+          };
+          const warnings = [
+            `Voiding Bill #${invoice.number} will reverse ${paidPaisa > 0 ? formatPKR(paidPaisa) + " paid at billing, " : ""}restore stock (unless it is an old bill), and reopen any linked quotation.`,
+            "Voided bills remain visible as VOIDED in history and cannot be un-voided automatically from AI Activity.",
+          ];
+
+          if (args.mode === "preview") {
+            const doc = {
+              kind: "INVOICE" as const,
+              title: `VOID Invoice #${invoice.number}`,
+              subtitle: `Reason: ${args.reason}`,
+              partyLabel: "Customer",
+              partyName: invoice.customer.name,
+              date: summary.date,
+              fields: [
+                { label: "Action", value: "VOID (Reverses stock & payments)" },
+                { label: "Reason", value: args.reason },
+              ],
+              lines: summary.items.map((it) => ({
+                name: it.name,
+                qty: it.qtyFormatted,
+                rate: it.rate.formatted,
+                amount: it.lineTotal.formatted,
+                note: it.isSample ? "Sample" : undefined,
+              })),
+              totals: [
+                { label: "Bill Total", value: summary.total.formatted },
+                { label: "Paid at Billing", value: summary.paidAtBilling.formatted },
+              ],
+              warnings,
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
+            return {
+              mode: "preview",
+              readyToCommit: true,
+              warnings,
+              summary,
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep:
+                "Show the visualCard, warnings, and verificationUrl to the user for explicit confirmation, then call void_invoice with mode='commit' and a unique idempotencyKey.",
+            };
+          }
+
+          return runIdempotentWrite({
+            userId: actor.id,
+            toolName: "void_invoice",
+            key,
+            payload: idempPayload,
+            execute: async (markCommitted) => {
+              const fd = new FormData();
+              fd.set("invoiceId", invoice.id);
+              fd.set("reason", args.reason);
+              const res = await runWithMcpActor(actor, () => voidInvoice(fd));
+              if (!res.ok) throw new McpToolError(res.error ?? "Could not void invoice.");
+              markCommitted({ entityType: "InvoiceVoid", entityId: invoice.id });
+
+              await audit(
+                { id: actor.id, username: actor.username },
+                "MCP_INVOICE_VOID",
+                "Invoice",
+                invoice.id,
+                `[MCP] Voided Bill #${invoice.number} (${invoice.customer.name}) — ${args.reason}`
+              );
+
+              return {
+                mode: "commit",
+                committed: true,
+                invoiceId: invoice.id,
+                number: invoice.number,
+                status: "VOIDED",
+                summary,
+                links: {
+                  printUrl: `${origin}/billing/${invoice.id}/print`,
+                  billingUrl: `${origin}/billing`,
                 },
               };
             },

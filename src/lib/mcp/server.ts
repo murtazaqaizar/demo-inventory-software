@@ -9,7 +9,7 @@ export function createMcpServer(actor: McpActor, origin: string): McpServer {
   const server = new McpServer(
     {
       name: "demo-inventory-mcp",
-      version: "1.2.0",
+      version: "1.3.0",
     },
     {
       capabilities: {

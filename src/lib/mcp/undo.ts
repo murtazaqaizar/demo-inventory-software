@@ -20,6 +20,7 @@ export function resolveEntityLink(entityType: string | null, entityId: string | 
   if (!entityType || !entityId) return null;
   switch (entityType) {
     case "Invoice":
+    case "InvoiceVoid":
       return `/billing/${entityId}/print`;
     case "Quotation":
       return `/quotations/${entityId}/print`;
@@ -50,6 +51,8 @@ export function toolLabel(toolName: string): string {
   switch (toolName) {
     case "create_invoice":
       return "Invoice / Bill";
+    case "void_invoice":
+      return "Void Invoice";
     case "create_quotation":
       return "Quotation";
     case "create_purchase":
@@ -297,7 +300,7 @@ export async function undoMcpAction(actionId: string, actor: UndoActor): Promise
       break;
     }
     default:
-      return { ok: false, error: `Undo is not supported for ${entityType}.` };
+      return { ok: false, error: entityType === "InvoiceVoid" ? "A voided invoice cannot be automatically un-voided here." : `Undo is not supported for ${entityType}.` };
   }
 
   await prisma.mcpIdempotency.update({
