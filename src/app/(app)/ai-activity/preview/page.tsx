@@ -1,5 +1,7 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/guards";
+import { can, type Permission } from "@/lib/permissions";
 import { getBusinessSettings } from "@/lib/settings";
 import { contactLine, dateFieldOf, drawsTextHeader } from "@/lib/letterhead";
 import { PAPER, chunkRows, parsePaper } from "@/lib/paper";
@@ -14,9 +16,29 @@ export default async function AiPreviewVerificationPage({
 }: {
   searchParams: Promise<{ p?: string; s?: string; paper?: string }>;
 }) {
-  await requireUser();
+  const user = await requireUser();
   const sp = await searchParams;
   const doc = sp.p && sp.s ? verifyPreviewToken(sp.p, sp.s) : null;
+  if (doc && user.role !== "OWNER") {
+    const kindPerm: Partial<Record<typeof doc.kind, Permission>> = {
+      INVOICE: "billing",
+      QUOTATION: "quotations",
+      PURCHASE: "purchases",
+      PURCHASE_ORDER: "purchaseOrders",
+      RETURN: "returns",
+      TRANSFER: "transfers",
+      EXPENSE: "expenses",
+      CUSTOMER_PAYMENT: "customers",
+      SUPPLIER_PAYMENT: "suppliers",
+      CHEQUE: "cheques",
+      CUSTOMER: "customers",
+      SUPPLIER: "suppliers",
+      PRODUCT: "products",
+    };
+    const needed = kindPerm[doc.kind];
+    if (needed && !can(user.access, needed)) redirect("/");
+    if (doc.kind === "PURCHASE" && !can(user.access, "costs")) redirect("/");
+  }
   const settings = await getBusinessSettings();
   const paper = parsePaper(sp.paper);
   const { rowsPerPage } = PAPER[paper];
@@ -102,7 +124,7 @@ export default async function AiPreviewVerificationPage({
                 )}
                 <div className="text-right">
                   <p className="text-lg font-semibold leading-tight">{doc.title.toUpperCase()}</p>
-                  <p className="text-xs font-semibold tracking-wide text-amber-700">
+                  <p className={`text-xs font-semibold tracking-wide ${isPreview ? "text-amber-700" : "text-green-700"}`}>
                     {isPreview ? "PREVIEW — NOT SAVED" : "CONFIRMED"}
                   </p>
                   {!dateFieldOf(settings) && (

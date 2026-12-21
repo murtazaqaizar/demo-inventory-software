@@ -29,12 +29,17 @@ function isUniqueViolation(err: unknown): boolean {
 }
 
 function resolveExistingRecord<T extends Record<string, unknown>>(
-  existing: { requestHash: string; status: string; responseJson: string | null; createdAt: Date },
+  existing: { requestHash: string; status: string; responseJson: string | null; createdAt: Date; undoneAt: Date | null },
   requestHash: string
 ): (T & { idempotentReplay: true }) {
   if (existing.requestHash !== requestHash) {
     throw new McpToolError(
       "This idempotencyKey was already used with different arguments. Generate a new idempotencyKey."
+    );
+  }
+  if (existing.undoneAt) {
+    throw new McpToolError(
+      "This action was already undone in AI Activity Monitor. Use a new idempotencyKey if you intentionally want to record it again."
     );
   }
   if (existing.status === "COMPLETED" && existing.responseJson) {

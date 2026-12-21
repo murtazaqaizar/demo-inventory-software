@@ -4,6 +4,9 @@ import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/permissions";
 import { audit } from "@/lib/audit";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
+import { PRODUCT_INCLUDE } from "@/lib/products";
+import { colorsOf, lineColorError } from "@/lib/variants";
+import { qtyError, toMilli, unitOf } from "@/lib/qty";
 import { setChequeStatus } from "@/app/(app)/cheques/actions";
 import { recordMovement, updateProduct } from "@/app/(app)/products/actions";
 import { addMoneyAccount, recordTransfer } from "@/app/(app)/cash-bank/actions";
@@ -14,11 +17,6 @@ import { updateSupplier } from "@/app/(app)/suppliers/actions";
 import { createBrand, createCategory, createColor, createLocation, createUnit } from "@/app/(app)/categories/actions";
 import { setQuotationRejected } from "@/app/(app)/quotations/actions";
 import { setPurchaseOrderStatus } from "@/app/(app)/purchase-orders/actions";
-import { PRODUCT_INCLUDE } from "@/lib/products";
-import { SHOP_LOCATION_ID } from "@/lib/locations";
-import { productLabel } from "@/lib/product-label";
-import { qtyError, toMilli, unitOf } from "@/lib/qty";
-import { colorsOf, lineColorError } from "@/lib/variants";
 import { runWithMcpActor } from "@/lib/mcp/context";
 import { checkIdempotentReplay, runIdempotentWrite } from "@/lib/mcp/idempotency";
 import { buildPreviewUrl, formatVisualCard } from "@/lib/mcp/preview-card";
@@ -146,11 +144,7 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
           colorId: idSchema.optional(),
           locationId: idSchema.optional(),
           kind: z.enum(["ADJUST", "RETURN_IN", "SAMPLE_OUT"]).default("ADJUST"),
-          qty: z
-            .number()
-            .finite()
-            .refine((v) => v !== 0 && Math.abs(v) <= 1_000_000, "Non-zero quantity within ±1,000,000 required")
-            .refine((v) => Math.abs(v * 1000 - Math.round(v * 1000)) < 1e-6 && Math.abs(toMilli(v)) >= 1, "Quantity may have at most 3 decimal places"),
+          qty: z.number().finite().refine((v) => v !== 0 && Math.abs(v) <= 1_000_000, "Non-zero quantity within ±1,000,000 required"),
           reason: z.string().trim().min(1, "Give a reason").max(200),
         }),
         annotations: WRITE_ANNOTATIONS,
@@ -165,26 +159,14 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
             const replayed = await checkIdempotentReplay({ userId: actor.id, toolName: "adjust_stock", key, payload: idempPayload });
             if (replayed) return replayed;
           }
-          const [product, location] = await Promise.all([
-            prisma.product.findUnique({ where: { id: args.productId }, include: PRODUCT_INCLUDE }),
-            prisma.location.findUnique({ where: { id: args.locationId || SHOP_LOCATION_ID }, select: { id: true, name: true } }),
-          ]);
+          const product = await prisma.product.findUnique({ where: { id: args.productId }, include: PRODUCT_INCLUDE });
           if (!product) throw new McpToolError("Product not found.");
-          if (!location) throw new McpToolError("Stock location not found.");
           const unit = unitOf(product);
-          const milli = toMilli(args.qty);
-          const qe = qtyError(Math.abs(milli), unit);
-          if (qe) throw new McpToolError(`${productLabel(product)}: ${qe}`);
-          const ce = lineColorError(productLabel(product), colorsOf(product).map((c) => c.id), args.colorId || null);
-          if (ce) throw new McpToolError(ce);
-          const summary = {
-            product: { id: product.id, name: productLabel(product), code: product.code },
-            kind: args.kind,
-            qty: args.qty,
-            colorId: args.colorId ?? null,
-            location,
-            reason: args.reason,
-          };
+          const colorErr = lineColorError(product.name, colorsOf(product).map((c) => c.id), args.colorId ?? null);
+          if (colorErr) throw new McpToolError(colorErr);
+          const qe = qtyError(Math.abs(toMilli(args.qty)), unit);
+          if (qe) throw new McpToolError(`${product.name}: ${qe}`);
+          const summary = { product: { id: product.id, name: product.name, code: product.code }, kind: args.kind, qty: args.qty, colorId: args.colorId ?? null, locationId: args.locationId ?? "loc_shop", reason: args.reason };
           if (args.mode === "preview") {
             const doc = {
               kind: "TRANSFER" as const,
@@ -251,11 +233,10 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
             const replayed = await checkIdempotentReplay({ userId: actor.id, toolName: "cash_bank_transfer", key, payload: idempPayload });
             if (replayed) return replayed;
           }
-          const accts = await prisma.moneyAccount.findMany({ where: { id: { in: [args.fromAccountId, args.toAccountId] } }, select: { id: true, name: true, active: true } });
+          const accts = await prisma.moneyAccount.findMany({ where: { id: { in: [args.fromAccountId, args.toAccountId] } }, select: { id: true, name: true } });
           const from = accts.find((a) => a.id === args.fromAccountId);
           const to = accts.find((a) => a.id === args.toAccountId);
           if (!from || !to) throw new McpToolError("One of those accounts does not exist.");
-          if (!from.active || !to.active) throw new McpToolError("Cannot transfer using a hidden/inactive account.");
           const amt = money(rupeesToPaisa(args.amountRs));
           const summary = { from, to, amount: amt };
           if (args.mode === "preview") {
@@ -348,10 +329,11 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
               fd.set("openingRs", String(args.openingRs));
               const res = await runWithMcpActor(actor, () => addMoneyAccount(fd));
               if (!res.ok) throw new McpToolError(res.error ?? "Could not add account.");
+              markCommitted();
               const createdAcct = await prisma.moneyAccount
-                .findFirst({ where: { name: { equals: args.name, mode: "insensitive" } }, select: { id: true } })
+                .findFirst({ where: { name: args.name }, select: { id: true } })
                 .catch(() => null);
-              markCommitted(createdAcct ? { entityType: "MoneyAccount", entityId: createdAcct.id } : undefined);
+              if (createdAcct) markCommitted({ entityType: "MoneyAccount", entityId: createdAcct.id });
               return { mode: "commit", committed: true, summary, links: { cashBankUrl: `${origin}/cash-bank` } };
             },
           });
@@ -680,12 +662,12 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
           if (actor.role !== "OWNER" && (args.openingBalanceRs !== undefined || args.creditLimitRs !== undefined)) {
             throw new McpToolError("Only the Owner can change opening balance or credit limit.");
           }
-          const existing = await prisma.customer.findUnique({ where: { id: args.customerId } });
+          const existing = await prisma.customer.findUnique({ where: { id: args.customerId }, select: { phone: true } });
           if (!existing) throw new McpToolError("Customer not found.");
           const fd = new FormData();
           fd.set("customerId", args.customerId);
           fd.set("name", args.name);
-          const phone = args.phone !== undefined ? args.phone : existing.phone ?? "";
+          const phone = args.phone !== undefined ? args.phone : (existing.phone ?? "");
           if (phone) fd.set("phone", phone);
           if (args.openingBalanceRs !== undefined) fd.set("openingBalanceRs", String(args.openingBalanceRs));
           if (args.creditLimitRs !== undefined) fd.set("creditLimitRs", String(args.creditLimitRs));
@@ -701,7 +683,7 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
       "edit_supplier",
       {
         title: "Edit an existing supplier",
-        description: "Updates supplier name, phone, and notes (omitted fields keep their existing values).",
+        description: "Updates supplier name, phone, and notes.",
         inputSchema: z.strictObject({
           supplierId: idSchema,
           name: z.string().trim().min(1).max(120),
@@ -714,13 +696,13 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
         runTool(async () => {
           assertWriteScope(actor);
           assertPerm(actor, "supplierEdit");
-          const existing = await prisma.supplier.findUnique({ where: { id: args.supplierId } });
+          const existing = await prisma.supplier.findUnique({ where: { id: args.supplierId }, select: { phone: true, notes: true } });
           if (!existing) throw new McpToolError("Supplier not found.");
           const fd = new FormData();
           fd.set("supplierId", args.supplierId);
           fd.set("name", args.name);
-          const phone = args.phone !== undefined ? args.phone : existing.phone ?? "";
-          const notes = args.notes !== undefined ? args.notes : existing.notes ?? "";
+          const phone = args.phone !== undefined ? args.phone : (existing.phone ?? "");
+          const notes = args.notes !== undefined ? args.notes : (existing.notes ?? "");
           if (phone) fd.set("phone", phone);
           if (notes) fd.set("notes", notes);
           const res = await runWithMcpActor(actor, () => updateSupplier(fd));
@@ -735,10 +717,10 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
       "edit_product",
       {
         title: "Edit an existing product",
-        description: "Updates product fields (omitted optional fields and colorIds keep their existing values; latestCostRs requires costs permission).",
+        description: "Updates product category, brand, model, size, variant, specification, minStock, colors, and (if permitted) latestCostRs.",
         inputSchema: z.strictObject({
           productId: idSchema,
-          categoryId: idSchema.optional(),
+          categoryId: idSchema,
           brandId: idSchema.optional(),
           model: z.string().trim().max(80).optional(),
           size: z.string().trim().max(80).optional(),
@@ -759,32 +741,27 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
           }
           const existing = await prisma.product.findUnique({
             where: { id: args.productId },
-            include: PRODUCT_INCLUDE,
+            include: { colors: { select: { colorId: true } } },
           });
           if (!existing) throw new McpToolError("Product not found.");
-          const categoryId = args.categoryId ?? existing.categoryId;
-          if (!categoryId) throw new McpToolError("categoryId is required.");
-
           const fd = new FormData();
           fd.set("productId", args.productId);
-          fd.set("categoryId", categoryId);
-          const brandId = args.brandId !== undefined ? args.brandId : existing.brandId ?? "";
-          const model = args.model !== undefined ? args.model : existing.model ?? "";
-          const size = args.size !== undefined ? args.size : existing.size ?? "";
-          const variant = args.variant !== undefined ? args.variant : existing.variant ?? "";
-          const specification = args.specification !== undefined ? args.specification : existing.specification ?? "";
-          const minStock = args.minStock !== undefined ? args.minStock : existing.minStockMilli / 1000;
-          const colorIds = args.colorIds !== undefined ? args.colorIds : colorsOf(existing).map((c) => c.id);
-
+          fd.set("categoryId", args.categoryId);
+          const brandId = args.brandId !== undefined ? args.brandId : (existing.brandId ?? "");
+          const model = args.model !== undefined ? args.model : (existing.model ?? "");
+          const size = args.size !== undefined ? args.size : (existing.size ?? "");
+          const variant = args.variant !== undefined ? args.variant : (existing.variant ?? "");
+          const spec = args.specification !== undefined ? args.specification : (existing.specification ?? "");
+          const minStockVal = args.minStock !== undefined ? args.minStock : existing.minStockMilli / 1000;
           if (brandId) fd.set("brandId", brandId);
           if (model) fd.set("model", model);
           if (size) fd.set("size", size);
           if (variant) fd.set("variant", variant);
-          if (specification) fd.set("specification", specification);
-          fd.set("minStock", String(minStock));
+          if (spec) fd.set("specification", spec);
+          fd.set("minStock", String(minStockVal));
           if (showCosts && args.latestCostRs !== undefined) fd.set("latestCostRs", String(args.latestCostRs));
-          for (const cid of colorIds) fd.append("colorIds", cid);
-
+          const finalColorIds = args.colorIds !== undefined ? args.colorIds : existing.colors.map((c) => c.colorId);
+          for (const cid of finalColorIds) fd.append("colorIds", cid);
           const res = await runWithMcpActor(actor, () => updateProduct(fd));
           if (!res.ok) throw new McpToolError(res.error ?? "Could not update product.");
           return { ok: true, productId: args.productId };

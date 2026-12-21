@@ -200,7 +200,7 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
                 .findFirst({
                   where: {
                     amountPaisa,
-                    category: personal ? "Owner drawing" : category,
+                    category: personal ? PERSONAL_HEAD : category,
                     createdAt: { gte: new Date(beforeAt.getTime() - 2000) },
                   },
                   orderBy: { createdAt: "desc" },
