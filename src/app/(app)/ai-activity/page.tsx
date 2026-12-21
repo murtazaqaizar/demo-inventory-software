@@ -231,7 +231,7 @@ export default async function AiActivityPage({
                 {filtered.map((r) => (
                   <tr key={r.id} className={`${rowClass} ${r.undoneAt ? "opacity-65" : ""}`}>
                     <td className={`${tdClass} whitespace-nowrap font-mono text-[13px] text-ink-muted`} data-label="Time">
-                      {r.createdAt.toLocaleTimeString("en-PK", { hour: "2-digit", minute: "2-digit" })}
+                      {r.createdAt.toLocaleTimeString("en-PK", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Karachi" })}
                     </td>
                     <td className={`${tdClass} text-ink`} data-label="User">
                       <span className="font-medium">{r.user.name}</span>{" "}

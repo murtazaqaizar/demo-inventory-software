@@ -7,6 +7,7 @@ import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { PRODUCT_INCLUDE } from "@/lib/products";
 import { colorsOf, lineColorError } from "@/lib/variants";
 import { qtyError, toMilli, unitOf } from "@/lib/qty";
+import { SHOP_LOCATION_ID } from "@/lib/locations";
 import { setChequeStatus } from "@/app/(app)/cheques/actions";
 import { recordMovement, updateProduct } from "@/app/(app)/products/actions";
 import { addMoneyAccount, recordTransfer } from "@/app/(app)/cash-bank/actions";
@@ -166,7 +167,7 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
           if (colorErr) throw new McpToolError(colorErr);
           const qe = qtyError(Math.abs(toMilli(args.qty)), unit);
           if (qe) throw new McpToolError(`${product.name}: ${qe}`);
-          const summary = { product: { id: product.id, name: product.name, code: product.code }, kind: args.kind, qty: args.qty, colorId: args.colorId ?? null, locationId: args.locationId ?? "loc_shop", reason: args.reason };
+          const summary = { product: { id: product.id, name: product.name, code: product.code }, kind: args.kind, qty: args.qty, colorId: args.colorId ?? null, locationId: args.locationId ?? SHOP_LOCATION_ID, reason: args.reason };
           if (args.mode === "preview") {
             const doc = {
               kind: "TRANSFER" as const,

@@ -101,7 +101,7 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
 
           const account = args.accountId
             ? await prisma.moneyAccount.findUnique({ where: { id: args.accountId } })
-            : await prisma.moneyAccount.findFirst({ where: { kind: "CASH" }, orderBy: { createdAt: "asc" } });
+            : await prisma.moneyAccount.findFirst({ where: { kind: "CASH", active: true }, orderBy: { createdAt: "asc" } });
           if (!account) {
             throw new McpToolError(
               args.accountId
