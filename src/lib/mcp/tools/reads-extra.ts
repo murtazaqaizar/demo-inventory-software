@@ -7,7 +7,7 @@ import { formatQtyUnit, lineAmount } from "@/lib/qty";
 import { docTotal } from "@/lib/receivables";
 import { poLabel } from "@/lib/purchase-orders";
 import { productLabel } from "@/lib/product-label";
-import { isWithinUndoWindow, toolLabel } from "@/lib/mcp/undo";
+import { isUndoableEntityType, isWithinUndoWindow, toolLabel } from "@/lib/mcp/undo";
 import type { McpActor } from "@/lib/mcp/oauth";
 import {
   assertDateOrder,
@@ -504,7 +504,7 @@ export function registerExtraReadTools(server: McpServer, actor: McpActor, origi
               status: r.undoneAt ? "UNDONE" : r.status,
               undoneBy: r.undoneBy,
               undoNote: r.undoNote,
-              undoable: r.status === "COMPLETED" && !r.undoneAt && isWithinUndoWindow(r.createdAt) && r.entityType !== "InvoiceVoid",
+              undoable: r.status === "COMPLETED" && !r.undoneAt && isUndoableEntityType(r.entityType) && isWithinUndoWindow(r.createdAt),
             })),
           };
         })

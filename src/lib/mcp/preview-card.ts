@@ -49,7 +49,10 @@ const MAX_PAYLOAD_BYTES = 24_000;
 function getPreviewSecret(): string {
   const s = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET;
   if (s && s.length >= 16) return s;
-  // Deterministic fallback ONLY for local dev when AUTH_SECRET is unset
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("AUTH_SECRET must be set (>= 16 chars) in production.");
+  }
+  // Deterministic fallback ONLY for local dev/test when AUTH_SECRET is unset
   return crypto.createHash("sha256").update(`mcp-preview:${process.env.DATABASE_URL ?? "local"}`).digest("hex");
 }
 

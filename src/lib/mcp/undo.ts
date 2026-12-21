@@ -2,7 +2,10 @@ import { prisma } from "@/lib/prisma";
 import { TX_OPTIONS } from "@/lib/tx";
 import { audit } from "@/lib/audit";
 import { formatPKR } from "@/lib/money";
-import { lineAmount } from "@/lib/qty";
+import { formatQtyUnit, lineAmount } from "@/lib/qty";
+import { closedPeriodError } from "@/lib/period";
+import { getStockAtLocation } from "@/lib/stock";
+import { stockKey } from "@/lib/variants";
 import { voidInvoice } from "@/app/(app)/billing/actions";
 import { voidPurchase } from "@/app/(app)/purchases/actions";
 import { voidExpense } from "@/app/(app)/expenses/actions";
@@ -16,42 +19,58 @@ export function isWithinUndoWindow(createdAt: Date, nowMs = Date.now()): boolean
   return nowMs - createdAt.getTime() <= MCP_UNDO_WINDOW_MS;
 }
 
+export const UNDOABLE_ENTITY_TYPES = new Set([
+  "Invoice",
+  "Purchase",
+  "Expense",
+  "Payment",
+  "Customer",
+  "Supplier",
+  "Product",
+  "SupplierLedgerEntry",
+  "Cheque",
+  "Quotation",
+  "PurchaseOrder",
+  "CreditNote",
+  "StockTransfer",
+]);
+
+export function isUndoableEntityType(entityType: string | null): boolean {
+  return Boolean(entityType && UNDOABLE_ENTITY_TYPES.has(entityType));
+}
+
 export function resolveEntityLink(entityType: string | null, entityId: string | null): string | null {
   if (!entityType || !entityId) return null;
   switch (entityType) {
     case "Invoice":
     case "InvoiceVoid":
       return `/billing/${entityId}/print`;
+    case "Purchase":
     case "PurchaseVoid":
       return `/purchases/${entityId}`;
+    case "Expense":
     case "ExpenseVoid":
       return `/expenses`;
     case "PaymentReverse":
-      return `/customers`;
+    case "Customer":
+      return entityType === "Customer" ? `/customers/${entityId}` : `/customers`;
+    case "Cheque":
     case "ChequeStatus":
       return `/cheques`;
     case "StockAdjustment":
+    case "Product":
       return `/products/${entityId}/ledger`;
     case "MoneyTransfer":
+    case "MoneyAccount":
       return `/cash-bank`;
     case "Quotation":
       return `/quotations/${entityId}/print`;
-    case "Purchase":
-      return `/purchases/${entityId}`;
     case "PurchaseOrder":
       return `/purchase-orders/${entityId}/print`;
     case "StockTransfer":
       return `/transfers/${entityId}`;
-    case "Customer":
-      return `/customers/${entityId}`;
     case "Supplier":
       return `/suppliers/${entityId}`;
-    case "Product":
-      return `/products/${entityId}/ledger`;
-    case "Expense":
-      return `/expenses`;
-    case "Cheque":
-      return `/cheques`;
     case "CreditNote":
       return `/returns`;
     default:
@@ -167,176 +186,268 @@ export async function undoMcpAction(actionId: string, actor: UndoActor): Promise
       error: "This older action was recorded before undo tracking was added. Reverse it from its normal page.",
     };
   }
+  if (!isUndoableEntityType(entityType)) {
+    return {
+      ok: false,
+      error:
+        entityType === "InvoiceVoid"
+          ? "A voided invoice cannot be automatically un-voided here."
+          : `Undo is not supported for ${entityType}.`,
+    };
+  }
+
+  // Atomically claim the row BEFORE executing the reversal so two concurrent clicks
+  // (or single-undo racing with day-undo) can never reverse the same action twice.
+  const claimTime = new Date();
+  const claimed = await prisma.mcpIdempotency.updateMany({
+    where: { id: row.id, status: "COMPLETED", undoneAt: null },
+    data: { undoneAt: claimTime, undoneBy: actor.username, undoNote: "Undoing…" },
+  });
+  if (claimed.count === 0) {
+    return { ok: false, error: "This AI action was already undone." };
+  }
+
+  const releaseClaim = async () => {
+    await prisma.mcpIdempotency
+      .updateMany({
+        where: { id: row.id, undoneAt: claimTime },
+        data: { undoneAt: null, undoneBy: null, undoNote: null },
+      })
+      .catch(() => {});
+  };
+
+  const fail = async (error: string): Promise<UndoResult> => {
+    await releaseClaim();
+    return { ok: false, error };
+  };
 
   const reason = `Undone via AI Activity Monitor by ${actor.username}`;
   let undoNote = "";
 
-  switch (entityType) {
-    case "Invoice": {
-      const res = await voidInvoice(fdOf({ invoiceId: entityId, reason }));
-      if (!res.ok) return { ok: false, error: res.error ?? "Could not void invoice." };
-      undoNote = "Invoice voided; stock restored and payments reversed.";
-      break;
-    }
-    case "Purchase": {
-      const res = await voidPurchase(fdOf({ purchaseId: entityId, reason }));
-      if (!res.ok) return { ok: false, error: res.error ?? "Could not void purchase." };
-      undoNote = "Purchase voided; stock, cost, and money/supplier ledger reversed.";
-      break;
-    }
-    case "Expense": {
-      const res = await voidExpense(fdOf({ expenseId: entityId, reason }));
-      if (!res.ok) return { ok: false, error: res.error ?? "Could not void expense." };
-      undoNote = "Expense voided and money movement reversed.";
-      break;
-    }
-    case "Payment": {
-      const res = await reverseCustomerPayment(fdOf({ paymentId: entityId, reason }));
-      if (!res.ok) return { ok: false, error: res.error ?? "Could not reverse customer payment." };
-      undoNote = "Customer payment reversed and balance restored.";
-      break;
-    }
-    case "Customer": {
-      const res = await deleteCustomer(fdOf({ customerId: entityId }));
-      if (!res.ok) return { ok: false, error: res.error ?? "Could not delete customer." };
-      undoNote = "Customer removed.";
-      break;
-    }
-    case "Supplier": {
-      const res = await deleteSupplier(fdOf({ supplierId: entityId }));
-      if (!res.ok) return { ok: false, error: res.error ?? "Could not delete supplier." };
-      undoNote = "Supplier removed.";
-      break;
-    }
-    case "Product": {
-      const res = await deleteProduct(fdOf({ productId: entityId }));
-      if (!res.ok) return { ok: false, error: res.error ?? "Could not delete product." };
-      undoNote = "Product removed.";
-      break;
-    }
-    case "SupplierLedgerEntry": {
-      const entry = await prisma.supplierLedgerEntry.findUnique({
-        where: { id: entityId },
-        include: { supplier: { select: { name: true } } },
-      });
-      if (!entry) return { ok: false, error: "Supplier payment no longer exists." };
-      if (entry.direction !== "PAYMENT") return { ok: false, error: "Only supplier payment entries can be undone here." };
-      await prisma.$transaction(async (tx) => {
-        await tx.supplierPaymentAllocation.deleteMany({ where: { entryId: entry.id } });
-        // Deleting SupplierLedgerEntry cascades linked MoneyMovement rows
-        await tx.supplierLedgerEntry.delete({ where: { id: entry.id } });
-      }, TX_OPTIONS);
-      await audit(
-        actor,
-        "MCP_UNDO_SUPPLIER_PAYMENT",
-        "SupplierLedgerEntry",
-        entry.id,
-        `[MCP UNDO] Reversed supplier payment of ${formatPKR(entry.amountPaisa)} to ${entry.supplier.name}`
-      );
-      undoNote = `Supplier payment (${formatPKR(entry.amountPaisa)}) reversed and money restored.`;
-      break;
-    }
-    case "Cheque": {
-      const chq = await prisma.cheque.findUnique({ where: { id: entityId } });
-      if (!chq) return { ok: false, error: "Cheque no longer exists." };
-      if (chq.status !== "PENDING") {
-        return { ok: false, error: `Cannot undo cheque #${chq.number}: it is already ${chq.status.toLowerCase()}.` };
+  try {
+    switch (entityType) {
+      case "Invoice": {
+        const res = await voidInvoice(fdOf({ invoiceId: entityId, reason }));
+        if (!res.ok) return await fail(res.error ?? "Could not void invoice.");
+        undoNote = "Invoice voided; stock restored and payments reversed.";
+        break;
       }
-      await prisma.cheque.delete({ where: { id: chq.id } });
-      await audit(
-        actor,
-        "MCP_UNDO_CHEQUE",
-        "Cheque",
-        chq.id,
-        `[MCP UNDO] Deleted pending cheque #${chq.number} (${chq.bank}, ${formatPKR(chq.amountPaisa)})`
-      );
-      undoNote = `Pending cheque #${chq.number} deleted.`;
-      break;
-    }
-    case "Quotation": {
-      const q = await prisma.quotation.findUnique({ where: { id: entityId } });
-      if (!q) return { ok: false, error: "Quotation no longer exists." };
-      if (q.status !== "OPEN") {
-        return { ok: false, error: `Cannot undo quotation Q-${q.number}: it is already ${q.status.toLowerCase()}.` };
+      case "Purchase": {
+        const res = await voidPurchase(fdOf({ purchaseId: entityId, reason }));
+        if (!res.ok) return await fail(res.error ?? "Could not void purchase.");
+        undoNote = "Purchase voided; stock, cost, and money/supplier ledger reversed.";
+        break;
       }
-      await prisma.quotation.delete({ where: { id: q.id } });
-      await audit(actor, "MCP_UNDO_QUOTATION", "Quotation", q.id, `[MCP UNDO] Deleted open quotation Q-${q.number}`);
-      undoNote = `Open quotation Q-${q.number} deleted.`;
-      break;
-    }
-    case "PurchaseOrder": {
-      const po = await prisma.purchaseOrder.findUnique({ where: { id: entityId } });
-      if (!po) return { ok: false, error: "Purchase order no longer exists." };
-      if (po.status !== "OPEN") {
-        return { ok: false, error: `Cannot undo PO-${po.number}: it is already ${po.status.toLowerCase()}.` };
+      case "Expense": {
+        const res = await voidExpense(fdOf({ expenseId: entityId, reason }));
+        if (!res.ok) return await fail(res.error ?? "Could not void expense.");
+        undoNote = "Expense voided and money movement reversed.";
+        break;
       }
-      await prisma.purchaseOrder.delete({ where: { id: po.id } });
-      await audit(actor, "MCP_UNDO_PO", "PurchaseOrder", po.id, `[MCP UNDO] Deleted open purchase order PO-${po.number}`);
-      undoNote = `Open purchase order PO-${po.number} deleted.`;
-      break;
-    }
-    case "CreditNote": {
-      const cn = await prisma.creditNote.findUnique({
-        where: { id: entityId },
-        include: { items: true, customer: { select: { name: true } } },
-      });
-      if (!cn) return { ok: false, error: "Return / credit note no longer exists." };
-      const total = cn.items.reduce((s, it) => s + lineAmount(it.qtyMilli, it.ratePaisa), 0);
-      await prisma.$transaction(async (tx) => {
-        await tx.stockMovement.deleteMany({ where: { creditNoteId: cn.id } });
-        if (cn.refundMethod === "CASH_REFUND" && total > 0) {
-          await tx.moneyMovement.deleteMany({
-            where: {
-              type: "REFUND",
-              amountPaisa: -total,
-              note: `Refund on credit note #${cn.number}`,
-            },
-          });
+      case "Payment": {
+        const res = await reverseCustomerPayment(fdOf({ paymentId: entityId, reason }));
+        if (!res.ok) return await fail(res.error ?? "Could not reverse customer payment.");
+        undoNote = "Customer payment reversed and balance restored.";
+        break;
+      }
+      case "Customer": {
+        const res = await deleteCustomer(fdOf({ customerId: entityId }));
+        if (!res.ok) return await fail(res.error ?? "Could not delete customer.");
+        undoNote = "Customer removed.";
+        break;
+      }
+      case "Supplier": {
+        const res = await deleteSupplier(fdOf({ supplierId: entityId }));
+        if (!res.ok) return await fail(res.error ?? "Could not delete supplier.");
+        undoNote = "Supplier removed.";
+        break;
+      }
+      case "Product": {
+        const res = await deleteProduct(fdOf({ productId: entityId }));
+        if (!res.ok) return await fail(res.error ?? "Could not delete product.");
+        undoNote = "Product removed.";
+        break;
+      }
+      case "SupplierLedgerEntry": {
+        const entry = await prisma.supplierLedgerEntry.findUnique({
+          where: { id: entityId },
+          include: { supplier: { select: { name: true } } },
+        });
+        if (!entry) return await fail("Supplier payment no longer exists.");
+        if (entry.direction !== "PAYMENT") return await fail("Only supplier payment entries can be undone here.");
+        const closed = await closedPeriodError(entry.date, "This supplier payment");
+        if (closed) return await fail(closed);
+        await prisma.$transaction(async (tx) => {
+          await tx.supplierPaymentAllocation.deleteMany({ where: { entryId: entry.id } });
+          await tx.supplierLedgerEntry.delete({ where: { id: entry.id } });
+        }, TX_OPTIONS);
+        await audit(
+          actor,
+          "MCP_UNDO_SUPPLIER_PAYMENT",
+          "SupplierLedgerEntry",
+          entry.id,
+          `[MCP UNDO] Reversed supplier payment of ${formatPKR(entry.amountPaisa)} to ${entry.supplier.name}`
+        );
+        undoNote = `Supplier payment (${formatPKR(entry.amountPaisa)}) reversed and money restored.`;
+        break;
+      }
+      case "Cheque": {
+        const chq = await prisma.cheque.findUnique({ where: { id: entityId } });
+        if (!chq) return await fail("Cheque no longer exists.");
+        if (chq.status !== "PENDING") {
+          return await fail(`Cannot undo cheque #${chq.number}: it is already ${chq.status.toLowerCase()}.`);
         }
-        await tx.creditNote.delete({ where: { id: cn.id } });
-      }, TX_OPTIONS);
-      await audit(
-        actor,
-        "MCP_UNDO_RETURN",
-        "CreditNote",
-        cn.id,
-        `[MCP UNDO] Reversed return #${cn.number} (${cn.customer.name}, ${formatPKR(total)})`
-      );
-      undoNote = `Return #${cn.number} removed; stock and refund reversed.`;
-      break;
+        const [invLinks, payLinks] = await Promise.all([
+          prisma.invoicePayment.count({ where: { chequeId: chq.id } }),
+          prisma.payment.count({ where: { chequeId: chq.id } }),
+        ]);
+        if (invLinks > 0 || payLinks > 0) {
+          return await fail(`Cannot undo cheque #${chq.number}: it is linked to a bill or payment.`);
+        }
+        await prisma.cheque.delete({ where: { id: chq.id } });
+        await audit(
+          actor,
+          "MCP_UNDO_CHEQUE",
+          "Cheque",
+          chq.id,
+          `[MCP UNDO] Deleted pending cheque #${chq.number} (${chq.bank}, ${formatPKR(chq.amountPaisa)})`
+        );
+        undoNote = `Pending cheque #${chq.number} deleted.`;
+        break;
+      }
+      case "Quotation": {
+        const q = await prisma.quotation.findUnique({ where: { id: entityId } });
+        if (!q) return await fail("Quotation no longer exists.");
+        if (q.status !== "OPEN") {
+          return await fail(`Cannot undo quotation Q-${q.number}: it is already ${q.status.toLowerCase()}.`);
+        }
+        await prisma.quotation.delete({ where: { id: q.id } });
+        await audit(actor, "MCP_UNDO_QUOTATION", "Quotation", q.id, `[MCP UNDO] Deleted open quotation Q-${q.number}`);
+        undoNote = `Open quotation Q-${q.number} deleted.`;
+        break;
+      }
+      case "PurchaseOrder": {
+        const po = await prisma.purchaseOrder.findUnique({ where: { id: entityId } });
+        if (!po) return await fail("Purchase order no longer exists.");
+        if (po.status !== "OPEN") {
+          return await fail(`Cannot undo PO-${po.number}: it is already ${po.status.toLowerCase()}.`);
+        }
+        await prisma.purchaseOrder.delete({ where: { id: po.id } });
+        await audit(actor, "MCP_UNDO_PO", "PurchaseOrder", po.id, `[MCP UNDO] Deleted open purchase order PO-${po.number}`);
+        undoNote = `Open purchase order PO-${po.number} deleted.`;
+        break;
+      }
+      case "CreditNote": {
+        const cn = await prisma.creditNote.findUnique({
+          where: { id: entityId },
+          include: {
+            items: true,
+            movements: { include: { product: { select: { name: true } } } },
+            customer: { select: { name: true } },
+          },
+        });
+        if (!cn) return await fail("Return / credit note no longer exists.");
+        const closed = await closedPeriodError(cn.date, `Return #${cn.number}`);
+        if (closed) return await fail(closed);
+
+        // Guard against negative stock if returned items were already sold/transferred
+        if (cn.movements.length > 0) {
+          const byLoc = new Map<string, string[]>();
+          for (const m of cn.movements) {
+            const arr = byLoc.get(m.locationId) ?? [];
+            arr.push(m.productId);
+            byLoc.set(m.locationId, arr);
+          }
+          for (const [locId, prodIds] of byLoc) {
+            const here = await getStockAtLocation(locId, prodIds);
+            for (const m of cn.movements.filter((x) => x.locationId === locId)) {
+              const avail = here.byColor.get(stockKey(m.productId, m.colorId)) ?? 0;
+              if (avail < m.qtyMilli) {
+                return await fail(
+                  `Cannot undo return #${cn.number}: ${m.product.name} returned stock was already sold or moved (only ${formatQtyUnit(avail, "pcs")} remaining at that location).`
+                );
+              }
+            }
+          }
+        }
+
+        const total = cn.items.reduce((s, it) => s + lineAmount(it.qtyMilli, it.ratePaisa), 0);
+        await prisma.$transaction(async (tx) => {
+          await tx.stockMovement.deleteMany({ where: { creditNoteId: cn.id } });
+          if (cn.refundMethod === "CASH_REFUND" && total > 0) {
+            await tx.moneyMovement.deleteMany({
+              where: {
+                type: "REFUND",
+                amountPaisa: -total,
+                note: `Refund on credit note #${cn.number}`,
+              },
+            });
+          }
+          await tx.creditNote.delete({ where: { id: cn.id } });
+        }, TX_OPTIONS);
+        await audit(
+          actor,
+          "MCP_UNDO_RETURN",
+          "CreditNote",
+          cn.id,
+          `[MCP UNDO] Reversed return #${cn.number} (${cn.customer.name}, ${formatPKR(total)})`
+        );
+        undoNote = `Return #${cn.number} removed; stock and refund reversed.`;
+        break;
+      }
+      case "StockTransfer": {
+        const tr = await prisma.stockTransfer.findUnique({
+          where: { id: entityId },
+          include: {
+            fromLocation: { select: { name: true } },
+            toLocation: { select: { id: true, name: true } },
+            movements: {
+              where: { qtyMilli: { gt: 0 } },
+              include: { product: { select: { name: true } } },
+            },
+          },
+        });
+        if (!tr) return await fail("Stock transfer no longer exists.");
+        const prodIds = [...new Set(tr.movements.map((m) => m.productId))];
+        if (prodIds.length > 0) {
+          const destStock = await getStockAtLocation(tr.toLocationId, prodIds);
+          for (const m of tr.movements) {
+            const avail = destStock.byColor.get(stockKey(m.productId, m.colorId)) ?? 0;
+            if (avail < m.qtyMilli) {
+              return await fail(
+                `Cannot undo transfer #${tr.number}: ${tr.toLocation.name} no longer has enough ${m.product.name} (${formatQtyUnit(avail, "pcs")} left).`
+              );
+            }
+          }
+        }
+        await prisma.$transaction(async (tx) => {
+          await tx.stockMovement.deleteMany({ where: { transferId: tr.id } });
+          await tx.stockTransfer.delete({ where: { id: tr.id } });
+        }, TX_OPTIONS);
+        await audit(
+          actor,
+          "MCP_UNDO_TRANSFER",
+          "StockTransfer",
+          tr.id,
+          `[MCP UNDO] Reversed transfer #${tr.number} (${tr.fromLocation.name} -> ${tr.toLocation.name})`
+        );
+        undoNote = `Transfer #${tr.number} reversed and stock restored to ${tr.fromLocation.name}.`;
+        break;
+      }
+      default:
+        return await fail(`Undo is not supported for ${entityType}.`);
     }
-    case "StockTransfer": {
-      const tr = await prisma.stockTransfer.findUnique({
-        where: { id: entityId },
-        include: { fromLocation: { select: { name: true } }, toLocation: { select: { name: true } } },
-      });
-      if (!tr) return { ok: false, error: "Stock transfer no longer exists." };
-      await prisma.$transaction(async (tx) => {
-        await tx.stockMovement.deleteMany({ where: { transferId: tr.id } });
-        await tx.stockTransfer.delete({ where: { id: tr.id } });
-      }, TX_OPTIONS);
-      await audit(
-        actor,
-        "MCP_UNDO_TRANSFER",
-        "StockTransfer",
-        tr.id,
-        `[MCP UNDO] Reversed transfer #${tr.number} (${tr.fromLocation.name} -> ${tr.toLocation.name})`
-      );
-      undoNote = `Transfer #${tr.number} reversed and stock restored to ${tr.fromLocation.name}.`;
-      break;
-    }
-    default:
-      return { ok: false, error: entityType === "InvoiceVoid" ? "A voided invoice cannot be automatically un-voided here." : `Undo is not supported for ${entityType}.` };
+  } catch (err) {
+    await releaseClaim();
+    throw err;
   }
 
-  await prisma.mcpIdempotency.update({
-    where: { id: row.id },
-    data: {
-      undoneAt: new Date(),
-      undoneBy: actor.username,
-      undoNote,
-    },
-  });
+  await prisma.mcpIdempotency
+    .update({
+      where: { id: row.id },
+      data: { undoNote },
+    })
+    .catch(() => {});
 
   return { ok: true, note: undoNote };
 }
@@ -344,7 +455,7 @@ export async function undoMcpAction(actionId: string, actor: UndoActor): Promise
 /**
  * Undo ALL undoable MCP write actions for a given day range in reverse chronological
  * order (newest first) so dependent records (e.g., invoice -> quotation, purchase -> PO)
- * unwind cleanly.
+ * unwind cleanly. Non-undoable actions (like InvoiceVoid, StockAdjustment) are skipped.
  */
 export async function undoAllMcpActionsInRange(
   from: Date,
@@ -365,6 +476,12 @@ export async function undoAllMcpActionsInRange(
   const errors: string[] = [];
 
   for (const row of rows) {
+    const inferred = inferEntityFromResponse(row.toolName, row.responseJson);
+    const entityType = row.entityType ?? inferred.entityType;
+    const entityId = row.entityId ?? inferred.entityId;
+    if (!entityType || !entityId || !isUndoableEntityType(entityType)) {
+      continue;
+    }
     if (!isWithinUndoWindow(row.createdAt)) {
       failedCount++;
       errors.push(`${toolLabel(row.toolName)}: older than 24-hour undo window`);

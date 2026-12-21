@@ -14,6 +14,7 @@ import {
 } from "@/components/ui";
 import {
   inferEntityFromResponse,
+  isUndoableEntityType,
   isWithinUndoWindow,
   resolveEntityLink,
   toolLabel,
@@ -99,6 +100,7 @@ export default async function AiActivityPage({
       row.status === "COMPLETED" &&
       !row.undoneAt &&
       Boolean(entityType && entityId) &&
+      isUndoableEntityType(entityType) &&
       isWithinUndoWindow(row.createdAt);
     return {
       ...row,

@@ -26,6 +26,7 @@ import { createSupplier } from "@/app/(app)/suppliers/actions";
 import { createProduct } from "@/app/(app)/products/actions";
 import { saveQuotation } from "@/app/(app)/quotations/actions";
 import { createInvoice, voidInvoice } from "@/app/(app)/billing/actions";
+import { voidBlocker } from "@/lib/billing-effects";
 import { docTotal, lineTotal, PAYMENTS_WITH_CHEQUE, sumPaid } from "@/lib/receivables";
 import { createPurchase } from "@/app/(app)/purchases/actions";
 import { savePurchaseOrder } from "@/app/(app)/purchase-orders/actions";
@@ -1877,6 +1878,10 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           if (invoice.status === "VOIDED") {
             throw new McpToolError(`Bill #${invoice.number} is already voided.`);
           }
+          const blocked = await voidBlocker(prisma, invoice.id);
+          if (blocked) throw new McpToolError(blocked);
+          const closed = await closedPeriodError(invoice.date, `Bill #${invoice.number}`);
+          if (closed) throw new McpToolError(closed);
 
           const totalPaisa = docTotal(invoice);
           const paidPaisa = sumPaid(invoice.payments);

@@ -62,6 +62,9 @@ const { getAccountBalances } = await import("../src/lib/money-accounts");
 const { getSupplierBalance, getSupplierBalances } = await import("../src/lib/suppliers");
 const { buildStatement } = await import("../src/lib/statement");
 const { lineAmount } = await import("../src/lib/qty");
+const { runWithMcpActor } = await import("../src/lib/mcp/context");
+const { undoAllMcpActionsInRange, undoMcpAction } = await import("../src/lib/mcp/undo");
+const { buildPreviewUrl, verifyPreviewToken } = await import("../src/lib/mcp/preview-card");
 
 let passed = 0;
 let failed = 0;
@@ -688,11 +691,11 @@ try {
   // ── Invariant 3: Read-only tools & write previews never write ───────────
   const needReadSuite = !ONLY || ONLY === "inv3" || ONLY === "inv5" || ONLY === "inv7";
   if (needReadSuite) {
-    console.log("\n[Invariant 3] All 21 read-only tools + 13 write previews execute with ZERO DB writes");
+    console.log("\n[Invariant 3] All 30 read-only tools + write previews execute with ZERO DB writes");
 
     const ownerToolsRes = await listTools(ownerTok.accessToken);
     assert(ownerToolsRes.status === 200, "Owner read-only tools/list returns 200");
-    assert(ownerToolsRes.tools.length === 21, "Read-only token sees strictly 21 read-only tools", `got ${ownerToolsRes.tools.length}`);
+    assert(ownerToolsRes.tools.length === 30, "Read-only token sees strictly 30 read-only tools", `got ${ownerToolsRes.tools.length}`);
     for (const t of ownerToolsRes.tools) {
       assert(
         t.annotations?.readOnlyHint === true && t.annotations?.destructiveHint === false,
@@ -716,6 +719,15 @@ try {
       "create_supplier",
       "create_product",
       "void_invoice",
+      "set_cheque_status",
+      "adjust_stock",
+      "cash_bank_transfer",
+      "add_money_account",
+      "void_purchase",
+      "void_expense",
+      "reverse_customer_payment",
+      "create_category",
+      "edit_product",
     ]) {
       const wr = await callTool(ownerTok.accessToken, writeName, {});
       assert(wr.isError || Boolean(wr.rpcError), `Read-only token refused on ${writeName}`);
@@ -731,6 +743,10 @@ try {
     });
     const sampleSupplier = await prisma.supplier.findFirstOrThrow({ where: { active: true }, orderBy: { name: "asc" } });
     const sampleInvoice = await prisma.invoice.findFirstOrThrow({ where: { status: "ACTIVE" }, orderBy: { number: "desc" } });
+    const samplePurchase = await prisma.purchase.findFirstOrThrow({ where: { status: "ACTIVE" }, orderBy: { number: "desc" } });
+    const sampleQuotation = await prisma.quotation.findFirst({ orderBy: { number: "desc" } });
+    const samplePO = await prisma.purchaseOrder.findFirst({ orderBy: { number: "desc" } });
+    const sampleTransfer = await prisma.stockTransfer.findFirst({ orderBy: { number: "desc" } });
 
     const beforeSnap = await snapshotAllTables();
 
@@ -756,6 +772,15 @@ try {
       { name: "list_expenses", args: { limit: 10 } },
       { name: "list_quotations", args: { limit: 10 } },
       { name: "list_purchase_orders", args: { limit: 10 } },
+      { name: "list_purchases", args: { limit: 10 } },
+      { name: "get_purchase_detail", args: { purchaseId: samplePurchase.id } },
+      { name: "list_returns", args: { limit: 10 } },
+      { name: "list_transfers", args: { limit: 10 } },
+      ...(sampleTransfer ? [{ name: "get_transfer_detail", args: { transferId: sampleTransfer.id } }] : []),
+      ...(sampleQuotation ? [{ name: "get_quotation_detail", args: { quotationId: sampleQuotation.id } }] : []),
+      ...(samplePO ? [{ name: "get_purchase_order_detail", args: { purchaseOrderId: samplePO.id } }] : []),
+      { name: "list_ai_activity", args: { limit: 10 } },
+      { name: "list_audit_log", args: { limit: 10 } },
     ];
 
     const repliesByTool = new Map<string, ToolCallOutcome>();
@@ -971,9 +996,14 @@ try {
     console.log("\n[Invariant 4] Phase 2A + 2B Write Tools via App Server Actions + Double-Call Idempotency");
 
     const ownerWriteTools = await listTools(ownerWriteTok.accessToken);
-    assert(ownerWriteTools.tools.length === 34, "Owner mcp:read+write token sees all 34 tools (21 read + 13 Phase 2A/2B writes)", `got ${ownerWriteTools.tools.length}`);
+    assert(ownerWriteTools.tools.length === 61, "Owner mcp:read+write token sees all 61 tools (30 read + 31 writes)", `got ${ownerWriteTools.tools.length}`);
+    const expectedDestructive = new Set(["void_invoice", "void_purchase", "void_expense", "reverse_customer_payment"]);
     for (const t of ownerWriteTools.tools) {
-      assert(t.annotations?.destructiveHint === false, `Tool ${t.name} has destructiveHint=false`);
+      const wantDestructive = expectedDestructive.has(t.name);
+      assert(
+        Boolean(t.annotations?.destructiveHint) === wantDestructive,
+        `Tool ${t.name} has destructiveHint=${wantDestructive}`
+      );
     }
 
     // Staff with mcp:write scope still restricted strictly by app permissions + owner-only guards!
@@ -1595,7 +1625,146 @@ try {
           items: [{ productId: coloredProd.id, qty: 1, unitCostRs: 100 }],
         });
         assert(purNoColor.isError, "Colored product without colorId refused on create_purchase");
+
+        // Partial update via edit_product MUST preserve existing colors when colorIds is omitted!
+        const beforeColorCount = await prisma.productColor.count({ where: { productId: coloredProd.id } });
+        const editKeepColors = await callTool(ownerWriteTok.accessToken, "edit_product", {
+          productId: coloredProd.id,
+          minStock: coloredProd.minStockMilli / 1000,
+        });
+        assert(!editKeepColors.isError, "edit_product omitting colorIds succeeds without wiping colors", editKeepColors.rawText);
+        const afterColorCount = await prisma.productColor.count({ where: { productId: coloredProd.id } });
+        assert(afterColorCount === beforeColorCount, "edit_product preserves existing product colors when colorIds omitted");
       }
+
+      // 4n. Full-flow Batch 1/3 + void_invoice + preview-card HMAC + 24h Undo + double-undo race!
+      // Preview-card HMAC verification & tampering check
+      const signedUrl = buildPreviewUrl(BASE_URL, {
+        kind: "INVOICE",
+        title: "Test Invoice",
+        fields: [{ label: "Method", value: "CASH" }],
+        mode: "preview",
+      });
+      const parsedPreviewUrl = new URL(signedUrl);
+      const pParam = parsedPreviewUrl.searchParams.get("p") ?? "";
+      const sParam = parsedPreviewUrl.searchParams.get("s") ?? "";
+      assert(verifyPreviewToken(pParam, sParam) !== null, "preview-card HMAC token verifies cleanly");
+      assert(verifyPreviewToken(pParam, sParam + "tamper") === null, "preview-card rejects tampered HMAC signature");
+
+      // Cash <-> Bank transfer
+      const trMoney1 = await callTool(ownerWriteTok.accessToken, "cash_bank_transfer", {
+        mode: "commit",
+        idempotencyKey: `verify-cbtr-${runId}`,
+        fromAccountId: cashAcct.id,
+        toAccountId: bankAcct.id,
+        amountRs: 100,
+      });
+      assert(!trMoney1.isError, "cash_bank_transfer commits cleanly", trMoney1.rawText);
+
+      // Adjust stock (+2 then -2)
+      const adj1 = await callTool(ownerWriteTok.accessToken, "adjust_stock", {
+        mode: "commit",
+        idempotencyKey: `verify-adj-${runId}`,
+        productId: sampleProduct.id,
+        locationId: shopLoc.id,
+        kind: "ADJUST",
+        qty: 2,
+        reason: `MCP adjust ${runId}`,
+      });
+      assert(!adj1.isError, "adjust_stock commits cleanly", adj1.rawText);
+
+      // Clear the standalone cheque CHQ-${runId} via set_cheque_status
+      const chqRow = await prisma.cheque.findFirstOrThrow({ where: { number: `CHQ-${runId}` } });
+      const chqClear = await callTool(ownerWriteTok.accessToken, "set_cheque_status", {
+        mode: "commit",
+        idempotencyKey: `verify-chqclr-${runId}`,
+        chequeId: chqRow.id,
+        status: "CLEARED",
+        accountId: bankAcct.id,
+      });
+      assert(!chqClear.isError, "set_cheque_status CLEARED commits cleanly", chqClear.rawText);
+
+      // Void an MCP-created invoice via void_invoice (with preview + replay)
+      const voidInvPreview = await callTool(ownerWriteTok.accessToken, "void_invoice", {
+        mode: "preview",
+        invoiceId: createdInvoiceId,
+        reason: `MCP void ${runId}`,
+      });
+      // createdInvoiceId has a return (ret1), so voidBlocker MUST refuse even in preview!
+      assert(voidInvPreview.isError, "void_invoice preview refuses bill that has a return (voidBlocker)");
+
+      // Make a clean standalone invoice and void it via void_invoice!
+      const cleanInv = await callTool(ownerWriteTok.accessToken, "create_invoice", {
+        mode: "commit",
+        idempotencyKey: `verify-cleaninv-${runId}`,
+        customerId: sampleCustomer.id,
+        locationId: shopLoc.id,
+        notes: `MCP cleaninv ${runId}`,
+        items: [{ description: `Voidable item ${runId}`, qty: 1, rateRs: 200 }],
+      });
+      assert(!cleanInv.isError, "Standalone clean invoice created for void_invoice test", cleanInv.rawText);
+      const cleanInvId = (cleanInv.parsed as { invoiceId: string }).invoiceId;
+      const voidCleanPrev = await callTool(ownerWriteTok.accessToken, "void_invoice", {
+        mode: "preview",
+        invoiceId: cleanInvId,
+        reason: `MCP void ${runId}`,
+      });
+      assert(!voidCleanPrev.isError && Boolean((voidCleanPrev.parsed as { verificationUrl?: string }).verificationUrl), "void_invoice preview returns verificationUrl");
+      const voidClean1 = await callTool(ownerWriteTok.accessToken, "void_invoice", {
+        mode: "commit",
+        idempotencyKey: `verify-voidclean-${runId}`,
+        invoiceId: cleanInvId,
+        reason: `MCP void ${runId}`,
+      });
+      assert(!voidClean1.isError && (voidClean1.parsed as { status?: string }).status === "VOIDED", "void_invoice commit succeeds", voidClean1.rawText);
+      const voidClean2 = await callTool(ownerWriteTok.accessToken, "void_invoice", {
+        mode: "commit",
+        idempotencyKey: `verify-voidclean-${runId}`,
+        invoiceId: cleanInvId,
+        reason: `MCP void ${runId}`,
+      });
+      assert(!voidClean2.isError && (voidClean2.parsed as { idempotentReplay?: boolean }).idempotentReplay === true, "void_invoice double-call replays cleanly");
+
+      // Single-action 24h Undo + concurrent double-undo race check on a fresh quotation!
+      const qUndoTarget = await callTool(ownerWriteTok.accessToken, "create_quotation", {
+        mode: "commit",
+        idempotencyKey: `verify-quote-undo-${runId}`,
+        customerId: sampleCustomer.id,
+        notes: `MCP undo quote ${runId}`,
+        items: [{ description: "Undo test item", qty: 1, rateRs: 100 }],
+      });
+      assert(!qUndoTarget.isError, "Quotation created for 24h undo test");
+      const qIdempRow = await prisma.mcpIdempotency.findUniqueOrThrow({
+        where: { userId_toolName_key: { userId: owner.id, toolName: "create_quotation", key: `verify-quote-undo-${runId}` } },
+      });
+      const undoActor = {
+        id: owner.id,
+        username: owner.username,
+        name: owner.name,
+        role: owner.role,
+        access: { role: owner.role, permissions: [] },
+        scope: "mcp:read mcp:write",
+      };
+      const [uA, uB] = await Promise.all([
+        runWithMcpActor(undoActor, () => undoMcpAction(qIdempRow.id, { id: owner.id, username: owner.username })),
+        runWithMcpActor(undoActor, () => undoMcpAction(qIdempRow.id, { id: owner.id, username: owner.username })),
+      ]);
+      assert([uA.ok, uB.ok].filter(Boolean).length === 1, "Concurrent double-undo succeeds AT MOST ONCE");
+
+      // Unauthenticated /ai-activity & /ai-activity/preview MUST redirect to /login
+      const aiActUnauth = await fetch(`${BASE_URL}/ai-activity`, { redirect: "manual" });
+      assert(aiActUnauth.status >= 300 && aiActUnauth.status < 400, "Unauthenticated /ai-activity redirects to login");
+      const aiPrevUnauth = await fetch(`${BASE_URL}/ai-activity/preview?p=${encodeURIComponent(pParam)}&s=${encodeURIComponent(sParam)}`, { redirect: "manual" });
+      assert(aiPrevUnauth.status >= 300 && aiPrevUnauth.status < 400, "Unauthenticated /ai-activity/preview redirects to login");
+
+      // Full-day Undo (undoAllMcpActionsInRange) skips non-undoable rows like InvoiceVoid/ChequeStatus cleanly
+      const dayUndoRes = await runWithMcpActor(undoActor, () =>
+        undoAllMcpActionsInRange(beforeWriteTime, new Date(Date.now() + 60_000), {
+          id: owner.id,
+          username: owner.username,
+        })
+      );
+      assert(dayUndoRes.undoneCount >= 1, `Full-day undo reversed ${dayUndoRes.undoneCount} AI actions newest-first`);
     } finally {
       // Restore scratch DB to exact pre-test state (Phase 2A + Phase 2B test records)
       await prisma.stockMovement.deleteMany({ where: { createdAt: { gte: beforeWriteTime } } });
