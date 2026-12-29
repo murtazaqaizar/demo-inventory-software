@@ -17,6 +17,7 @@ import { audit } from "@/lib/audit";
 import { can } from "@/lib/permissions";
 import { closedPeriodError } from "@/lib/period";
 import { cashSaleError, editLockError, sameMoney, shortStockError } from "@/lib/bill-rules";
+import { checkWebsiteRef } from "@/lib/website/bill-ref";
 import {
   voidBlocker,
   editBlocker,
@@ -52,6 +53,7 @@ export type InvoiceResult =
       belowCost?: string[];
       shortStock?: ShortStock[];
       creditWarning?: string;
+      websiteWarning?: string;
     };
 
 // Quantities on the stock check are thousandths of the product's unit.
@@ -96,6 +98,9 @@ const invoiceSchema = z.object({
   confirmBelowCost: z.boolean().default(false),
   confirmShortStock: z.boolean().default(false),
   confirmOverLimit: z.boolean().default(false),
+  confirmWebsite: z.boolean().default(false),
+  // The website order this bill is for. Left out = the form didn't offer it.
+  websiteRef: z.string().max(40, "That is not a website order number.").optional(),
   // Split payments (improvement 6). Anything not covered here becomes udhaar.
   payments: z.array(paymentSchema).default([]),
   items: z.array(itemSchema).min(1, "Add at least one line"),
@@ -233,6 +238,9 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
       const blocked = (await voidBlocker(prisma, replaced.id)) ?? (await closedPeriodError(replaced.date, `Bill #${replaced.number}`));
       if (blocked) return { ok: false, error: blocked };
     }
+    // A re-issue keeps the website order of the bill it replaces.
+    const website = await checkWebsiteRef(d.websiteRef, user.access, replaced, d.confirmWebsite);
+    if (!("ref" in website)) return { ok: false, ...website };
 
     // --- Below-cost warning (feature 15), checked server-side so staff never see cost
     if (!d.confirmBelowCost) {
@@ -293,6 +301,7 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
           method: primaryMethod,
           notes: d.notes || null,
           createdById: user.id,
+          websiteRef: website.ref,
           ...(billDate ? { date: billDate } : {}),
           isOld: d.isOld,
           oldBillNo: d.isOld ? d.oldBillNo || null : null,
@@ -364,6 +373,14 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
         d.confirmShortStock ? ` — sold past stock: ${d.shortStockReason}` : ""
       }`
     );
+    if (replaced?.websiteRef) {
+      await audit({ id: user.id, username: user.username }, "ONLINE_BILL_VOID", "WebsiteOrder", replaced.websiteRef, `Bill #${replaced.number} voided — re-issued as bill #${result.number}`);
+      revalidatePath("/online-orders", "layout");
+    }
+    if (website.ref) {
+      await audit({ id: user.id, username: user.username }, "ONLINE_LINK", "WebsiteOrder", website.ref, `Bill #${result.number} made for website order ${website.ref}`);
+      revalidatePath("/online-orders", "layout");
+    }
 
     revalidatePath("/billing");
     if (quotation || replaced?.quotation) revalidatePath("/quotations");
@@ -405,6 +422,8 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     // re-issuing (void + new bill) or with a return.
     const locked = editLockError(old);
     if (locked) return { ok: false, error: locked };
+    const website = await checkWebsiteRef(d.websiteRef, user.access, old, d.confirmWebsite);
+    if (!("ref" in website)) return { ok: false, ...website };
 
     const built = await buildLines(d.items);
     if ("error" in built) return { ok: false, error: built.error };
@@ -504,6 +523,7 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
           customerId: d.customerId,
           method: primaryMethod,
           notes: d.notes || null,
+          websiteRef: website.ref,
           date: newDate,
           isOld: d.isOld,
           oldBillNo: d.isOld ? d.oldBillNo || null : null,
@@ -545,6 +565,17 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
         d.recordOnly ? " (record only)" : ""
       }${d.confirmShortStock ? ` — sold past stock: ${d.shortStockReason}` : ""}`
     );
+    // The website order's own history: its bill changed, or was linked or unlinked.
+    const actor = { id: user.id, username: user.username };
+    if (old.websiteRef && old.websiteRef !== website.ref) {
+      await audit(actor, "ONLINE_UNLINK", "WebsiteOrder", old.websiteRef, `Bill #${old.number} unlinked from website order ${old.websiteRef}`);
+    }
+    if (website.ref && old.websiteRef !== website.ref) {
+      await audit(actor, "ONLINE_LINK", "WebsiteOrder", website.ref, `Bill #${old.number} linked to website order ${website.ref}`);
+    } else if (website.ref) {
+      await audit(actor, "ONLINE_BILL_EDIT", "WebsiteOrder", website.ref, `Bill #${old.number} edited — now ${formatPKR(newTotal)}`);
+    }
+    revalidatePath("/online-orders", "layout");
 
     revalidatePath("/billing");
     revalidatePath("/products");
@@ -586,6 +617,10 @@ export async function voidInvoice(formData: FormData): Promise<{ ok: boolean; er
       invoiceId,
       `Voided bill #${result.number} (${result.customerName}) — ${reason}`
     );
+    if (result.websiteRef) {
+      await audit({ id: user.id, username: user.username }, "ONLINE_BILL_VOID", "WebsiteOrder", result.websiteRef, `Bill #${result.number} voided — ${reason}`);
+      revalidatePath("/online-orders", "layout");
+    }
 
     revalidatePath("/billing");
     revalidatePath("/products");

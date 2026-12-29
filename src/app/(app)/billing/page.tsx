@@ -51,6 +51,7 @@ export default async function BillingPage({
       { customer: { name: { contains: sp.q, mode: "insensitive" } } },
       // An old bill can be found by the number on its paper copy.
       { oldBillNo: { contains: sp.q.trim(), mode: "insensitive" } },
+      { websiteRef: { contains: sp.q.trim(), mode: "insensitive" } },
       ...(isNaN(asNumber) ? [] : [{ number: asNumber }]),
     ];
   }
@@ -214,6 +215,11 @@ export default async function BillingPage({
                               {inv.isOld && (
                                 <span className="ml-2 font-sans">
                                   <Badge tone="neutral">OLD{inv.oldBillNo ? ` ${inv.oldBillNo}` : ""}</Badge>
+                                </span>
+                              )}
+                              {inv.websiteRef && (
+                                <span className="ml-2 font-sans">
+                                  <Badge tone="neutral">{inv.websiteRef}</Badge>
                                 </span>
                               )}
                             </td>

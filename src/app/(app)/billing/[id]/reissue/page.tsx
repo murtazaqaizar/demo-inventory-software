@@ -46,6 +46,7 @@ export default async function ReissueBillPage({ params }: { params: Promise<{ id
         canOldBill={canOldBill}
         isOwner={user.role === "OWNER"}
         accounts={await getAccountOptions()}
+        canWebsite={can(user.access, "onlineTally")}
         reissue={{ invoiceId: invoice.id, number: invoice.number }}
         seed={{
           customerId: invoice.customerId,
@@ -71,6 +72,7 @@ export default async function ReissueBillPage({ params }: { params: Promise<{ id
           oldBillNo: invoice.oldBillNo ?? undefined,
           recordOnly: invoice.status === "RECORD",
           discountRs: invoice.discountPaisa / 100,
+          websiteRef: invoice.websiteRef ?? undefined,
         }}
       />
     </div>

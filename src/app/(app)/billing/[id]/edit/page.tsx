@@ -52,6 +52,7 @@ export default async function EditBillPage({
         canOldBill={canOldBill}
         isOwner={user.role === "OWNER"}
         accounts={await getAccountOptions()}
+        canWebsite={can(user.access, "onlineTally")}
         edit={{
           invoiceId: invoice.id,
           number: invoice.number,
@@ -76,6 +77,7 @@ export default async function EditBillPage({
           oldBillNo: invoice.oldBillNo ?? undefined,
           recordOnly: invoice.status === "RECORD",
           discountRs: invoice.discountPaisa / 100,
+          websiteRef: invoice.websiteRef ?? undefined,
         }}
       />
     </div>

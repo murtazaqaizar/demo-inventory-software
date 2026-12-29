@@ -14,10 +14,13 @@ export function TopNav({
   groups,
   user,
   signOutAction,
+  counts = {},
 }: {
   groups: { section: Section; items: NavItem[] }[];
   user: { name?: string | null; role: string };
   signOutAction: () => Promise<void>;
+  /** Work waiting on a page, by its address: shown beside its name. */
+  counts?: Record<string, number>;
 }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -58,6 +61,7 @@ export function TopNav({
                 }`}
               >
                 {g.section}
+                {!on && <Count n={g.items.reduce((s, i) => s + (counts[i.href] ?? 0), 0)} />}
               </Link>
             );
           })}
@@ -107,6 +111,7 @@ export function TopNav({
                 }`}
               >
                 {item.label}
+                <Count n={counts[item.href] ?? 0} />
               </Link>
             );
           })}
@@ -135,6 +140,7 @@ export function TopNav({
                     }`}
                   >
                     {item.label}
+                    <Count n={counts[item.href] ?? 0} />
                   </Link>
                 );
               })}
@@ -154,5 +160,15 @@ export function TopNav({
         </div>
       )}
     </header>
+  );
+}
+
+function Count({ n }: { n: number }) {
+  if (!n) return null;
+  return (
+    <span className="ml-1.5 inline-block min-w-5 rounded-full bg-warn-soft px-1.5 text-center font-mono text-[12px] font-semibold text-warn">
+      {n > 99 ? "99+" : n}
+      <span className="sr-only"> waiting</span>
+    </span>
   );
 }

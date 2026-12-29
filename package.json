@@ -36,6 +36,7 @@
     "verify:billing": "tsx scripts/verify-billing.mts",
     "verify:letterhead": "tsx scripts/verify-letterhead.mts",
     "letterhead:set": "tsx scripts/set-letterhead.mts",
+    "verify:online-orders": "tsx scripts/verify-online-orders.mts",
     "verify:expenses": "tsx scripts/verify-expenses.mts",
     "verify:void-ledger": "tsx scripts/verify-void-ledger.mts",
     "verify:ledger": "tsx scripts/verify-ledger.mts",

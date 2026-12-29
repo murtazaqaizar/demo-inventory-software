@@ -20,6 +20,7 @@ export type NavItem = {
 export const NAV_ITEMS: NavItem[] = [
   { href: "/", label: "Dashboard", section: "Sell", access: null },
   { href: "/billing", label: "Billing", section: "Sell", access: "billing" },
+  { href: "/online-orders", label: "Online Orders", section: "Sell", access: "onlineOrders" },
   { href: "/quotations", label: "Quotations", section: "Sell", access: "quotations" },
   { href: "/returns", label: "Returns", section: "Sell", access: "returns" },
   { href: "/purchase-orders", label: "Purchase Orders", section: "Sell", access: "purchaseOrders" },

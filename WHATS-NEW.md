@@ -36,6 +36,31 @@ deliberately not carried over — it is a different shop's history.
   and who it was paid to. **Personal / taken out for myself** records the owner's own money on the
   same page, kept out of business expenses and profit.
 
+## Online Orders from the website (2026-12-27)
+
+- New **Online Orders** page under Sell. It lists the orders placed on the website and says,
+  for each one, whether it has a bill here: **Not entered**, **Entered**, **Entered, different**
+  or **Not needed**. The menu shows how many are not entered yet.
+- New orders arrive by themselves while the software is open, with a line at the top when one
+  comes in. **Refresh** reads the website at once.
+- **Make the bill** opens a new bill filled in from the order. Check it and save as usual. An
+  order never makes a bill or changes stock by itself.
+- **Conflicts** shows what does not agree: different total, items, quantity or price, an order
+  cancelled on the website that still has a bill, a voided bill, two bills for one order, goods
+  sent without a bill, and not enough stock. A difference can be accepted with a reason.
+- Bills have a new **Website order no.** box, and the billing search finds it. An order can also
+  be linked to a bill that was already made.
+- **Daily tally** compares the website and the software day by day, with cash still to come from
+  couriers and online sales next to counter sales. **Products and stock** shows website products
+  matched to ours, and where price or stock differs. The list can be saved as a CSV file.
+- **Setting up:** on the website, go to Settings, Shop software, and make a key. Here, go to
+  Online Orders, Connection, and paste the website address and the key.
+- **Users** has three new ticks for this. They are off for existing staff logins until ticked.
+- The connection only reads. It never changes anything on the website.
+- If the website key was made with **Hide customer details**, orders show as "Customer 3959" with
+  no name, phone, address or note, and bills made from them start as a Cash Sale.
+- **Installing:** run the database migration `32_online_orders` before putting the new code live.
+
 ## Line amounts and a discount on the bill (2026-12-12)
 
 - The bill form now shows each line's **Amount** (Qty × Rate) as you type.

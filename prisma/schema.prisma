@@ -57,6 +57,7 @@ model AuditLog {
 
   @@index([createdAt])
   @@index([action])
+  @@index([entity, entityId])
 }
 
 // ---------------------------------------------------------------------------
@@ -102,6 +103,7 @@ model Product {
   // products added by hand (and those imported before undo existed).
   importId        String?
   productImport   ProductImport? @relation(fields: [importId], references: [id], onDelete: SetNull)
+  websiteProducts WebsiteProduct[] // the website products staff matched to this one
 
   @@index([name])
   @@index([categoryId])
@@ -517,6 +519,10 @@ model Invoice {
   // Which Excel import of old bills made this bill, so that import can be undone.
   importId    String?
   billImport  BillImport? @relation(fields: [importId], references: [id], onDelete: SetNull)
+  // The website order this bill is for, e.g. "ABS-2026-1234". The number itself is
+  // the link: no foreign key, because the bill may be typed before the order has
+  // arrived, and a wrong number must still be findable (see src/lib/website).
+  websiteRef  String?
   createdById String?
   createdAt   DateTime      @default(now())
 
@@ -534,6 +540,7 @@ model Invoice {
   @@index([status, date])
   @@index([customerId, status])
   @@index([importId])
+  @@index([websiteRef])
 }
 
 // Money actually received against a bill at billing time. Multiple rows = split payment
@@ -1101,4 +1108,88 @@ model McpIdempotency {
   @@unique([userId, toolName, key])
   @@index([createdAt])
   @@index([entityType, entityId])
+}
+
+// ---------------------------------------------------------------------------
+// Website orders (client request 2026-12-27). READ-ONLY COPIES of what the website
+// says, so staff can tally them with bills. Nothing here moves stock or money, and
+// nothing is ever sent to the website. See src/lib/website.
+// ---------------------------------------------------------------------------
+
+// How to reach the website. One row, id "default".
+model WebsiteConnection {
+  id              String    @id @default("default")
+  url             String    @default("") // origin only, e.g. https://example.com
+  key             String    @default("") // only reads orders; never shown again after saving
+  enabled         Boolean   @default(false)
+  startDate       DateTime? // orders placed before this are ignored
+  stockLocationId String? // which location's stock the website sells; null = all
+  // Where the next read starts: the last change already copied.
+  cursorAt        DateTime?
+  cursorId        String    @default("")
+  lastTryAt       DateTime?
+  lastOkAt        DateTime?
+  lastError       String?
+  productsAt      DateTime? // last full copy of the product list
+  updatedAt       DateTime  @updatedAt
+}
+
+model WebsiteSyncError {
+  id      String   @id @default(cuid())
+  at      DateTime @default(now())
+  message String
+
+  @@index([at])
+}
+
+model WebsiteOrder {
+  id               String   @id @default(cuid())
+  ref              String   @unique // ABS-2026-1234; copying an order twice updates this row
+  status           String // PENDING, CONFIRMED, READY, DISPATCHED, COMPLETED, CANCELLED
+  fulfilment       String // DELIVERY, PICKUP
+  payment          String // COD, BANK, PAY_AT_PICKUP
+  customerName     String
+  customerPhone    String
+  city             String
+  address          String
+  note             String   @default("")
+  subtotalPaisa    Int
+  shippingPaisa    Int
+  totalPaisa       Int
+  items            Json // OrderItem[] in src/lib/website/tally.ts
+  slips            Json // Slip[] (the website's DC slips)
+  placedAt         DateTime
+  websiteUpdatedAt DateTime
+  firstSeenAt      DateTime @default(now())
+
+  // Staff decisions, made here.
+  closedReason   String? // "not needed in the software", and why
+  closedBy       String?
+  closedAt       DateTime?
+  acceptedMark   String? // the exact differences the owner accepted; any new one reopens it
+  acceptedReason String?
+  acceptedBy     String?
+  acceptedAt     DateTime?
+  tallyNote      String    @default("")
+
+  @@index([placedAt])
+  @@index([customerPhone])
+}
+
+// The website's product list, and which of our products each one is.
+model WebsiteProduct {
+  code       String    @id
+  brand      String
+  model      String
+  name       String
+  pricePaisa Int? // null = price on request
+  stockQty   Int
+  isOnline   Boolean
+  seenAt     DateTime
+  productId  String?
+  product    Product?  @relation(fields: [productId], references: [id], onDelete: SetNull)
+  matchedBy  String?
+  matchedAt  DateTime?
+
+  @@index([productId])
 }

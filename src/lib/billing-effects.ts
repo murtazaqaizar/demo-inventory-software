@@ -331,7 +331,7 @@ export async function voidInvoiceTx(
   tx: Tx,
   invoiceId: string,
   by: { userId: string | null; reason: string }
-): Promise<{ ok: true; number: number; customerName: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; number: number; customerName: string; websiteRef: string | null } | { ok: false; error: string }> {
   const invoice = await tx.invoice.findUnique({
     where: { id: invoiceId },
     include: { items: true, payments: true, customer: true, quotation: { select: { id: true } } },
@@ -365,7 +365,7 @@ export async function voidInvoiceTx(
       data: { status: "OPEN", invoiceId: null, closedAt: null },
     });
   }
-  return { ok: true, number: invoice.number, customerName: invoice.customer.name };
+  return { ok: true, number: invoice.number, customerName: invoice.customer.name, websiteRef: invoice.websiteRef };
 }
 
 // Stock coming back in when a bill is voided — reversing rows rather than

@@ -22,6 +22,8 @@ import { productLabel } from "@/lib/product-label";
 import { SHOP_LOCATION_ID, locStockKey, type LocationRef } from "@/lib/locations";
 import { PIECE, PIECE_UNIT_ID, formatQtyUnit, fromMilli, lineAmount, qtyStep, toMilli, type Unit, type UnitOption } from "@/lib/qty";
 
+// Warnings the person has seen and said yes to.
+type Ack = { belowCost?: boolean; shortStock?: boolean; overLimit?: boolean; website?: boolean };
 type CustomerOpt = { id: string; name: string; isCash: boolean };
 // A "stock" line sells a product, in that product's unit. A "custom" line is free
 // text for goods bought from outside for this customer: it has its own unit and an
@@ -73,6 +75,7 @@ export type BillSeed = {
   oldBillNo?: string;
   recordOnly?: boolean; // counts in no balance or report
   discountRs?: number; // whole-bill discount in rupees, e.g. 100
+  websiteRef?: string; // the website order it is for
 };
 
 export type BillEdit = BillSeed & { invoiceId: string; number: number };
@@ -94,6 +97,8 @@ export function BillingBuilder({
   reissue,
   isOwner = false,
   accounts = [],
+  canWebsite = false,
+  fromWebsite,
 }: {
   /** Cash / Bank / wallet accounts in use, for "Into" on each payment (client request 2026-12-18). */
   accounts?: AccountOption[];
@@ -121,6 +126,9 @@ export function BillingBuilder({
   reissue?: { invoiceId: string; number: number }; // this new bill replaces (voids) that one
   // Only the owner may sell past stock (with a reason); staff see the split option only.
   isOwner?: boolean;
+  /** May link bills to website orders: shows the "Website order no." field. */
+  canWebsite?: boolean;
+  fromWebsite?: { ref: string }; // this bill was started from a website order
 }) {
   const isQuote = mode === "quote";
   const init = edit ?? seed;
@@ -130,6 +138,9 @@ export function BillingBuilder({
   const [belowCost, setBelowCost] = useState<string[] | null>(null);
   const [shortStock, setShortStock] = useState<ShortStock[] | null>(null);
   const [creditWarning, setCreditWarning] = useState<string | null>(null);
+  const [websiteWarning, setWebsiteWarning] = useState<string | null>(null);
+  const [websiteRef, setWebsiteRef] = useState(init?.websiteRef ?? "");
+  const offerWebsite = !isQuote && canWebsite;
 
   const [customerId, setCustomerId] = useState(
     init?.customerId ?? customers.find((c) => c.isCash)?.id ?? ""
@@ -279,9 +290,10 @@ export function BillingBuilder({
     setBelowCost(null);
     setShortStock(null);
     setCreditWarning(null);
+    setWebsiteWarning(null);
   }
 
-  function submit(ack: { belowCost?: boolean; shortStock?: boolean; overLimit?: boolean } = {}) {
+  function submit(ack: Ack = {}) {
     clearWarnings();
     const items = lines
       .filter((l) => (l.kind === "stock" ? l.productId : l.description.trim()) && Number(l.qty) > 0)
@@ -355,6 +367,8 @@ export function BillingBuilder({
         confirmBelowCost: !!ack.belowCost,
         confirmShortStock: !!ack.shortStock,
         confirmOverLimit: !!ack.overLimit,
+        confirmWebsite: !!ack.website,
+        websiteRef: offerWebsite ? websiteRef : undefined,
         isOld,
         oldBillNo: isOld ? oldBillNo.trim() || undefined : undefined,
         recordOnly: isOld && recordOnly,
@@ -375,6 +389,8 @@ export function BillingBuilder({
         setBelowCost(res.belowCost);
       } else if (res.creditWarning) {
         setCreditWarning(res.creditWarning);
+      } else if (res.websiteWarning) {
+        setWebsiteWarning(res.websiteWarning);
       } else {
         setError(res.error ?? "Could not save the bill.");
       }
@@ -382,9 +398,9 @@ export function BillingBuilder({
   }
 
   // Once a warning is acknowledged we keep acknowledging it on the retry.
-  const [acked, setAcked] = useState<{ belowCost?: boolean; shortStock?: boolean; overLimit?: boolean }>({});
   const [shortReason, setShortReason] = useState("");
-  function proceed(kind: "belowCost" | "shortStock" | "overLimit") {
+  const [acked, setAcked] = useState<Ack>({});
+  function proceed(kind: keyof Ack) {
     const next = { ...acked, [kind]: true };
     setAcked(next);
     submit(next);
@@ -437,6 +453,23 @@ export function BillingBuilder({
             </div>
           )}
         </div>
+
+        {offerWebsite && (
+          <div className="mt-5">
+            <Label htmlFor="website-ref">Website order no. (only for an online order)</Label>
+            <Input
+              id="website-ref"
+              value={websiteRef}
+              onChange={(e) => {
+                setWebsiteRef(e.target.value);
+                setAcked((a) => ({ ...a, website: false }));
+              }}
+              placeholder="ABS-2026-1234"
+              maxLength={40}
+              className="font-mono sm:max-w-[240px]"
+            />
+          </div>
+        )}
 
         {offerOld && (
           <div className={`mt-5 rounded-control border px-4 py-3 ${isOld ? "border-warn/40 bg-warn-soft" : "border-line"}`}>
@@ -900,12 +933,27 @@ export function BillingBuilder({
         </Panel>
       )}
 
+      {websiteWarning && (
+        <Panel className="border-warn/30 bg-warn-soft p-4">
+          <p className="text-[15px] font-semibold text-warn">Check the website order</p>
+          <p className="mt-1 text-[15px] text-ink">{websiteWarning}</p>
+          <div className="mt-3 flex gap-2">
+            <Button type="button" variant="danger" onClick={() => proceed("website")} disabled={pending}>
+              Save anyway
+            </Button>
+            <Button type="button" variant="secondary" onClick={clearWarnings}>
+              Go back
+            </Button>
+          </div>
+        </Panel>
+      )}
+
       {notice && <p className="text-[13px] text-ok">{notice}</p>}
       {error && <p className="text-[13px] text-bad">{error}</p>}
 
       {/* Running totals travel with the form — you never scroll up to check the
           bill total before saving (design/DESIGN.md, sticky action bar). */}
-      {!shortStock && !belowCost && !creditWarning && (
+      {!shortStock && !belowCost && !creditWarning && !websiteWarning && (
         <StickyActionBar>
           <div className="flex flex-wrap items-baseline gap-x-8 gap-y-2">
             <TotalReadout label={isQuote ? "Quotation total" : "Bill total"} value={formatPKR(totalPaisa)} />
@@ -920,7 +968,7 @@ export function BillingBuilder({
             )}
           </div>
           <div className="flex gap-2.5">
-            <Button type="button" variant="secondary" onClick={() => router.push(isQuote || fromQuote ? "/quotations" : "/billing")}>
+            <Button type="button" variant="secondary" onClick={() => router.push(fromWebsite ? `/online-orders/${fromWebsite.ref}` : isQuote || fromQuote ? "/quotations" : "/billing")}>
               Cancel
             </Button>
             <Button type="button" onClick={() => submit(acked)} disabled={pending}>
