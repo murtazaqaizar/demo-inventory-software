@@ -21,6 +21,7 @@ const PAGE_SIZE = 40;
 const actionTone: Record<string, "neutral" | "green" | "amber" | "red"> = {
   INVOICE_VOID: "red",
   USER_DEACTIVATE: "red",
+  LOGIN_FAILED: "amber",
 };
 
 export default async function ActivityPage({
@@ -60,7 +61,7 @@ export default async function ActivityPage({
     <div>
       <PageHeader
         title="Activity log"
-        description="Who did what — bills created and voided, returns, stock changes and login changes."
+        description="Who did what — bills created and voided, returns, stock and cash changes, sign-ins and login changes."
       />
 
       <Panel>

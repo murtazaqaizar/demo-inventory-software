@@ -3,6 +3,30 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Safer sign-in, stock and cash (2026-12-28)
+
+- **Wrong passwords.** After 5 wrong tries a login is paused for 15 minutes, in the app and on the AI
+  sign-in page. Sign-ins and wrong tries show in the **Activity log**. New passwords need 8 characters.
+- **Changing a password signs out** every phone and computer that used the old one. Everyone also has
+  to sign in once after this update.
+- **The last piece can't be sold twice.** If two people save at the same moment, the second is told
+  the stock is short. The same goes for transfers, and for editing or voiding bills and purchases.
+- **Cash & Bank:** withdrawals, transfers and balance adjustments now show in the Activity log with
+  who made them, and are refused when the books are closed for today.
+- **Purchases, Returns and Expenses** have next and previous pages, and the expense total counts
+  every expense.
+
+## Balance sheet, and a more accurate profit (2026-12-26)
+
+- **Balance sheet.** Reports → Print → **Balance sheet** (owner only): what the shop owns, what it
+  owes, and your share, as of now. It checks itself and says whether the records explain every
+  rupee. Also in Download for Excel, and for the owner's AI assistant.
+- **Samples given from the Products page** now come off profit, like samples on bills.
+- **Broken, lost or miscounted stock** now shows on the income statement as **Stock losses &
+  corrections**. Opening stock does not count. Past months change if they had such entries.
+- **Returns take back the cost at the time of sale**, not today's cost. Returned custom items now
+  take back their cost too: from the customer's bill, or type it on the return.
+
 ## Connect your own AI (Claude, ChatGPT, Gemini) — Remote MCP (2026-12-20)
 
 - **Use your own AI assistant with the shop.** Connect Claude, ChatGPT, or Gemini to this app's

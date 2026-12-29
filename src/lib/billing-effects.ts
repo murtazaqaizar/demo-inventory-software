@@ -332,6 +332,8 @@ export async function voidInvoiceTx(
   invoiceId: string,
   by: { userId: string | null; reason: string }
 ): Promise<{ ok: true; number: number; customerName: string } | { ok: false; error: string }> {
+  // Held first, so two people voiding the same bill can't both put its stock back.
+  await tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "id" = ${invoiceId} FOR NO KEY UPDATE`;
   const invoice = await tx.invoice.findUnique({
     where: { id: invoiceId },
     include: { items: true, payments: true, customer: true, quotation: { select: { id: true } } },

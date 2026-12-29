@@ -3,6 +3,7 @@ import { num } from "@/lib/sql";
 import { INVOICE_ITEMS_NET } from "@/lib/receivables";
 import { PRODUCT_BRAND } from "@/lib/products";
 import { productDetails } from "@/lib/product-label";
+import { STOCK_ENTRY_KIND, STOCK_ENTRY_VALUE } from "@/lib/stock-entries";
 
 export type SalesTotals = { today: number; month: number; lastMonth: number };
 
@@ -40,7 +41,8 @@ export type IncomeStatement = {
   cogsPaisa: number;
   grossPaisa: number;
   expensesPaisa: number;
-  samplesCostPaisa: number;
+  samplesCostPaisa: number; // samples on bills + samples entered on the Products page
+  stockLossPaisa: number; // hand stock corrections: positive = loss, negative = gain
   netPaisa: number;
 };
 
@@ -60,7 +62,7 @@ export type ProductProfit = {
 };
 
 // Income statement for a period (spec feature 27): Sales − COGS = Gross;
-// − Expenses − free-sample cost = Net. Latest-cost method (feature 9) is baked
+// − Expenses − free-sample cost − stock losses = Net. Latest-cost method (feature 9) is baked
 // into each invoice line's captured unitCostPaisa. Owner drawings are excluded.
 export async function getIncomeStatement(from: Date, to: Date): Promise<{
   statement: IncomeStatement;
@@ -78,7 +80,7 @@ export async function getIncomeStatement(from: Date, to: Date): Promise<{
     cogs: number | string;
   };
 
-  const [soldRows, returnRows, sampleAgg, expenseAgg] = await Promise.all([
+  const [soldRows, returnRows, sampleAgg, handStock, expenseAgg] = await Promise.all([
     // Voided bills never count as sales (improvement 2). Sample lines carry no
     // revenue and are handled separately below.
     prisma.$queryRaw<AggRow[]>`
@@ -120,13 +122,29 @@ export async function getIncomeStatement(from: Date, to: Date): Promise<{
         AND i."date" >= ${from} AND i."date" <= ${to}
         AND it."isSample" = true
     `,
+    // Stock changed by hand on the Products page: samples given without a bill, and
+    // losses or corrections. Dated by when they were entered.
+    prisma.$queryRaw<{ kind: string; value: number | string }[]>`
+      SELECT x."kind", SUM(x."value") AS "value"
+      FROM (
+        SELECT ${STOCK_ENTRY_KIND} AS "kind", ${STOCK_ENTRY_VALUE} AS "value"
+        FROM "StockMovement" m
+        WHERE m."invoiceId" IS NULL AND m."purchaseId" IS NULL AND m."creditNoteId" IS NULL AND m."transferId" IS NULL
+          AND m."createdAt" >= ${from} AND m."createdAt" <= ${to}
+      ) x
+      WHERE x."kind" IN ('sample', 'adjust')
+      GROUP BY x."kind"
+    `,
     // Personal (owner) money is listed with expenses but is a drawing, not a cost.
     prisma.expense.aggregate({ _sum: { amountPaisa: true }, where: { date: { gte: from, lte: to }, voidedAt: null, personal: false } }),
   ]);
 
   let salesPaisa = 0;
   let cogsPaisa = 0;
-  const samplesCostPaisa = num(sampleAgg[0]?.cost);
+  // `|| 0`: a sum of nothing must be 0, never -0.
+  const handValue = (kind: string) => num(handStock.find((r) => r.kind === kind)?.value);
+  const samplesCostPaisa = num(sampleAgg[0]?.cost) - handValue("sample");
+  const stockLossPaisa = -handValue("adjust") || 0;
   const perProductMap = new Map<string, ProductProfit>();
 
   const CUSTOM = "custom";
@@ -177,7 +195,7 @@ export async function getIncomeStatement(from: Date, to: Date): Promise<{
 
   const expensesPaisa = expenseAgg._sum.amountPaisa ?? 0;
   const grossPaisa = salesPaisa - cogsPaisa;
-  const netPaisa = grossPaisa - expensesPaisa - samplesCostPaisa;
+  const netPaisa = grossPaisa - expensesPaisa - samplesCostPaisa - stockLossPaisa;
 
   const perProduct = [...perProductMap.values()].sort((a, b) => b.profitPaisa - a.profitPaisa);
 
@@ -194,7 +212,7 @@ export async function getIncomeStatement(from: Date, to: Date): Promise<{
   }
 
   return {
-    statement: { salesPaisa, cogsPaisa, grossPaisa, expensesPaisa, samplesCostPaisa, netPaisa },
+    statement: { salesPaisa, cogsPaisa, grossPaisa, expensesPaisa, samplesCostPaisa, stockLossPaisa, netPaisa },
     perProduct,
   };
 }

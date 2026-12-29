@@ -116,6 +116,7 @@ export default async function ReportsPage({
           {[
             { href: "/reports/sales?by=brand", label: "Sales by brand", show: true },
             { href: "/reports/sales?by=party", label: "Sales by party", show: true },
+            { href: "/reports/balance-sheet", label: "Balance sheet", show: user.role === "OWNER" },
             { href: "/aging/bills", label: "Outstanding bills (party-wise, bill-wise)", show: can(user.access, "aging") },
           ]
             .filter((x) => x.show)
@@ -137,6 +138,7 @@ export default async function ReportsPage({
         <div className="flex flex-wrap gap-2 text-sm">
           {[
             { href: `/api/export/income-statement?${sp.year ? `year=${sp.year}` : `month=${defaultMonth}`}`, label: "Income statement" },
+            ...(user.role === "OWNER" ? [{ href: "/api/export/balance-sheet", label: "Balance sheet" }] : []),
             { href: "/api/export/stock-valuation", label: "Stock valuation" },
             { href: "/api/export/aging", label: "Who owes me (aging)" },
             { href: "/api/export/customers", label: "Customer balances" },
@@ -164,6 +166,11 @@ export default async function ReportsPage({
             <Row label="Gross profit" value={formatPKR(statement.grossPaisa)} bold />
             <Row label="Operating expenses" value={"− " + formatPKR(statement.expensesPaisa)} indent />
             <Row label="Free samples (marketing)" value={"− " + formatPKR(statement.samplesCostPaisa)} indent />
+            <Row
+              label={statement.stockLossPaisa < 0 ? "Stock corrections (gain)" : "Stock losses & corrections"}
+              value={(statement.stockLossPaisa < 0 ? "+ " : "− ") + formatPKR(Math.abs(statement.stockLossPaisa))}
+              indent
+            />
             <Row label="Net profit" value={formatPKR(statement.netPaisa)} bold />
           </div>
           <p className="mt-3 text-[13px] text-ink-muted">

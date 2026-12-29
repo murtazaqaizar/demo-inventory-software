@@ -6,6 +6,7 @@ import { audit } from "@/lib/audit";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { dateFromInput, dateInputValue } from "@/lib/dates";
 import { closedPeriodError } from "@/lib/period";
+import { voidBlocker } from "@/lib/billing-effects";
 import { MissingMoneyAccountError, pickMoneyAccountId, requireMoneyAccountId } from "@/lib/money-accounts";
 import { belowCostNames, billTotal, buildLines, discountFor } from "@/lib/bill-lines";
 import { cashSaleError, shortStockError } from "@/lib/bill-rules";
@@ -1884,6 +1885,11 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           if (invoice.status === "VOIDED") {
             throw new McpToolError(`Bill #${invoice.number} is already voided.`);
           }
+          // The same refusals voidInvoiceTx makes, given here too so a preview never
+          // offers a void that the commit would then turn down.
+          const refused =
+            (await voidBlocker(prisma, invoice.id)) ?? (await closedPeriodError(invoice.date, `Bill #${invoice.number}`));
+          if (refused) throw new McpToolError(refused);
 
           const totalPaisa = docTotal(invoice);
           const paidPaisa = sumPaid(invoice.payments);

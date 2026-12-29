@@ -5,6 +5,7 @@ import { formatPKR } from "@/lib/money";
 import { formatQtyUnit, lineAmount } from "@/lib/qty";
 import { closedPeriodError } from "@/lib/period";
 import { getStockAtLocation } from "@/lib/stock";
+import { lockProducts } from "@/lib/stock-lock";
 import { stockKey } from "@/lib/variants";
 import { voidInvoice } from "@/app/(app)/billing/actions";
 import { voidPurchase } from "@/app/(app)/purchases/actions";
@@ -350,8 +351,11 @@ export async function undoMcpAction(actionId: string, actor: UndoActor): Promise
         const closed = await closedPeriodError(cn.date, `Return #${cn.number}`);
         if (closed) return await fail(closed);
 
-        // Guard against negative stock if returned items were already sold/transferred
-        if (cn.movements.length > 0) {
+        const total = cn.items.reduce((s, it) => s + lineAmount(it.qtyMilli, it.ratePaisa), 0);
+        const refused = await prisma.$transaction(async (tx): Promise<string | null> => {
+          // Guard against negative stock if returned items were already sold/transferred,
+          // with the products held so a sale can't slip in before the delete.
+          await lockProducts(tx, cn.movements.map((m) => m.productId));
           const byLoc = new Map<string, string[]>();
           for (const m of cn.movements) {
             const arr = byLoc.get(m.locationId) ?? [];
@@ -359,20 +363,14 @@ export async function undoMcpAction(actionId: string, actor: UndoActor): Promise
             byLoc.set(m.locationId, arr);
           }
           for (const [locId, prodIds] of byLoc) {
-            const here = await getStockAtLocation(locId, prodIds);
+            const here = await getStockAtLocation(locId, prodIds, tx);
             for (const m of cn.movements.filter((x) => x.locationId === locId)) {
               const avail = here.byColor.get(stockKey(m.productId, m.colorId)) ?? 0;
               if (avail < m.qtyMilli) {
-                return await fail(
-                  `Cannot undo return #${cn.number}: ${m.product.name} returned stock was already sold or moved (only ${formatQtyUnit(avail, "pcs")} remaining at that location).`
-                );
+                return `Cannot undo return #${cn.number}: ${m.product.name} returned stock was already sold or moved (only ${formatQtyUnit(avail, "pcs")} remaining at that location).`;
               }
             }
           }
-        }
-
-        const total = cn.items.reduce((s, it) => s + lineAmount(it.qtyMilli, it.ratePaisa), 0);
-        await prisma.$transaction(async (tx) => {
           await tx.stockMovement.deleteMany({ where: { creditNoteId: cn.id } });
           if (cn.refundMethod === "CASH_REFUND" && total > 0) {
             await tx.moneyMovement.deleteMany({
@@ -384,7 +382,9 @@ export async function undoMcpAction(actionId: string, actor: UndoActor): Promise
             });
           }
           await tx.creditNote.delete({ where: { id: cn.id } });
+          return null;
         }, TX_OPTIONS);
+        if (refused) return await fail(refused);
         await audit(
           actor,
           "MCP_UNDO_RETURN",
@@ -409,21 +409,21 @@ export async function undoMcpAction(actionId: string, actor: UndoActor): Promise
         });
         if (!tr) return await fail("Stock transfer no longer exists.");
         const prodIds = [...new Set(tr.movements.map((m) => m.productId))];
-        if (prodIds.length > 0) {
-          const destStock = await getStockAtLocation(tr.toLocationId, prodIds);
+        const refused = await prisma.$transaction(async (tx): Promise<string | null> => {
+          // Checked with the products held, so a sale can't slip in before the delete.
+          await lockProducts(tx, prodIds);
+          const destStock = await getStockAtLocation(tr.toLocationId, prodIds, tx);
           for (const m of tr.movements) {
             const avail = destStock.byColor.get(stockKey(m.productId, m.colorId)) ?? 0;
             if (avail < m.qtyMilli) {
-              return await fail(
-                `Cannot undo transfer #${tr.number}: ${tr.toLocation.name} no longer has enough ${m.product.name} (${formatQtyUnit(avail, "pcs")} left).`
-              );
+              return `Cannot undo transfer #${tr.number}: ${tr.toLocation.name} no longer has enough ${m.product.name} (${formatQtyUnit(avail, "pcs")} left).`;
             }
           }
-        }
-        await prisma.$transaction(async (tx) => {
           await tx.stockMovement.deleteMany({ where: { transferId: tr.id } });
           await tx.stockTransfer.delete({ where: { id: tr.id } });
+          return null;
         }, TX_OPTIONS);
+        if (refused) return await fail(refused);
         await audit(
           actor,
           "MCP_UNDO_TRANSFER",

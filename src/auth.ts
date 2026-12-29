@@ -1,8 +1,7 @@
 import NextAuth from "next-auth";
 import Credentials from "next-auth/providers/credentials";
-import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { prisma } from "@/lib/prisma";
+import { checkPassword, passwordStamp } from "@/lib/login-guard";
 import type { Role } from "@/generated/prisma/enums";
 
 const credentialsSchema = z.object({
@@ -20,16 +19,17 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const parsed = credentialsSchema.safeParse(creds);
         if (!parsed.success) return null;
 
-        const user = await prisma.user.findUnique({
-          where: { username: parsed.data.username.toLowerCase() },
-        });
+        const user = await checkPassword(parsed.data.username, parsed.data.password);
         if (!user) return null;
         if (!user.active) return null; // deactivated logins can't sign in
 
-        const valid = await bcrypt.compare(parsed.data.password, user.passwordHash);
-        if (!valid) return null;
-
-        return { id: user.id, name: user.name, username: user.username, role: user.role };
+        return {
+          id: user.id,
+          name: user.name,
+          username: user.username,
+          role: user.role,
+          passwordStamp: passwordStamp(user.passwordHash),
+        };
       },
     }),
   ],
@@ -38,6 +38,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       if (user) {
         token.role = user.role;
         token.username = user.username;
+        token.passwordStamp = user.passwordStamp;
       }
       return token;
     },
@@ -46,6 +47,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         session.user.id = token.sub as string;
         session.user.role = token.role as Role;
         session.user.username = (token.username as string) ?? "";
+        session.user.passwordStamp = (token.passwordStamp as string) ?? "";
       }
       return session;
     },

@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
+import { passwordStamp } from "@/lib/login-guard";
 import { getBusinessSettings } from "@/lib/settings";
 import { getMcpResourceUrl, getOriginFromHost, MCP_SCOPE_WRITE, normalizeScopes, parseStrictResource } from "@/lib/mcp/oauth";
 import { AuthorizeForm } from "./authorize-form";
@@ -69,9 +70,9 @@ export default async function OAuthAuthorizePage({
   if (session?.user?.id) {
     const u = await prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { name: true, username: true, role: true, active: true, mcpEnabled: true },
+      select: { name: true, username: true, role: true, active: true, mcpEnabled: true, passwordHash: true },
     });
-    if (u?.active) {
+    if (u?.active && passwordStamp(u.passwordHash) === session.user.passwordStamp) {
       signedInUser = { name: u.name, username: u.username, role: u.role, mcpEnabled: u.mcpEnabled };
     }
   }

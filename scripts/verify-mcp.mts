@@ -695,7 +695,7 @@ try {
 
     const ownerToolsRes = await listTools(ownerTok.accessToken);
     assert(ownerToolsRes.status === 200, "Owner read-only tools/list returns 200");
-    assert(ownerToolsRes.tools.length === 30, "Read-only token sees strictly 30 read-only tools", `got ${ownerToolsRes.tools.length}`);
+    assert(ownerToolsRes.tools.length === 33, "Read-only token sees strictly 33 read-only tools", `got ${ownerToolsRes.tools.length}`);
     for (const t of ownerToolsRes.tools) {
       assert(
         t.annotations?.readOnlyHint === true && t.annotations?.destructiveHint === false,
@@ -996,7 +996,7 @@ try {
     console.log("\n[Invariant 4] Phase 2A + 2B Write Tools via App Server Actions + Double-Call Idempotency");
 
     const ownerWriteTools = await listTools(ownerWriteTok.accessToken);
-    assert(ownerWriteTools.tools.length === 61, "Owner mcp:read+write token sees all 61 tools (30 read + 31 writes)", `got ${ownerWriteTools.tools.length}`);
+    assert(ownerWriteTools.tools.length === 64, "Owner mcp:read+write token sees all 64 tools (33 read + 31 writes)", `got ${ownerWriteTools.tools.length}`);
     const expectedDestructive = new Set(["void_invoice", "void_purchase", "void_expense", "reverse_customer_payment"]);
     for (const t of ownerWriteTools.tools) {
       const wantDestructive = expectedDestructive.has(t.name);
@@ -1635,6 +1635,12 @@ try {
         assert(!editKeepColors.isError, "edit_product omitting colorIds succeeds without wiping colors", editKeepColors.rawText);
         const afterColorCount = await prisma.productColor.count({ where: { productId: coloredProd.id } });
         assert(afterColorCount === beforeColorCount, "edit_product preserves existing product colors when colorIds omitted");
+        // Nothing was asked to change, so every field on the product must read the same.
+        const afterProd = await prisma.product.findUniqueOrThrow({ where: { id: coloredProd.id } });
+        const changed = (["name", "categoryId", "brandId", "model", "size", "variant", "specification", "minStockMilli", "latestCostPaisa"] as const).filter(
+          (f) => (afterProd[f] ?? "") !== (coloredProd[f] ?? "")
+        );
+        assert(changed.length === 0, "edit_product leaves every omitted field (category and cost included) unchanged", changed.join(", "));
       }
 
       // 4n. Full-flow Batch 1/3 + void_invoice + preview-card HMAC + 24h Undo + double-undo race!
@@ -1692,6 +1698,7 @@ try {
       });
       // createdInvoiceId has a return (ret1), so voidBlocker MUST refuse even in preview!
       assert(voidInvPreview.isError, "void_invoice preview refuses bill that has a return (voidBlocker)");
+      assert(voidInvPreview.rawText.includes("against it"), "void_invoice preview says the return is the reason", voidInvPreview.rawText);
 
       // Make a clean standalone invoice and void it via void_invoice!
       const cleanInv = await callTool(ownerWriteTok.accessToken, "create_invoice", {
@@ -1710,6 +1717,53 @@ try {
         reason: `MCP void ${runId}`,
       });
       assert(!voidCleanPrev.isError && Boolean((voidCleanPrev.parsed as { verificationUrl?: string }).verificationUrl), "void_invoice preview returns verificationUrl");
+      // Purchase and expense void previews: offered while the void would go through, refused when it would not.
+      const voidPur = await prisma.purchase.findFirstOrThrow({ where: { notes: `MCP pur ${runId}`, status: "ACTIVE" } });
+      const voidExp = await prisma.expense.findFirstOrThrow({ where: { note: `MCP verify expense ${runId}`, voidedAt: null } });
+      const previewVoidPur = () =>
+        callTool(ownerWriteTok.accessToken, "void_purchase", { mode: "preview", purchaseId: voidPur.id, reason: `MCP void ${runId}` });
+      const previewVoidExp = () =>
+        callTool(ownerWriteTok.accessToken, "void_expense", { mode: "preview", expenseId: voidExp.id, reason: `MCP void ${runId}` });
+      const purOpen = await previewVoidPur();
+      assert(!purOpen.isError, "void_purchase preview offered while its stock is still here", purOpen.rawText);
+      const expOpen = await previewVoidExp();
+      assert(!expOpen.isError, "void_expense preview offered in an open period", expOpen.rawText);
+      // Take all of that product out of the shop, as if sold, then put it back.
+      const heldInShop = await prisma.stockMovement.aggregate({
+        where: { productId: sampleProduct.id, colorId: null, locationId: shopLoc.id },
+        _sum: { qtyMilli: true },
+      });
+      const soldOut = await prisma.stockMovement.create({
+        data: { productId: sampleProduct.id, type: "ADJUST", qtyMilli: -(heldInShop._sum.qtyMilli ?? 0), locationId: shopLoc.id, reason: `MCP sold out ${runId}` },
+      });
+      try {
+        const purSold = await previewVoidPur();
+        assert(purSold.isError && purSold.rawText.includes("already sold"), "void_purchase preview refuses when the stock is already sold", purSold.rawText);
+      } finally {
+        await prisma.stockMovement.delete({ where: { id: soldOut.id } });
+      }
+      // The same documents, with the books closed past their date: each preview must refuse as the void would.
+      const booksBefore = await prisma.businessSettings.findUnique({ where: { id: "default" }, select: { booksClosedThrough: true } });
+      try {
+        const through = new Date(Date.now() + 86_400_000);
+        await prisma.businessSettings.upsert({ where: { id: "default" }, create: { id: "default", booksClosedThrough: through }, update: { booksClosedThrough: through } });
+        const voidClosedPrev = await callTool(ownerWriteTok.accessToken, "void_invoice", {
+          mode: "preview",
+          invoiceId: cleanInvId,
+          reason: `MCP void ${runId}`,
+        });
+        assert(voidClosedPrev.isError && voidClosedPrev.rawText.includes("books are closed"), "void_invoice preview refuses a bill in a closed period", voidClosedPrev.rawText);
+        const purClosed = await previewVoidPur();
+        assert(purClosed.isError && purClosed.rawText.includes("books are closed"), "void_purchase preview refuses a purchase in a closed period", purClosed.rawText);
+        const expClosed = await previewVoidExp();
+        assert(expClosed.isError && expClosed.rawText.includes("books are closed"), "void_expense preview refuses an expense in a closed period", expClosed.rawText);
+      } finally {
+        if (booksBefore) {
+          await prisma.businessSettings.update({ where: { id: "default" }, data: { booksClosedThrough: booksBefore.booksClosedThrough } });
+        } else {
+          await prisma.businessSettings.delete({ where: { id: "default" } });
+        }
+      }
       const voidClean1 = await callTool(ownerWriteTok.accessToken, "void_invoice", {
         mode: "commit",
         idempotencyKey: `verify-voidclean-${runId}`,

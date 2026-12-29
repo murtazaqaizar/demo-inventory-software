@@ -110,7 +110,7 @@ async function oldSalesTotals(p: {
 // --- OLD: income statement --------------------------------------------------
 
 async function oldIncomeStatement(from: Date, to: Date) {
-  const [items, returnItems, expenseAgg] = await Promise.all([
+  const [items, returnItems, handEntries, expenseAgg] = await Promise.all([
     prisma.invoiceItem.findMany({
       where: { invoice: { date: { gte: from, lte: to }, status: "ACTIVE" } },
       include: { product: { select: { code: true, name: true, category: { select: { unit: { select: { short: true } } } } } } },
@@ -119,12 +119,35 @@ async function oldIncomeStatement(from: Date, to: Date) {
       where: { creditNote: { date: { gte: from, lte: to } } },
       include: { product: { select: { code: true, name: true, category: { select: { unit: { select: { short: true } } } } } } },
     }),
+    // Stock changed by hand (Products page): no bill, purchase, return or transfer behind it.
+    prisma.stockMovement.findMany({
+      where: { createdAt: { gte: from, lte: to }, invoiceId: null, purchaseId: null, creditNoteId: null, transferId: null, type: { not: "TRANSFER" } },
+    }),
     prisma.expense.aggregate({ _sum: { amountPaisa: true }, where: { date: { gte: from, lte: to }, voidedAt: null, personal: false } }),
   ]);
+  // When each product first traded: a hand count before that is opening stock.
+  const firstTrade = new Map<string, number>();
+  for (const m of await prisma.stockMovement.findMany({
+    where: { productId: { in: [...new Set(handEntries.map((h) => h.productId))] }, type: { notIn: ["ADJUST", "TRANSFER"] } },
+    select: { productId: true, createdAt: true },
+  }))
+    firstTrade.set(m.productId, Math.min(firstTrade.get(m.productId) ?? Infinity, m.createdAt.getTime()));
 
   let salesPaisa = 0;
   let cogsPaisa = 0;
   let samplesCostPaisa = 0;
+  let stockLossPaisa = 0;
+  for (const h of handEntries) {
+    // Rounded on the size, then signed: Postgres rounds halves away from zero.
+    const value = Math.sign(h.qtyMilli) * amt(Math.abs(h.qtyMilli), h.unitCostPaisa);
+    if (h.type === "SAMPLE_OUT") samplesCostPaisa -= value;
+    else {
+      const opening =
+        h.type === "ADJUST" &&
+        ((h.reason ?? "").toLowerCase().startsWith("opening") || (firstTrade.get(h.productId) ?? Infinity) >= h.createdAt.getTime());
+      if (!opening) stockLossPaisa -= value;
+    }
+  }
   type ProductRow = {
     productId: string | null;
     code: string;
@@ -202,7 +225,8 @@ async function oldIncomeStatement(from: Date, to: Date) {
       grossPaisa,
       expensesPaisa,
       samplesCostPaisa,
-      netPaisa: grossPaisa - expensesPaisa - samplesCostPaisa,
+      stockLossPaisa,
+      netPaisa: grossPaisa - expensesPaisa - samplesCostPaisa - stockLossPaisa,
     },
     perProduct: [...map.values()].sort((a, b) => b.profitPaisa - a.profitPaisa),
   };

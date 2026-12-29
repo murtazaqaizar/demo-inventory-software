@@ -7,13 +7,14 @@ import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { requireOwnerApi } from "@/lib/guards";
 import { audit } from "@/lib/audit";
+import { MIN_PASSWORD_LENGTH } from "@/lib/login-guard";
 import { DEFAULT_STAFF_PERMISSIONS, PERMISSIONS, cleanPermissions } from "@/lib/permissions";
 
 export type ActionResult = { ok: boolean; error?: string; message?: string };
 
 const pwSchema = z.object({
   userId: z.string().min(1),
-  newPassword: z.string().min(6, "Password must be at least 6 characters"),
+  newPassword: z.string().min(MIN_PASSWORD_LENGTH, `Password must be at least ${MIN_PASSWORD_LENGTH} characters`),
   confirm: z.string(),
 });
 
@@ -51,7 +52,7 @@ const createSchema = z.object({
     .string()
     .min(3, "Username must be at least 3 characters")
     .regex(/^[a-zA-Z0-9._-]+$/, "Letters, numbers, dot, dash and underscore only"),
-  password: z.string().min(6, "Password must be at least 6 characters"),
+  password: z.string().min(MIN_PASSWORD_LENGTH, `Password must be at least ${MIN_PASSWORD_LENGTH} characters`),
   role: z.enum(["OWNER", "STAFF"]).default("STAFF"),
 });
 

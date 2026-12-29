@@ -9,6 +9,8 @@ import { requireUserApi, requirePermApi } from "@/lib/guards";
 import { rupeesToPaisa, formatPKR } from "@/lib/money";
 import { dateFromInput } from "@/lib/dates";
 import { getLocationStockMap, getStockAtLocation } from "@/lib/stock";
+import { lockProducts } from "@/lib/stock-lock";
+import type { Prisma } from "@/generated/prisma/client";
 import { stockKey } from "@/lib/variants";
 import { SHOP_LOCATION_ID, locStockKey } from "@/lib/locations";
 import { belowCostNames, billTotal, buildLines, discountFor, discountRsSchema, itemRows, itemSchema, type BuiltLine } from "@/lib/bill-lines";
@@ -147,7 +149,8 @@ async function resolveLocation(locationId: string | undefined) {
 async function findShortStock(
   lines: BuiltLine[],
   location: { id: string; name: string },
-  returning = new Map<string, number>()
+  returning = new Map<string, number>(),
+  db: Prisma.TransactionClient = prisma
 ): Promise<ShortStock[]> {
   const needed = new Map<string, { productId: string; colorId: string | null; name: string; unit: string; total: number }>();
   const productIds = new Set<string>();
@@ -158,7 +161,7 @@ async function findShortStock(
     const prev = needed.get(k);
     needed.set(k, { productId: l.productId, colorId: l.colorId, name: l.name, unit: l.unit, total: (prev?.total ?? 0) + l.qtyMilli });
   }
-  const here = await getStockAtLocation(location.id, [...productIds]);
+  const here = await getStockAtLocation(location.id, [...productIds], db);
   const short: ShortStock[] = [];
   for (const [key, l] of needed) {
     const available = (here.byColor.get(key) ?? 0) + (returning.get(key) ?? 0);
@@ -167,10 +170,9 @@ async function findShortStock(
   }
   if (short.length) {
     // Only worked out when something is short — the normal save path stays one query.
-    const [everywhere, locations] = await Promise.all([
-      getLocationStockMap(short.map((s) => s.productId)),
-      prisma.location.findMany({ where: { id: { not: location.id } }, select: { id: true, name: true } }),
-    ]);
+    // One after the other: a transaction has a single connection.
+    const everywhere = await getLocationStockMap(short.map((s) => s.productId), db);
+    const locations = await db.location.findMany({ where: { id: { not: location.id } }, select: { id: true, name: true } });
     for (const s of short) {
       s.elsewhere = locations
         .map((loc) => ({ location: loc.name, available: everywhere.get(locStockKey(s.productId, s.colorId, loc.id)) ?? 0 }))
@@ -178,6 +180,22 @@ async function findShortStock(
     }
   }
   return short;
+}
+
+// What an edited bill is about to put back into `locationId` — only what it sold
+// from there, and nothing for an old paper bill, which never took any stock.
+function returningStock(
+  items: { productId: string | null; colorId: string | null; locationId: string; qtyMilli: number }[],
+  isOld: boolean,
+  locationId: string
+): Map<string, number> {
+  const returning = new Map<string, number>();
+  for (const it of items) {
+    if (isOld || !it.productId || it.locationId !== locationId) continue;
+    const k = stockKey(it.productId, it.colorId);
+    returning.set(k, (returning.get(k) ?? 0) + it.qtyMilli);
+  }
+  return returning;
 }
 
 export async function createInvoice(input: unknown): Promise<InvoiceResult> {
@@ -222,7 +240,7 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
     // Re-issue: the bill being replaced must be voidable — checked up front so the
     // user gets a clear message instead of a failed transaction.
     const replaced = d.replacesInvoiceId
-      ? await prisma.invoice.findUnique({ where: { id: d.replacesInvoiceId }, include: { quotation: { select: { id: true } } } })
+      ? await prisma.invoice.findUnique({ where: { id: d.replacesInvoiceId }, include: { quotation: { select: { id: true } }, items: { select: { productId: true } } } })
       : null;
     if (d.replacesInvoiceId) {
       // A record-only old bill (RECORD) can be re-issued too; only a voided one cannot.
@@ -287,6 +305,14 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
         : d.payments[0]?.method ?? (udhaarPaisa > 0 ? "UDHAAR" : "CASH");
 
     const result = await prisma.$transaction(async (tx) => {
+      // The check above gives the quick answer. This one decides: with the products
+      // held, nobody else can take the same stock between the check and the save.
+      if (!d.isOld) await lockProducts(tx, [...lines, ...(replaced?.items ?? [])].map((l) => l.productId));
+      if (!d.isOld && !d.confirmShortStock) {
+        const shortStock = await findShortStock(lines, location, undefined, tx);
+        if (shortStock.length > 0) return { shortStock };
+      }
+
       const invoice = await tx.invoice.create({
         data: {
           customerId: d.customerId,
@@ -348,6 +374,7 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
 
       return { id: invoice.id, number: invoice.number };
     }, TX_OPTIONS);
+    if ("shortStock" in result) return { ok: false, shortStock: result.shortStock };
 
     await audit(
       { id: user.id, username: user.username },
@@ -416,13 +443,7 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     // count them if they were sold from the location this bill now uses (and
     // took stock at all: an old paper bill never did).
     if (!d.isOld && !d.confirmShortStock) {
-      const returning = new Map<string, number>();
-      for (const it of old.items) {
-        if (old.isOld || !it.productId || it.locationId !== location.id) continue;
-        const k = stockKey(it.productId, it.colorId);
-        returning.set(k, (returning.get(k) ?? 0) + it.qtyMilli);
-      }
-      const shortStock = await findShortStock(lines, location, returning);
+      const shortStock = await findShortStock(lines, location, returningStock(old.items, old.isOld, location.id));
       if (shortStock.length > 0) return { ok: false, shortStock };
     }
     const shortErr = shortStockError(d, user.role);
@@ -481,7 +502,19 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     const newPayments = toPaymentInputs(d.payments);
     const moneyUnchanged = newDate.getTime() === old.date.getTime() && sameMoney(old.payments, newPayments);
 
-    await prisma.$transaction(async (tx) => {
+    const shortNow = await prisma.$transaction(async (tx) => {
+      // Checked again with the products held, as in createInvoice. The bill's own
+      // lines are read again too: someone else may have just edited it.
+      await lockProducts(tx, [...lines, ...old.items].map((l) => l.productId));
+      if (!d.isOld && !d.confirmShortStock) {
+        const itemsNow = await tx.invoiceItem.findMany({
+          where: { invoiceId: old.id },
+          select: { productId: true, colorId: true, locationId: true, qtyMilli: true },
+        });
+        const shortStock = await findShortStock(lines, location, returningStock(itemsNow, old.isOld, location.id), tx);
+        if (shortStock.length > 0) return shortStock;
+      }
+
       // 1) reverse old money — the cheque this bill created never really existed,
       //    so it is removed rather than bounced.
       if (!moneyUnchanged) {
@@ -532,7 +565,9 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
           newPayments
         );
       }
+      return null;
     }, TX_OPTIONS);
+    if (shortNow) return { ok: false, shortStock: shortNow };
 
     await audit(
       { id: user.id, username: user.username },

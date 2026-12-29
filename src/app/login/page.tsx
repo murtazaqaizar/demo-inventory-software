@@ -3,6 +3,7 @@ import { AuthError } from "next-auth";
 import { redirect } from "next/navigation";
 import { PasswordInput } from "@/components/password-input";
 import { inputClass } from "@/components/ui";
+import { SIGN_IN_ERROR } from "@/lib/login-guard";
 
 export default async function LoginPage({
   searchParams,
@@ -44,7 +45,9 @@ export default async function LoginPage({
           <p className="rounded-control border border-bad/30 bg-bad-soft px-3.5 py-2.5 text-[15px] text-bad">
             {error === "inactive"
               ? "This login has been switched off. Ask the owner, or sign in with another login."
-              : "Invalid username or password."}
+              : error === "stale"
+                ? "Please sign in again. This happens after a password change."
+                : SIGN_IN_ERROR}
           </p>
         )}
 

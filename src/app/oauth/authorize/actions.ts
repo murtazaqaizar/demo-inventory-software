@@ -1,11 +1,11 @@
 "use server";
 
-import bcrypt from "bcryptjs";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { audit } from "@/lib/audit";
+import { checkPassword, passwordStamp, SIGN_IN_ERROR } from "@/lib/login-guard";
 import {
   getMcpResourceUrl,
   getOriginFromHost,
@@ -66,30 +66,22 @@ export async function handleAuthorize(
   if (session?.user?.id) {
     const found = await prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { id: true, username: true, active: true, mcpEnabled: true },
+      select: { id: true, username: true, active: true, mcpEnabled: true, passwordHash: true },
     });
-    if (found?.active) {
+    // A browser signed in before the password changed must type the new one.
+    if (found?.active && passwordStamp(found.passwordHash) === session.user.passwordStamp) {
       user = found;
     }
   }
 
   if (!user) {
-    const username = String(formData.get("username") ?? "").trim().toLowerCase();
+    const username = String(formData.get("username") ?? "").trim();
     const password = String(formData.get("password") ?? "");
     if (!username || !password) {
       return { error: "Enter your username and password to approve this connection." };
     }
-    const found = await prisma.user.findUnique({
-      where: { username },
-      select: { id: true, username: true, passwordHash: true, active: true, mcpEnabled: true },
-    });
-    if (!found) {
-      return { error: "Invalid username or password." };
-    }
-    const ok = await bcrypt.compare(password, found.passwordHash);
-    if (!ok) {
-      return { error: "Invalid username or password." };
-    }
+    const found = await checkPassword(username, password);
+    if (!found) return { error: SIGN_IN_ERROR };
     user = { id: found.id, username: found.username, active: found.active, mcpEnabled: found.mcpEnabled };
   }
 

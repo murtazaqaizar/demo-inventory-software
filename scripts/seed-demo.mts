@@ -15,7 +15,7 @@
  */
 import "dotenv/config";
 import bcrypt from "bcryptjs";
-import { PrismaClient } from "../src/generated/prisma/client.js";
+import { PrismaClient, type Prisma } from "../src/generated/prisma/client.js";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { DEFAULT_STAFF_PERMISSIONS } from "../src/lib/permissions.ts";
 
@@ -55,13 +55,17 @@ const M = (qty: number) => Math.round(qty * 1000);
 // Line amount in paisa, rounded per line the same way the app does it.
 const amount = (qty: number, ratePaisa: number) => Math.round(qty * ratePaisa);
 
-async function wipe() {
+// Runs in one transaction: if any delete is refused, nothing has been deleted.
+async function wipe(prisma: Prisma.TransactionClient) {
   // Children before parents.
   await prisma.creditNoteItem.deleteMany();
   await prisma.creditNote.deleteMany();
   await prisma.invoicePayment.deleteMany();
   await prisma.invoiceItem.deleteMany();
   await prisma.stockMovement.deleteMany();
+  await prisma.stockTransfer.deleteMany();
+  await prisma.quotation.deleteMany(); // its items and payments go with it
+  await prisma.purchaseOrder.deleteMany();
   await prisma.invoice.deleteMany();
   await prisma.payment.deleteMany();
   await prisma.cheque.deleteMany();
@@ -79,9 +83,16 @@ async function wipe() {
   // Units the demo added; the three built-in ones (fixed ids from migration 12) stay.
   await prisma.unit.deleteMany({ where: { id: { notIn: ["unit_piece", "unit_meter", "unit_feet"] } } });
 
-  // Bill and purchase numbers are what the shop actually reads. After a reset the
+  // Bill, purchase and other document numbers are what the shop actually reads. After a reset the
   // demo should open at #1, not carry on from the last run's sequence.
-  for (const [table, col] of [["Invoice", "number"], ["Purchase", "number"]] as const) {
+  for (const [table, col] of [
+    ["Invoice", "number"],
+    ["Purchase", "number"],
+    ["CreditNote", "number"],
+    ["Quotation", "number"],
+    ["PurchaseOrder", "number"],
+    ["StockTransfer", "number"],
+  ] as const) {
     await prisma.$queryRawUnsafe(
       `SELECT setval(pg_get_serial_sequence('"${table}"', '${col}'), 1, false)`
     );
@@ -89,7 +100,7 @@ async function wipe() {
 }
 
 async function main() {
-  await wipe();
+  await prisma.$transaction((tx) => wipe(tx), { timeout: 60_000 });
 
   // --- Who the demo shop is ------------------------------------------------
   await prisma.businessSettings.upsert({
@@ -279,12 +290,13 @@ async function main() {
 
   // Credit import purchase with landed cost, so the payable and the by-value
   // allocation both have something to show.
+  const importDays = 12;
   const freight = rupees(18_000);
   const duty = rupees(26_000);
   const creditPurchase = await prisma.purchase.create({
     data: {
       supplierId: supplierB.id,
-      date: daysAgo(12),
+      date: daysAgo(importDays),
       isImport: true,
       onCredit: true,
       freightPaisa: freight,
@@ -295,6 +307,7 @@ async function main() {
   const importLines = products.slice(4, 7).map((p) => ({ p, pieces: 60, unit: p.latestCostPaisa }));
   const goodsValue = importLines.reduce((t, l) => t + amount(l.pieces, l.unit), 0);
   const extras = freight + duty;
+  const landedCosts: { p: (typeof products)[number]; pieces: number; landed: number }[] = [];
   for (const l of importLines) {
     const lineValue = amount(l.pieces, l.unit);
     // BY VALUE allocation — each line's share of the extras is its share of goods value.
@@ -304,12 +317,25 @@ async function main() {
       data: { purchaseId: creditPurchase.id, productId: l.p.id, qtyMilli: M(l.pieces), supplierUnitCostPaisa: l.unit, landedUnitCostPaisa: landed },
     });
     await prisma.stockMovement.create({
-      data: { productId: l.p.id, type: "PURCHASE_IN", qtyMilli: M(l.pieces), unitCostPaisa: landed, purchaseId: creditPurchase.id, createdAt: daysAgo(12) },
+      data: { productId: l.p.id, type: "PURCHASE_IN", qtyMilli: M(l.pieces), unitCostPaisa: landed, purchaseId: creditPurchase.id, createdAt: daysAgo(importDays) },
     });
     stockLeft.set(key(l.p.id, null), (stockLeft.get(key(l.p.id, null)) ?? 0) + l.pieces);
-    // Latest-cost method: the newest landed cost becomes the product's cost.
-    await prisma.product.update({ where: { id: l.p.id }, data: { latestCostPaisa: landed } });
-    l.p.latestCostPaisa = landed;
+    landedCosts.push({ p: l.p, pieces: l.pieces, landed });
+  }
+  // Weighted average cost, as the app does it (applyAverageCost in lib/purchasing):
+  // the units on hand and the units received share one cost. Called from the bill
+  // loop at the import's date, so earlier bills keep the old cost and the average
+  // counts only the units still unsold that day.
+  let importCosted = false;
+  async function costImport() {
+    if (importCosted) return;
+    importCosted = true;
+    for (const { p, pieces, landed } of landedCosts) {
+      const onHand = (stockLeft.get(key(p.id, null)) ?? 0) - pieces; // stockLeft already has the import
+      const average = Math.round((onHand * p.latestCostPaisa + pieces * landed) / (onHand + pieces));
+      await prisma.product.update({ where: { id: p.id }, data: { latestCostPaisa: average } });
+      p.latestCostPaisa = average;
+    }
   }
   await prisma.supplierLedgerEntry.create({
     data: {
@@ -317,7 +343,7 @@ async function main() {
       direction: "CHARGE",
       amountPaisa: goodsValue + extras,
       note: `Purchase #${creditPurchase.number}`,
-      date: daysAgo(12),
+      date: daysAgo(importDays),
       purchaseId: creditPurchase.id,
     },
   });
@@ -380,6 +406,7 @@ async function main() {
   billShapes.sort((a, b) => b.days - a.days);
 
   for (const b of billShapes) {
+    if (b.days <= importDays) await costImport();
     const date = daysAgo(b.days);
     const chosen = [];
     for (let i = 0; i < b.lines; i++) {
@@ -394,7 +421,7 @@ async function main() {
       if (sellable < 4) continue;
       // Wire and pipe go out in lengths with halves (12.5 m); everything else by the piece.
       const pieces = p.byLength ? int(10, Math.floor(sellable) - 1) + int(0, 1) * 0.5 : int(4, sellable);
-      // Sell at a margin over the latest cost.
+      // Sell at a margin over the average cost.
       const rate = Math.round((p.latestCostPaisa * (120 + int(5, 45))) / 100);
       chosen.push({ p, colorId, pieces, rate });
     }
@@ -474,6 +501,8 @@ async function main() {
       });
     }
   }
+
+  await costImport(); // in case no bill is newer than the import
 
   // A lump-sum payment against an old balance (feature 21).
   const lump = rupees(20_000);

@@ -4,18 +4,21 @@ import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { can, cleanPermissions, type Access, type Permission } from "@/lib/permissions";
 import { getMcpActor } from "@/lib/mcp/context";
+import { passwordStamp } from "@/lib/login-guard";
 
 // Role, active flag and page permissions are read from the database on every
 // request, not from the login cookie. So when the owner unticks a page or
 // switches a login off, it takes effect on that person's next click, with no
 // need for them to sign out. One small query, shared by everything in the
-// request through React's `cache`.
-const loadAccess = cache(async (userId: string): Promise<Access | null> => {
+// request through React's `cache`. The same query ends every browser signed in
+// with a password that has since been changed ("stale").
+const loadAccess = cache(async (userId: string, stamp: string): Promise<Access | "inactive" | "stale"> => {
   const u = await prisma.user.findUnique({
     where: { id: userId },
-    select: { role: true, active: true, permissions: true },
+    select: { role: true, active: true, permissions: true, passwordHash: true },
   });
-  if (!u || !u.active) return null;
+  if (!u || !u.active) return "inactive";
+  if (passwordStamp(u.passwordHash) !== stamp) return "stale";
   return { role: u.role, permissions: cleanPermissions(u.permissions) };
 });
 
@@ -26,8 +29,8 @@ const loadAccess = cache(async (userId: string): Promise<Access | null> => {
 export const requireUser = cache(async () => {
   const session = await auth();
   if (!session?.user) redirect("/login");
-  const access = await loadAccess(session.user.id);
-  if (!access) redirect("/login?error=inactive");
+  const access = await loadAccess(session.user.id, session.user.passwordStamp);
+  if (typeof access === "string") redirect(`/login?error=${access}`);
   return { ...session.user, role: access.role, access };
 });
 
@@ -77,8 +80,9 @@ export async function requireUserApi() {
   }
   const session = await auth();
   if (!session?.user) throw new ForbiddenError("Not authenticated");
-  const access = await loadAccess(session.user.id);
-  if (!access) throw new ForbiddenError("This login has been switched off");
+  const access = await loadAccess(session.user.id, session.user.passwordStamp);
+  if (access === "inactive") throw new ForbiddenError("This login has been switched off");
+  if (access === "stale") throw new ForbiddenError("The password was changed. Sign in again.");
   return { ...session.user, role: access.role, access };
 }
 

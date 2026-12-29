@@ -5,9 +5,8 @@
  *   npm run db:backup -- D:/backups   → into that folder
  *
  * READ ONLY: one consistent snapshot (REPEATABLE READ, READ ONLY); nothing in
- * the database is written. The .sql file reloads every table into an empty
- * database that has had `npx prisma migrate deploy` run on it, and resets the
- * bill / quotation / purchase number counters. Keep the files off the server —
+ * the database is written. `npm run db:restore` loads the pair of files into a
+ * new, empty database and resets the bill / quotation / purchase number counters. Keep the files off the server —
  * they hold customer data, so never commit them.
  */
 import "dotenv/config";
@@ -43,7 +42,7 @@ const lit = (v: string | null): string => (v === null ? "NULL" : c.escapeLiteral
 // For the .json copy: timestamps and dates kept as the text stored in the database.
 const jsonTypes = { getTypeParser: (oid: number, format?: string) => ([1082, 1114].includes(oid) ? (v: string) => v : pg.types.getTypeParser(oid, format as "text")) };
 
-let sql = `-- Backup of ${host} at ${new Date().toISOString()}\n-- Restore: empty DB -> npx prisma migrate deploy -> run this file.\nBEGIN;\nSET session_replication_role = replica;\n`;
+let sql = `-- Backup of ${host} at ${new Date().toISOString()}\n-- Restore: npm run db:restore (see scripts/restore-db.mts).\nBEGIN;\nSET session_replication_role = replica;\n`;
 const counts: Record<string, number> = {};
 const json: Record<string, unknown[]> = {};
 for (const t of tables) {

@@ -285,9 +285,11 @@ Each product row has a small control with a dropdown and a quantity box:
 
 | Choose | Use it when | Effect on stock |
 |---|---|---|
-| **Return in** | A customer brings goods back | Adds pieces back |
-| **Sample out** | You give a free sample/bonus outside a bill | Removes pieces (cost still recorded) |
-| **Adjust ±** | Correcting a counting mistake | Adds or removes (type `-5` to remove 5) |
+| **Return in** | Goods come back and no money or credit is given. For a normal customer return use the **Returns** page | Adds pieces back |
+| **Sample out** | You give a free sample/bonus outside a bill | Removes pieces; the cost comes off profit as a free sample |
+| **Adjust ±** | Correcting a count, or goods broken or lost | Adds or removes (type `-5` to remove 5); the cost changes profit |
+
+The first count of a new product (opening stock) never changes profit.
 
 Type the quantity **in the product's unit** (pieces, meters, feet…), pick the color if the
 product has colors, then tap **Apply**. With more than one location, also pick **where** — it
@@ -646,10 +648,29 @@ Sales                        (everything you billed)
  − Cost of goods sold        (what those goods cost you)
 = Gross profit
  − Operating expenses        (electricity, salaries, transport …)
- − Free samples (marketing)  (cost of giveaways)
+ − Free samples (marketing)  (cost of giveaways, on bills and from the Products page)
+ − Stock losses & corrections (goods broken, lost or counted short; a gain adds back)
 = Net profit                 ← the real number
 ```
 Owner drawings are **excluded** — taking money out is not a business loss.
+
+When goods are returned, profit takes back the cost they were **sold at**, not today's cost.
+
+### Balance sheet
+*Owner login only.* **Reports → Print → Balance sheet**. It shows how the shop stands right now:
+
+- **Assets**: cash and bank, cheques not cleared yet, what customers owe you, and stock at average cost.
+- **Liabilities**: what you owe suppliers, and advances customers have paid.
+- **Owner's equity**: your share. It lists where it came from: opening amounts, profit, less drawings.
+
+The line at the bottom should say **Balanced**. If it says an amount is not explained by the
+records, something is missing or was changed outside the app: ask for it to be checked.
+
+Some amounts have only one side recorded, for example when you edit a product's cost by hand.
+They are listed on their own lines, with the reason under the sheet.
+
+The sheet is always **as of now**. It can't show a past date, because old average costs are not
+kept. To keep a record, print it or download it for Excel at each month end.
 
 ### Profit per product
 A table showing, for every product sold in that period: pieces sold, revenue, cost, and
@@ -684,9 +705,8 @@ How many active products you have, how many are low, and the list of low-stock i
 than one stock location, a small table shows the stock and its value **in each location**; the
 Excel stock export also gets a quantity column per location.
 
-> **One thing to know about profit:** the system values sales at the **most recent cost** you
-> paid. While you still have older, cheaper stock on the shelf, profit may read slightly high
-> for a short period. This is normal and fine for internal tracking.
+> **One thing to know about profit:** the system values sales at the product's **average cost**
+> on the day of the sale. A purchase at a new price moves the average for later sales only.
 
 ---
 
@@ -695,9 +715,12 @@ Excel stock export also gets a quantity column per location.
 *Owner only.* Go to **Users**. You'll see both accounts (Owner and Staff).
 
 For the account you want to change:
-1. Type the **New password** (at least 6 characters).
+1. Type the **New password** (at least 8 characters).
 2. Type it again in **Confirm**.
 3. Tap **Update owner** / **Update staff**.
+
+Every phone and computer signed in with the old password is signed out, including yours if you
+changed your own. Sign in again with the new one.
 
 A green confirmation appears. Tap **Show** if you want to check what you typed.
 
@@ -761,18 +784,26 @@ Use **Adjust ±** on the product to correct it — enter the difference (e.g. `-
 recorded as an adjustment so the history stays traceable.
 
 **A customer returned goods.**
-Use **Return in** on that product for the number of pieces. If they should also get money or
-credit back, record it on their account. If the bill had a discount, enter the **rate after the
+Go to **Returns → New return**. It puts the goods back and settles the money together. For a
+custom item you can type what it cost you; left blank, the cost on their bill is used when the
+name matches. If the bill had a discount, enter the **rate after the
 discount** on the return (for example a Rs 1,000 item on a 10% discount bill returns at Rs 900),
 so the customer gets back what they actually paid.
 
 **The profit looks too high.**
-See the note in [section 16](#16-reports--profit) — the latest-cost method can read slightly
-high while cheaper old stock remains. It evens out.
+Check that each product's cost is right (Products page) and that custom items on bills have a
+cost: an item with no cost counts as pure profit. See [section 16](#16-reports--profit).
 
 **Do I need to save or back up?**
-No. Everything saves the moment you tap the button, and the data lives online with automatic
-backups. If your phone or computer breaks, your records are safe — just log in from another device.
+Saving: no. Everything saves the moment you tap the button, and the data lives online. If your phone
+or computer breaks, your records are safe — just log in from another device.
+
+Backups: ask whoever looks after your system how often a backup is taken and when the last one was.
+Automatic daily backups depend on the hosting plan, so don't assume you have them.
+
+**It says my login is paused, or my right password is refused.**
+After 5 wrong tries a login is paused for 15 minutes. Wait, then try again. The Owner can also end
+the pause at once by setting a new password in **Users**. Wrong tries show in the **Activity log**.
 
 **Can two people use it at once?**
 Yes. The Owner and Staff can both be logged in on different devices at the same time.
