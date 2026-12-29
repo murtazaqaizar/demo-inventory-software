@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { can, cleanPermissions, type Access, type Permission } from "@/lib/permissions";
 import { getMcpActor } from "@/lib/mcp/context";
-import { passwordStamp } from "@/lib/login-guard";
+import { EXPIRED_ERROR, isExpired, passwordStamp } from "@/lib/login-guard";
 
 // Role, active flag and page permissions are read from the database on every
 // request, not from the login cookie. So when the owner unticks a page or
@@ -12,13 +12,14 @@ import { passwordStamp } from "@/lib/login-guard";
 // need for them to sign out. One small query, shared by everything in the
 // request through React's `cache`. The same query ends every browser signed in
 // with a password that has since been changed ("stale").
-const loadAccess = cache(async (userId: string, stamp: string): Promise<Access | "inactive" | "stale"> => {
+const loadAccess = cache(async (userId: string, stamp: string): Promise<Access | "inactive" | "stale" | "expired"> => {
   const u = await prisma.user.findUnique({
     where: { id: userId },
-    select: { role: true, active: true, permissions: true, passwordHash: true },
+    select: { role: true, active: true, permissions: true, passwordHash: true, expiresAt: true },
   });
   if (!u || !u.active) return "inactive";
   if (passwordStamp(u.passwordHash) !== stamp) return "stale";
+  if (isExpired(u)) return "expired";
   return { role: u.role, permissions: cleanPermissions(u.permissions) };
 });
 
@@ -65,11 +66,12 @@ export async function requireUserApi() {
   if (mcpActor) {
     const u = await prisma.user.findUnique({
       where: { id: mcpActor.id },
-      select: { role: true, active: true, permissions: true, mcpEnabled: true },
+      select: { role: true, active: true, permissions: true, mcpEnabled: true, expiresAt: true },
     });
     if (!u || !u.active || !u.mcpEnabled) {
       throw new ForbiddenError("This login or its AI access has been switched off");
     }
+    if (isExpired(u)) throw new ForbiddenError(EXPIRED_ERROR);
     return {
       id: mcpActor.id,
       name: mcpActor.name,
@@ -83,6 +85,7 @@ export async function requireUserApi() {
   const access = await loadAccess(session.user.id, session.user.passwordStamp);
   if (access === "inactive") throw new ForbiddenError("This login has been switched off");
   if (access === "stale") throw new ForbiddenError("The password was changed. Sign in again.");
+  if (access === "expired") throw new ForbiddenError(EXPIRED_ERROR);
   return { ...session.user, role: access.role, access };
 }
 

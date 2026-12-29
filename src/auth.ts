@@ -1,13 +1,18 @@
-import NextAuth from "next-auth";
+import NextAuth, { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { z } from "zod";
-import { checkPassword, passwordStamp } from "@/lib/login-guard";
+import { checkPassword, isExpired, passwordStamp } from "@/lib/login-guard";
 import type { Role } from "@/generated/prisma/enums";
 
 const credentialsSchema = z.object({
   username: z.string().min(1),
   password: z.string().min(1),
 });
+
+// Told apart from a wrong password only after the right password was typed.
+export class ExpiredLogin extends CredentialsSignin {
+  code = "expired";
+}
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   session: { strategy: "jwt" },
@@ -22,6 +27,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const user = await checkPassword(parsed.data.username, parsed.data.password);
         if (!user) return null;
         if (!user.active) return null; // deactivated logins can't sign in
+        if (isExpired(user)) throw new ExpiredLogin();
 
         return {
           id: user.id,

@@ -3,12 +3,15 @@
 import { useActionState, useState } from "react";
 import {
   changePassword,
+  createDemoLogin,
   createUser,
+  extendDemoLogin,
   revokeMcpToken,
   setPermissions,
   toggleUserActive,
   toggleUserMcp,
   type ActionResult,
+  type DemoLoginResult,
 } from "./actions";
 import { NEEDS, PERMISSIONS, type Permission } from "@/lib/permissions";
 import { Button, Panel, Input, Label, Select } from "@/components/ui";
@@ -81,6 +84,132 @@ export function AddUserForm() {
         {state.ok && state.message && <p className="text-sm text-ok sm:col-span-5">{state.message}</p>}
       </form>
     </Panel>
+  );
+}
+
+// No 0/o, 1/l/i: the client may have to type it from a phone screen.
+const PASSWORD_CHARS = "abcdefghjkmnpqrstuvwxyz23456789";
+const randomPassword = () =>
+  Array.from(crypto.getRandomValues(new Uint32Array(12)), (n) => PASSWORD_CHARS[n % PASSWORD_CHARS.length]).join("");
+
+export function DemoLoginForm({ link, today }: { link: string; today: string }) {
+  // Controlled, so a refused form keeps what was typed (React clears the rest).
+  const [clientName, setClientName] = useState("");
+  const [password, setPassword] = useState("");
+  const [validFor, setValidFor] = useState("48h");
+  const [untilDate, setUntilDate] = useState("");
+  const [copied, setCopied] = useState<"" | "yes" | "failed">("");
+
+  const [state, formAction, pending] = useActionState(
+    async (_p: DemoLoginResult & { text?: string }, fd: FormData): Promise<DemoLoginResult & { text?: string }> => {
+      setCopied("");
+      const res = await createDemoLogin(fd);
+      if (!res.ok || !res.login) return res;
+      // The only copy of the password: the database keeps a scrambled one.
+      const text = [
+        `Demo login for ${String(fd.get("clientName")).trim()}`,
+        `Link: ${link}`,
+        `Username: ${res.login.username}`,
+        `Password: ${fd.get("password")}`,
+        `Works until: ${res.login.until}`,
+        "",
+        "This login is only for you. Please don't share it.",
+      ].join("\n");
+      setClientName("");
+      setPassword("");
+      return { ...res, text };
+    },
+    { ok: false }
+  );
+
+  return (
+    <Panel pad>
+      <h2 className="mb-1 font-semibold text-ink">New demo login</h2>
+      <p className="mb-3 text-sm text-ink-muted">
+        For one client. It opens Billing, Products and Customer Credit only, and stops by itself.
+      </p>
+      <form action={formAction} className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end xl:grid-cols-[1fr_1.3fr_1.3fr_auto]">
+        <div>
+          <Label htmlFor="d-name">Client name</Label>
+          <Input id="d-name" name="clientName" required maxLength={60} placeholder="Ali Traders" autoComplete="off"
+            value={clientName} onChange={(e) => setClientName(e.target.value)} />
+        </div>
+        <div>
+          <Label htmlFor="d-pw">Password</Label>
+          <div className="flex max-w-[480px] gap-2">
+            <Input id="d-pw" name="password" required minLength={8} autoComplete="off" autoCapitalize="none" spellCheck={false}
+              className="min-w-0 font-mono" value={password} onChange={(e) => setPassword(e.target.value)} />
+            <Button type="button" variant="secondary" className="shrink-0 px-3" onClick={() => setPassword(randomPassword())}>
+              Generate
+            </Button>
+          </div>
+        </div>
+        <div>
+          <Label htmlFor="d-valid">Valid for</Label>
+          <div className="flex max-w-[480px] gap-2">
+            <Select id="d-valid" name="validFor" value={validFor} onChange={(e) => setValidFor(e.target.value)}>
+              <option value="24h">24 hours</option>
+              <option value="48h">48 hours</option>
+              <option value="7d">7 days</option>
+              <option value="date">End date</option>
+            </Select>
+            {validFor === "date" && (
+              <Input type="date" name="untilDate" aria-label="Last day" required min={today}
+                value={untilDate} onChange={(e) => setUntilDate(e.target.value)} />
+            )}
+          </div>
+        </div>
+        <div>
+          <Button type="submit" disabled={pending}>
+            {pending ? "Creating…" : "Create demo login"}
+          </Button>
+        </div>
+      </form>
+      <div aria-live="polite">
+        {state.error && <p className="mt-3 text-sm text-bad">{state.error}</p>}
+        {state.text && (
+          <div className="mt-4 rounded-control border border-line bg-surface-alt px-4 py-4">
+            <p className="mb-2 text-sm text-ink">
+              Login created. Copy this message for the client now: the password can&apos;t be shown again.
+            </p>
+            <pre className="mb-3 whitespace-pre-wrap break-words font-mono text-[13px] text-ink">{state.text}</pre>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(state.text!);
+                  setCopied("yes");
+                } catch {
+                  setCopied("failed");
+                }
+              }}
+            >
+              {copied === "yes" ? "Copied" : "Copy message"}
+            </Button>
+            {copied === "failed" && (
+              <p className="mt-2 text-sm text-bad">This browser blocked copying. Select the message above and copy it yourself.</p>
+            )}
+          </div>
+        )}
+      </div>
+    </Panel>
+  );
+}
+
+export function ExtendDemoLogin({ userId }: { userId: string }) {
+  const [state, formAction, pending] = useActionState(
+    async (_p: ActionResult, fd: FormData) => extendDemoLogin(fd),
+    { ok: false }
+  );
+  return (
+    <form action={formAction} className="flex items-center gap-2">
+      <input type="hidden" name="userId" value={userId} />
+      <Button type="submit" variant="secondary" disabled={pending} className="px-3 py-1.5">
+        {pending ? "…" : "Add 24 hours"}
+      </Button>
+      {state.error && <span className="text-[13px] text-bad">{state.error}</span>}
+    </form>
   );
 }
 

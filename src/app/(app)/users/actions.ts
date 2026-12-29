@@ -7,8 +7,9 @@ import { prisma } from "@/lib/prisma";
 import { safeAction } from "@/lib/action-errors";
 import { requireOwnerApi } from "@/lib/guards";
 import { audit } from "@/lib/audit";
+import { dateTimeLabel, dayEnd } from "@/lib/dates";
 import { MIN_PASSWORD_LENGTH } from "@/lib/login-guard";
-import { DEFAULT_STAFF_PERMISSIONS, PERMISSIONS, cleanPermissions } from "@/lib/permissions";
+import { DEFAULT_STAFF_PERMISSIONS, DEMO_PERMISSIONS, PERMISSIONS, cleanPermissions } from "@/lib/permissions";
 
 export type ActionResult = { ok: boolean; error?: string; message?: string };
 
@@ -85,6 +86,64 @@ export async function createUser(formData: FormData): Promise<ActionResult> {
 }, (error) => ({ ok: false, error }));
 }
 
+// --- Demo logins: a staff login for one client that ends by itself ---------
+const HOUR_MS = 3_600_000;
+const DEMO_HOURS: Record<string, number> = { "24h": 24, "48h": 48, "7d": 7 * 24 };
+
+const demoSchema = z.object({
+  clientName: z.string().trim().min(1, "Type the client's name").max(60, "Keep the client's name under 60 characters"),
+  password: z.string().min(MIN_PASSWORD_LENGTH, `Password must be at least ${MIN_PASSWORD_LENGTH} characters`),
+  validFor: z.enum(["24h", "48h", "7d", "date"]),
+  untilDate: z.string().optional(),
+});
+
+export type DemoLoginResult = ActionResult & { login?: { username: string; until: string } };
+
+export async function createDemoLogin(formData: FormData): Promise<DemoLoginResult> {
+  return safeAction<DemoLoginResult>(async () => {
+    const actor = await requireOwnerApi();
+    const parsed = demoSchema.safeParse(Object.fromEntries(formData));
+    if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
+    const d = parsed.data;
+
+    let expiresAt: Date;
+    if (d.validFor === "date") {
+      expiresAt = dayEnd(d.untilDate ?? ""); // the whole of that day counts
+      if (Number.isNaN(expiresAt.getTime())) return { ok: false, error: "Pick the last day" };
+      if (expiresAt.getTime() <= Date.now()) return { ok: false, error: "The last day can't be in the past" };
+    } else {
+      expiresAt = new Date(Date.now() + DEMO_HOURS[d.validFor] * HOUR_MS);
+    }
+
+    // "Ali Traders" → ali-traders, then ali-traders-2 … A name with no English
+    // letters or digits becomes "client".
+    const slug = d.clientName.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 30).replace(/^-+|-+$/g, "");
+    const base = slug.length >= 3 ? slug : slug ? `client-${slug}` : "client";
+    const taken = new Set(
+      (await prisma.user.findMany({ where: { username: { startsWith: base } }, select: { username: true } })).map((u) => u.username)
+    );
+    let username = base;
+    for (let n = 2; taken.has(username); n++) username = `${base}-${n}`;
+
+    const user = await prisma.user.create({
+      data: {
+        name: d.clientName,
+        username,
+        passwordHash: await bcrypt.hash(d.password, 10),
+        role: "STAFF",
+        permissions: DEMO_PERMISSIONS,
+        mcpEnabled: false,
+        expiresAt,
+      },
+    });
+
+    const until = dateTimeLabel(expiresAt);
+    await audit({ id: actor.id, username: actor.username }, "USER_CREATE", "User", user.id, `Created demo login “${username}”, ends ${until}`);
+    revalidatePath("/users");
+    return { ok: true, login: { username, until } };
+  }, (error) => ({ ok: false, error }));
+}
+
 const toggleSchema = z.object({ userId: z.string().min(1) });
 
 // Deactivate rather than delete, so the activity history stays meaningful.
@@ -121,6 +180,26 @@ export async function toggleUserActive(formData: FormData): Promise<ActionResult
     revalidatePath("/users");
     return { ok: true, message: `${user.username} ${user.active ? "deactivated" : "reactivated"}` };
 }, (error) => ({ ok: false, error }));
+}
+
+/** 24 hours more: from the end time, or from now when it has already passed. */
+export async function extendDemoLogin(formData: FormData): Promise<ActionResult> {
+  return safeAction(async () => {
+    const actor = await requireOwnerApi();
+    const parsed = toggleSchema.safeParse(Object.fromEntries(formData));
+    if (!parsed.success) return { ok: false, error: "Invalid input" };
+
+    const user = await prisma.user.findUnique({ where: { id: parsed.data.userId } });
+    if (!user) return { ok: false, error: "User not found" };
+    if (!user.expiresAt) return { ok: false, error: "This login has no end time" };
+
+    const expiresAt = new Date(Math.max(user.expiresAt.getTime(), Date.now()) + 24 * HOUR_MS);
+    await prisma.user.update({ where: { id: user.id }, data: { expiresAt } });
+    const until = dateTimeLabel(expiresAt);
+    await audit({ id: actor.id, username: actor.username }, "USER_EXTEND", "User", user.id, `Demo login “${user.username}” now ends ${until}`);
+    revalidatePath("/users");
+    return { ok: true, message: `Now ends ${until}` };
+  }, (error) => ({ ok: false, error }));
 }
 
 // --- Staff permissions (client request 2026-12-05) -------------------------

@@ -24,7 +24,7 @@ No technical knowledge needed. Keep it handy for the first few weeks.
 14. [Cash & Bank](#14-cash--bank)
 15. [Expenses](#15-expenses)
 16. [Reports & Profit](#16-reports--profit)
-17. [Changing passwords](#17-changing-passwords)
+17. [Changing passwords and demo logins](#17-changing-passwords-and-demo-logins)
 18. [Daily / weekly / monthly routine](#18-daily--weekly--monthly-routine)
 19. [What the system does NOT do](#19-what-the-system-does-not-do)
 20. [Common questions & problems](#20-common-questions--problems)
@@ -55,7 +55,7 @@ It works on the office computer **and** on your phone, and your data is stored s
 > **Tip:** If you're unsure what you typed, tap **Show** next to the password box to reveal it.
 
 **Your login details are provided separately by your developer.** The very first thing you
-should do is change both passwords — see [section 17](#17-changing-passwords).
+should do is change both passwords — see [section 17](#17-changing-passwords-and-demo-logins).
 
 To log out, tap **Sign out** at the bottom of the menu.
 
@@ -144,7 +144,7 @@ The system fits phone screens automatically.
 Do these steps **in this order** — later steps depend on earlier ones.
 
 ### Step 1 — Change both passwords
-Go to **Users** → set a new password for Owner and for Staff. (See [section 17](#17-changing-passwords).)
+Go to **Users** → set a new password for Owner and for Staff. (See [section 17](#17-changing-passwords-and-demo-logins).)
 
 ### Step 2 — Check your units (and stock locations)
 Go to **Categories** → **Units**. Make sure every unit you sell in is there — Piece, Meter,
@@ -710,7 +710,21 @@ Excel stock export also gets a quantity column per location.
 
 ---
 
-## 17. Changing passwords
+## 17. Changing passwords and demo logins
+
+### Giving a client a demo login
+*Owner only.* Go to **Users** → **New demo login**.
+1. Type the **Client name**. The username is made from it.
+2. Type a **Password** or tap **Generate**.
+3. Choose how long it works: 24 hours, 48 hours, 7 days, or up to the end of a date.
+4. Tap **Create demo login**, then **Copy message**, and paste it to the client. The password can't be
+   shown again.
+
+It opens Billing (and making bills), Products and Customer Credit only. To show more, tick more pages
+under that login. When the time ends, the client's next click takes them to the sign-in page. Under
+**Logins**, **Add 24 hours** gives more time and **Deactivate** ends it early.
+
+### Changing a password
 
 *Owner only.* Go to **Users**. You'll see both accounts (Owner and Staff).
 

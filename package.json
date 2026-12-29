@@ -49,6 +49,7 @@
     "db:backup": "tsx scripts/backup-db.mts",
     "db:restore": "tsx scripts/restore-db.mts",
     "demo:seed": "tsx scripts/seed-demo.mts",
+    "verify:demo-login": "tsx scripts/verify-demo-login.mts",
     "verify:mcp": "tsx scripts/verify-mcp.mts"
   },
   "dependencies": {

@@ -3,6 +3,13 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Demo logins that end by themselves (2026-12-29)
+
+- **Users → New demo login.** Type the client's name, type or generate a password, and choose how long
+  it works. You get a message to copy to the client.
+- It opens Billing, Products and Customer Credit only, and stops at the end time, even for someone
+  already signed in. **Add 24 hours** gives more time.
+
 ## Safer sign-in, stock and cash (2026-12-28)
 
 - **Wrong passwords.** After 5 wrong tries a login is paused for 15 minutes, in the app and on the AI

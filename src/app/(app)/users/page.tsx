@@ -1,11 +1,15 @@
 import { headers } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { requireOwnerPage } from "@/lib/guards";
+import { dateInputValue, dateTimeLabel } from "@/lib/dates";
+import { isExpired } from "@/lib/login-guard";
 import { getMcpResourceUrl, getOriginFromHost } from "@/lib/mcp/oauth";
 import { Badge, EmptyState, Panel, PanelHeader, PageHeader } from "@/components/ui";
 import {
   AddUserForm,
   ChangePasswordForm,
+  DemoLoginForm,
+  ExtendDemoLogin,
   McpEndpointCopy,
   PermissionsForm,
   RevokeMcpTokenButton,
@@ -34,7 +38,8 @@ export default async function UsersPage() {
     }),
     headers(),
   ]);
-  const mcpEndpoint = getMcpResourceUrl(getOriginFromHost(reqHeaders.get("host")));
+  const origin = getOriginFromHost(reqHeaders.get("host"));
+  const mcpEndpoint = getMcpResourceUrl(origin);
 
   return (
     <div>
@@ -42,6 +47,10 @@ export default async function UsersPage() {
         title="Users"
         description="Logins, roles and what each staff login can open. Passwords are stored scrambled (hashed) — never in plain text."
       />
+
+      <div className="mb-6">
+        <DemoLoginForm link={origin} today={dateInputValue(new Date())} />
+      </div>
 
       <div className="mb-6">
         <AddUserForm />
@@ -71,6 +80,12 @@ export default async function UsersPage() {
                 <Badge tone="neutral">{u.role}</Badge>
                 {u.mcpEnabled && <Badge tone="green">AI / MCP</Badge>}
                 {!u.active && <Badge tone="red">Deactivated</Badge>}
+                {u.expiresAt && (
+                  <Badge tone={isExpired(u) ? "red" : "amber"}>
+                    {isExpired(u) ? "Ended" : "Ends"} {dateTimeLabel(u.expiresAt)}
+                  </Badge>
+                )}
+                {u.active && u.expiresAt && <ExtendDemoLogin userId={u.id} />}
                 {u.active && <ToggleMcp userId={u.id} enabled={u.mcpEnabled} />}
                 <ToggleActive userId={u.id} active={u.active} />
               </div>

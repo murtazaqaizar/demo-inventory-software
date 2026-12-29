@@ -46,6 +46,13 @@ export function dayEnd(value: string): Date {
   return new Date(`${value}T23:59:59.999`);
 }
 
+/** "31 Dec 2026, 10:30 PM", in the shop's time. */
+export function dateTimeLabel(d: Date): string {
+  return d.toLocaleString("en-US", {
+    day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit",
+  }).replace(/^(\w+) (\d+), (\d+), /, "$2 $1 $3, ");
+}
+
 /**
  * True when `d` falls on today's date in the shop's time zone. Bills and
  * purchases can be changed freely only on the day they were entered; after that

@@ -25,6 +25,12 @@ export const SIGN_IN_ERROR = `Invalid username or password. After ${MAX_WRONG_TR
 export const passwordStamp = (passwordHash: string) =>
   createHash("sha256").update(passwordHash).digest("base64url").slice(0, 22);
 
+/** True once a demo login's end time has passed. Logins without one never end. */
+export const isExpired = (user: { expiresAt: Date | null }) =>
+  user.expiresAt !== null && user.expiresAt.getTime() <= Date.now();
+
+export const EXPIRED_ERROR = "This demo login has ended. Contact us if you need more time.";
+
 /** The user when the password is right and the login is not paused, else null. */
 export async function checkPassword(rawUsername: string, password: string) {
   const user = await prisma.user.findUnique({ where: { username: rawUsername.trim().toLowerCase() } });
@@ -63,7 +69,9 @@ export async function checkPassword(rawUsername: string, password: string) {
 
   await prisma.auditLog.update({
     where: { id: attempt.id },
-    data: { action: "LOGIN", summary: `${user.username} signed in`, createdAt: new Date() },
+    data: { action: "LOGIN", summary: isExpired(user)
+        ? `${user.username} tried to sign in after the login ended`
+        : `${user.username} signed in`, createdAt: new Date() },
   });
   return user;
 }

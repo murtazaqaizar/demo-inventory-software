@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/prisma";
 import { audit } from "@/lib/audit";
-import { checkPassword, passwordStamp, SIGN_IN_ERROR } from "@/lib/login-guard";
+import { checkPassword, EXPIRED_ERROR, isExpired, passwordStamp, SIGN_IN_ERROR } from "@/lib/login-guard";
 import {
   getMcpResourceUrl,
   getOriginFromHost,
@@ -61,12 +61,12 @@ export async function handleAuthorize(
 
   // Authenticate the approving user: use active NextAuth session if present,
   // otherwise validate inline username/password (also handles stale deactivated cookies).
-  let user: { id: string; username: string; active: boolean; mcpEnabled: boolean } | null = null;
+  let user: { id: string; username: string; active: boolean; mcpEnabled: boolean; expiresAt: Date | null } | null = null;
   const session = await auth();
   if (session?.user?.id) {
     const found = await prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { id: true, username: true, active: true, mcpEnabled: true, passwordHash: true },
+      select: { id: true, username: true, active: true, mcpEnabled: true, passwordHash: true, expiresAt: true },
     });
     // A browser signed in before the password changed must type the new one.
     if (found?.active && passwordStamp(found.passwordHash) === session.user.passwordStamp) {
@@ -82,12 +82,13 @@ export async function handleAuthorize(
     }
     const found = await checkPassword(username, password);
     if (!found) return { error: SIGN_IN_ERROR };
-    user = { id: found.id, username: found.username, active: found.active, mcpEnabled: found.mcpEnabled };
+    user = { id: found.id, username: found.username, active: found.active, mcpEnabled: found.mcpEnabled, expiresAt: found.expiresAt };
   }
 
   if (!user || !user.active) {
     return { error: "This login has been deactivated. Ask the shop owner." };
   }
+  if (isExpired(user)) return { error: EXPIRED_ERROR };
   if (!user.mcpEnabled) {
     return { error: "AI / MCP access is turned off for this login. Ask the owner to enable it on the Users page." };
   }
