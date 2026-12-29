@@ -58,8 +58,8 @@ deliberately not carried over — it is a different shop's history.
 - **Users** has three new ticks for this. They are off for existing staff logins until ticked.
 - The connection only reads. It never changes anything on the website.
 - If the website key was made with **Hide customer details**, orders show as "Customer 3959" with
-  no name, phone, address or note, and bills made from them start as a Cash Sale.
-- **Installing:** run the database migration `32_online_orders` before putting the new code live.
+  no name, phone, address or note, and bills made from them start as a Cash Sale, which must be paid in full.
+- **Installing:** run the database migration `36_online_orders` before putting the new code live.
 
 ## Line amounts and a discount on the bill (2026-12-12)
 
