@@ -19,7 +19,7 @@ export default async function ConnectionPage() {
     <div>
       <PageHeader
         title="Website connection"
-        description="The software reads orders from the website. It sends nothing back: no costs, ledgers, balances or stock. If one of them is down, the other keeps working."
+        description="The software reads orders from the website. Costs, ledgers, balances and customers never leave it. Stock counts go to the website only if you switch that on. If one of them is down, the other keeps working."
         action={<OnlineTabs current="connection" access={user.access} />}
       />
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
@@ -31,6 +31,8 @@ export default async function ConnectionPage() {
               startDate: c?.startDate ? dayOf(c.startDate) : c ? "" : dayOf(new Date()),
               stockLocationId: c?.stockLocationId ?? "",
               enabled: c?.enabled ?? false,
+              sendStock: c?.sendStock ?? false,
+              keepForCounter: String(c?.keepForCounter ?? 0),
             }}
             locations={locations.map((l) => ({ id: l.id, name: l.name }))}
           />
@@ -47,6 +49,15 @@ export default async function ConnectionPage() {
                 <dd>{c?.lastTryAt ? when(c.lastTryAt) : "Never"}</dd>
                 <dt className="text-ink-muted">Orders here</dt>
                 <dd className="font-mono">{orders}</dd>
+                {c?.sendStock && (
+                  <>
+                    <dt className="text-ink-muted">Stock sent</dt>
+                    <dd>
+                      {c.stockSentAt ? when(c.stockSentAt) : "Not yet"}
+                      {c.stockResult && <div className="text-[13px] text-ink-muted">{c.stockResult}</div>}
+                    </dd>
+                  </>
+                )}
               </dl>
               {c?.enabled && <RefreshButton label={c.lastError ? "Try again" : "Read now"} />}
               <p className="text-[13px] text-ink-muted">It reads about once a minute while someone has the software open, and catches up on anything it missed.</p>

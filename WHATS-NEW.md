@@ -36,6 +36,20 @@ deliberately not carried over — it is a different shop's history.
   and who it was paid to. **Personal / taken out for myself** records the owner's own money on the
   same page, kept out of business expenses and profit.
 
+## More for online orders (2026-12-30)
+
+- **To pack** prints the confirmed website orders: one list to collect the goods with, then one
+  part for each order. Goods already sent on a DC slip are left out.
+- **Daily tally** has **Mark as checked** for each day. If the day changes later, it says so.
+- **Asked for** lists what visitors ask the website for, and makes a purchase order from it. The
+  website does not say who asked. An order page has **Make a quotation**.
+- **Stock counts to the website.** Off until the owner switches it on in Connection. The website
+  then gets the stock here, less what website orders still need, less the pieces you keep for the
+  counter. The website key must allow it. If an order changed a count meanwhile, that product
+  waits for the next time, so nothing is sold twice.
+- The tally now knows the website's discounts, money given back, JazzCash, Easypaisa and card links.
+- **Database update:** migration `37_online_orders_more`. It only adds.
+
 ## Online Orders from the website (2026-12-27)
 
 - New **Online Orders** page under Sell. It lists the orders placed on the website and says,
@@ -56,7 +70,8 @@ deliberately not carried over — it is a different shop's history.
 - **Setting up:** on the website, go to Settings, Shop software, and make a key. Here, go to
   Online Orders, Connection, and paste the website address and the key.
 - **Users** has three new ticks for this. They are off for existing staff logins until ticked.
-- The connection only reads. It never changes anything on the website.
+- The connection reads. The only thing it can send is stock counts, and only if the owner
+  switches that on (see the next section).
 - If the website key was made with **Hide customer details**, orders show as "Customer 3959" with
   no name, phone, address or note, and bills made from them start as a Cash Sale, which must be paid in full.
 - **Installing:** run the database migration `36_online_orders` before putting the new code live.

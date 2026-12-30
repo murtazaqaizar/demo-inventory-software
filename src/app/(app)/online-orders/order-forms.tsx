@@ -6,7 +6,9 @@ import { ProductPicker, type PickerProduct } from "@/components/product-picker";
 import {
   acceptDifference,
   addCustomerFromOrder,
+  checkDay,
   closeOrder,
+  copyStockNow,
   linkBill,
   refreshOrders,
   removeMatch,
@@ -233,6 +235,38 @@ export function TallyNote({ orderRef, initial }: { orderRef: string; initial: st
       </Button>
       {said}
     </form>
+  );
+}
+
+/** Marks a day of orders as looked through, or takes the mark off. */
+export function DayCheckButton({ day, mark, checked }: { day: string; mark: string; checked: boolean }) {
+  const { pending, run, said } = useAction();
+  return (
+    <span className="inline-flex flex-col items-start gap-1">
+      <Button type="button" variant={checked ? "quiet" : "secondary"} size="sm" disabled={pending} aria-label={`${checked ? "Take off the check mark for" : "Mark as checked"} ${day}`} onClick={() => run(() => checkDay(day, mark, !checked))}>
+        {pending ? "Saving…" : checked ? "Undo" : "Mark as checked"}
+      </Button>
+      {said}
+    </span>
+  );
+}
+
+export function CopyStockButton({ count }: { count: number }) {
+  const { pending, run, said } = useAction();
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2.5">
+      <Button
+        type="button"
+        size="sm"
+        disabled={pending}
+        onClick={() => {
+          if (window.confirm(`Set about ${count} stock count${count === 1 ? "" : "s"} on the website to what this software has?`)) run(copyStockNow);
+        }}
+      >
+        {pending ? "Copying…" : "Copy stock to the website"}
+      </Button>
+      {said}
+    </span>
   );
 }
 

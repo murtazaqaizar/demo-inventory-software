@@ -3,6 +3,7 @@
 import { prisma } from "@/lib/prisma";
 import { docTotal, getLaterPaidByInvoice } from "@/lib/receivables";
 import { num } from "@/lib/sql";
+import { PAID_BEFORE } from "./tally";
 
 export type CashToCome = { ref: string; status: string; payment: string; placedAt: Date; bill: { id: string; number: number }; customer: string; owingPaisa: number };
 
@@ -22,7 +23,7 @@ export async function cashToCome(): Promise<CashToCome[]> {
     },
   });
   const [orders, later] = await Promise.all([
-    prisma.websiteOrder.findMany({ where: { ref: { in: bills.map((b) => b.websiteRef!) }, payment: { not: "BANK" }, status: { not: "CANCELLED" } }, select: { ref: true, status: true, payment: true, placedAt: true } }),
+    prisma.websiteOrder.findMany({ where: { ref: { in: bills.map((b) => b.websiteRef!) }, payment: { notIn: PAID_BEFORE }, status: { not: "CANCELLED" } }, select: { ref: true, status: true, payment: true, placedAt: true } }),
     getLaterPaidByInvoice(bills.map((b) => b.customerId)),
   ]);
   const byRef = new Map(orders.map((o) => [o.ref, o]));

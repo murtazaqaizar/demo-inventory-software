@@ -12,8 +12,8 @@ import { getConnection, syncWebsite } from "@/lib/website/sync";
 import { websiteOrigin } from "@/lib/website/client";
 import { pkPhone } from "@/lib/website/tally";
 
-// Nothing in this file changes a bill's goods or money, or stock, or the website.
-// Linking only writes the website order's number on the bill.
+// Nothing in this file changes a bill's goods or money, or stock here. Linking only writes
+// the website order's number on the bill. Only copyStockNow changes the website: its counts.
 
 export type Result = { ok: boolean; error?: string; message?: string; confirm?: string };
 
@@ -145,6 +145,19 @@ export async function addCustomerFromOrder(ref: string): Promise<Result> {
   }, fail);
 }
 
+/** Someone looked through a day of orders. `mark` is the day as it was on screen. */
+export async function checkDay(day: string, mark: string, on: boolean): Promise<Result> {
+  return safeAction(async () => {
+    const user = await requirePermApi("onlineTally");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(day)) || String(mark).length > 100) return fail("That day is not right. Refresh the page.");
+    const by = user.name ?? user.username;
+    if (on) await prisma.websiteDayCheck.upsert({ where: { day }, update: { mark, by, at: new Date() }, create: { day, mark, by } });
+    else await prisma.websiteDayCheck.deleteMany({ where: { day } });
+    await audit(user, on ? "ONLINE_DAY_CHECK" : "ONLINE_DAY_UNCHECK", "WebsiteDay", day, `Website orders of ${day} ${on ? "marked as checked" : "no longer marked as checked"}`);
+    return done();
+  }, fail);
+}
+
 // --- Products ---------------------------------------------------------------
 
 const matchSchema = z.array(z.object({ code: z.string().min(1).max(80), productId: z.string().min(1).max(40) })).min(1, "Tick at least one product.").max(10_000);
@@ -176,6 +189,20 @@ export async function removeMatch(code: string): Promise<Result> {
   }, fail);
 }
 
+/** Owner only: makes the website's counts the same as here, now. */
+export async function copyStockNow(): Promise<Result> {
+  return safeAction(async () => {
+    const user = await requireOwnerApi();
+    if (!(await getConnection())?.sendStock) return fail("Switch on “Send stock counts” on the Connection page first.");
+    const res = await syncWebsite({ force: true, stock: true });
+    revalidatePath("/online-orders", "layout");
+    if (res.error) return fail(res.error);
+    if (!res.stock) return fail("The website was being read just now. Try again in a few seconds.");
+    await audit(user, "ONLINE_STOCK", "WebsiteConnection", "default", `Stock counts copied to the website. ${res.stock}`);
+    return done(res.stock);
+  }, fail);
+}
+
 // --- Connection (owner) -----------------------------------------------------
 
 const connectionSchema = z.object({
@@ -184,6 +211,8 @@ const connectionSchema = z.object({
   startDate: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/, "Pick a start date."),
   stockLocationId: z.string().max(40),
   enabled: z.boolean(),
+  sendStock: z.boolean(),
+  keepForCounter: z.number().int("Write a whole number of pieces to keep.").min(0, "Write how many pieces to keep, 0 or more.").max(10_000),
 });
 
 export async function saveConnection(input: unknown): Promise<Result> {
@@ -211,6 +240,8 @@ export async function saveConnection(input: unknown): Promise<Result> {
       enabled: d.enabled,
       startDate,
       stockLocationId: d.stockLocationId || null,
+      sendStock: d.sendStock,
+      keepForCounter: d.keepForCounter,
       ...(restart ? { cursorAt: null, cursorId: "" } : {}),
       ...(moved ? { productsAt: null, lastOkAt: null } : {}),
       ...(d.enabled ? {} : { lastError: null }),
@@ -221,7 +252,7 @@ export async function saveConnection(input: unknown): Promise<Result> {
       "ONLINE_CONNECTION",
       "WebsiteConnection",
       "default",
-      `Website connection ${d.enabled ? "on" : "off"}${url ? ` — ${url}` : ""}${d.key ? ", new key" : ""}${startDate ? `, orders from ${d.startDate}` : ""}`
+      `Website connection ${d.enabled ? "on" : "off"}${url ? ` — ${url}` : ""}${d.key ? ", new key" : ""}${startDate ? `, orders from ${d.startDate}` : ""}${d.sendStock ? `, stock counts sent, ${d.keepForCounter} kept for the counter` : ""}`
     );
     if (!d.enabled) return done("Saved. The connection is off. Orders already here stay.");
     const res = await syncWebsite({ force: true, products: moved || !!d.key });

@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
@@ -10,9 +11,10 @@ import { colorsOf } from "@/lib/variants";
 import { EmptyState, Panel, PageHeader, rowClass, tableClass, tdClass, tdNumClass, thClass, thNumClass } from "@/components/ui";
 import { Pagination, SearchBar } from "@/components/list-controls";
 import { waitingByProduct, websiteStock } from "@/lib/website/orders";
-import { getConnection } from "@/lib/website/sync";
+import { getConnection } from "@/lib/website/connection";
+import { planStock } from "@/lib/website/stock-copy";
 import { itemLabel, suggestProducts } from "@/lib/website/tally";
-import { MatchTable, RefreshButton, RemoveMatch, type MatchRow } from "../order-forms";
+import { CopyStockButton, MatchTable, RefreshButton, RemoveMatch, type MatchRow } from "../order-forms";
 import { FilterTabs, OnlineTabs, when } from "../parts";
 
 const PAGE_SIZE = 50;
@@ -30,6 +32,7 @@ export default async function WebsiteProductsPage({ searchParams }: { searchPara
     prisma.product.findMany({ include: PRODUCT_INCLUDE, orderBy: { code: "asc" } }),
     waitingByProduct(),
   ]);
+  const plan = user.role === "OWNER" && connection?.enabled && connection.sendStock ? await planStock(connection) : null;
   const byId = new Map(ours.map((p) => [p.id, p]));
   const active = ours.filter((p) => p.active);
   const stock = await websiteStock([...new Set(web.flatMap((w) => w.productId ?? []))], connection?.stockLocationId ?? null);
@@ -55,10 +58,12 @@ export default async function WebsiteProductsPage({ searchParams }: { searchPara
     const free = (stock.get(p.id) ?? 0) - (waiting.get(p.id) ?? 0);
     return [{ w, p, stock: stock.get(p.id) ?? 0, waiting: waiting.get(p.id) ?? 0, free }];
   });
-  const online = matched.filter((m) => m.w.isOnline);
+  const online = matched.filter((m) => m.w.isOnline && m.w.counted);
+  const keep = connection?.sendStock ? connection.keepForCounter : 0;
+  const wanted = (free: number) => Math.max(0, Math.floor(free / MILLI) - keep);
   const sellingNone = online.filter((m) => m.w.stockQty > 0 && m.free <= 0);
-  const different = online.filter((m) => m.w.stockQty * MILLI !== Math.max(0, m.free));
-  const belowCost = seeCost ? online.filter((m) => m.w.pricePaisa != null && m.p.latestCostPaisa > 0 && m.w.pricePaisa < m.p.latestCostPaisa) : [];
+  const different = online.filter((m) => m.w.stockQty !== wanted(m.free));
+  const belowCost = seeCost ? matched.filter((m) => m.w.isOnline && m.w.pricePaisa != null && m.p.latestCostPaisa > 0 && m.w.pricePaisa < m.p.latestCostPaisa) : [];
 
   const tabs = [
     { key: "unmatched", label: "Not matched", count: unmatched.length },
@@ -81,12 +86,19 @@ export default async function WebsiteProductsPage({ searchParams }: { searchPara
     <div>
       <PageHeader
         title="Website products and stock"
-        description="Which product here each website product is, and whether the stock agrees. This page only compares: it changes no stock, here or on the website."
+        description="Which product here each website product is, and whether the stock agrees. Stock here never changes from this page."
         action={<OnlineTabs current="products" access={user.access} />}
       />
       <div className="mb-4 flex flex-wrap items-center gap-3 text-[15px]">
         {connection?.enabled && <RefreshButton products label="Read products again" />}
+        {plan && plan.counts.length > 0 && <CopyStockButton count={plan.counts.length} />}
         <span className="text-ink-muted">{connection?.productsAt ? `Website products as of ${when(connection.productsAt)}` : "Website products not read yet"}</span>
+        {keep > 0 && <span className="text-ink-muted">{keep} of each kept for the counter</span>}
+        {user.role === "OWNER" && connection?.enabled && !connection.sendStock && (
+          <Link href="/online-orders/connection" className="text-accent underline">
+            Send stock counts to the website
+          </Link>
+        )}
       </div>
       <Panel>
         <SearchBar action="/online-orders/products" q={sp.q} placeholder="Code, brand, model or name">
@@ -127,7 +139,7 @@ export default async function WebsiteProductsPage({ searchParams }: { searchPara
               </thead>
               <tbody>
                 {cut(list).map(({ w, p, ...m }) => {
-                  const over = w.stockQty * MILLI - Math.max(0, m.free);
+                  const over = (w.stockQty - wanted(m.free)) * MILLI;
                   return (
                     <tr key={w.code} className={rowClass}>
                       <td className={tdClass} data-label="On the website">
@@ -153,7 +165,7 @@ export default async function WebsiteProductsPage({ searchParams }: { searchPara
                       ) : (
                         <>
                           <td className={tdNumClass} data-label="Website stock">
-                            {w.stockQty}
+                            {w.counted ? w.stockQty : "Not counted"}
                           </td>
                           <td className={tdNumClass} data-label="Stock here">
                             {formatQty(m.stock)}
@@ -161,8 +173,8 @@ export default async function WebsiteProductsPage({ searchParams }: { searchPara
                           <td className={tdNumClass} data-label="In orders with no bill">
                             {m.waiting ? formatQty(m.waiting) : "—"}
                           </td>
-                          <td className={`${tdNumClass} ${over > 0 ? "text-bad" : ""}`} data-label="Website is over by">
-                            {over === 0 ? "—" : over > 0 ? formatQty(over) : `−${formatQty(-over)}`}
+                          <td className={`${tdNumClass} ${over > 0 && w.counted ? "text-bad" : ""}`} data-label="Website is over by">
+                            {over === 0 || !w.counted ? "—" : over > 0 ? formatQty(over) : `−${formatQty(-over)}`}
                           </td>
                         </>
                       )}

@@ -16,6 +16,7 @@ const isLocal = !!url && ["localhost", "127.0.0.1", "::1"].includes(new URL(url)
 
 const { cleanRef, suggestBills, suggestProducts, tallyOrder } = await import("../src/lib/website/tally.js");
 const { orderSeed } = await import("../src/lib/website/bill-seed.js");
+const { countsToSend } = await import("../src/lib/website/stock-copy.js");
 const { websiteOrigin } = await import("../src/lib/website/client.js");
 type Order = Parameters<typeof tallyOrder>[0];
 type Bill = Parameters<typeof tallyOrder>[1][number];
@@ -40,6 +41,8 @@ const order = (over: Partial<Order> = {}): Order => ({
   customerPhone: "03001234567",
   shippingPaisa: 35_000,
   totalPaisa: 1_335_000,
+  discountPaisa: 0,
+  refundedPaisa: 0,
   placedAt: new Date("2026-12-20T08:00:00Z"),
   items: [DRILL, SAW],
   slips: [],
@@ -74,8 +77,14 @@ check("prices wrong but same total", kinds(t(order(), [bill({ items: [line("dril
 check("extra item", kinds(t(order(), [bill({ items: [...RIGHT, line("other", 1, 10_000)] })])), ["Total", "Items"]);
 check("no delivery on the bill", kinds(t(order(), [bill({ items: RIGHT.slice(0, 2) })])), ["Total", "Delivery"]);
 check("discount", kinds(t(order(), [bill({ discountPaisa: 50_000 })])), ["Total", "Discount"]);
+const cheaper = order({ discountPaisa: 50_000, totalPaisa: 1_285_000 });
+check("the same discount on both", [t(cheaper, [bill({ discountPaisa: 50_000 })]).state, kinds(t(cheaper, [bill({ discountPaisa: 50_000 })]))], ["MATCH", []]);
+check("discount forgotten on the bill", kinds(t(cheaper, [bill()])), ["Total", "Discount"]);
 check("under a rupee is rounding", kinds(t(order({ totalPaisa: 1_335_050 }), [bill()])), []);
 check("part returned", kinds(t(order(), [bill({ returnedPaisa: 300_000 })])), ["Return"]);
+check("returned here and given back on the website", kinds(t(order({ refundedPaisa: 300_000 }), [bill({ returnedPaisa: 300_000 })])), []);
+check("given back on the website only", kinds(t(order({ refundedPaisa: 300_000 }), [bill()])), ["Return"]);
+check("given back, but not the same amount", kinds(t(order({ refundedPaisa: 200_000 }), [bill({ returnedPaisa: 300_000 })])), ["Return"]);
 check("entered twice", kinds(t(order(), [bill(), bill({ number: 8 })])).includes("Entered twice"), true);
 check("two bills that make one order", t(order(), [bill({ items: [RIGHT[0]] }), bill({ number: 8, items: RIGHT.slice(1) })]).state, "MATCH");
 check("cancelled online, bill still active", kinds(t(order({ status: "CANCELLED" }), [bill()])), ["Cancelled"]);
@@ -84,6 +93,9 @@ check("bill voided, order still open", [t(order(), [bill({ status: "VOIDED" })])
 check("not enough stock", kinds(t(order(), [], new Map([...matches, ["PRD-1", { productId: "drill", stockMilli: 1000 }]]))), ["Stock"]);
 check("another phone is a note, not a conflict", [t(order(), [bill({ customerPhone: "03219999999" })]).state, t(order(), [bill({ customerPhone: "03219999999" })]).notes.map((n) => n.kind)], ["MATCH", ["Customer"]]);
 check("bank order paid in cash is a note", t(order({ payment: "BANK" }), [bill({ paidBy: ["CASH"] })]).notes.map((n) => n.kind), ["Payment"]);
+
+check("JazzCash order paid in cash is a note", t(order({ payment: "JAZZCASH" }), [bill({ paidBy: ["CASH"] })]).notes.map((n) => n.kind), ["Payment"]);
+check("JazzCash order paid online is right", t(order({ payment: "JAZZCASH" }), [bill({ paidBy: ["ONLINE"] })]).notes, []);
 
 // --- Unmatched items ---
 const none = new Map<string, { productId: string; stockMilli: number }>();
@@ -140,6 +152,31 @@ const made = orderSeed(order(), [], none, products, "c", "2026-12-20");
 const asBill = bill({ items: made.lines.map((l) => ({ productId: l.productId, description: l.description, qtyMilli: l.qty * 1000, ratePaisa: Math.round(l.rateRs * 100), isSample: false })) });
 check("a bill made that way tallies", [t(order(), [asBill], none).state, kinds(t(order(), [asBill], none))], ["MATCH", []]);
 
+check("the bill starts with the order's discount", orderSeed(cheaper, [], matches, products, "c", "2026-12-20").discountRs, 500);
+check("a discount already given is not given twice", orderSeed(cheaper, [bill({ items: [RIGHT[0]], discountPaisa: 50_000 })], matches, products, "c", "2026-12-20").discountRs, undefined);
+
+// --- Stock counts to the website ---
+const web = (code: string, productId: string, stockQty: number) => ({ code, productId, stockQty });
+check("only counts that differ, less what is kept for the counter", countsToSend([web("A", "a", 5), web("B", "b", 3), web("C", "c", 9)], new Map([["a", 5000], ["b", 5000], ["c", 1500]]), 2), {
+  shared: 0,
+  counts: [{ code: "A", was: 5, qty: 3 }, { code: "C", was: 9, qty: 0 }],
+});
+check("never below zero, and nothing known means none", countsToSend([web("A", "a", 1), web("B", "b", 1)], new Map([["a", -4000]]), 0).counts.map((c) => c.qty), [0, 0]);
+check("two website products that are one here are left out", countsToSend([web("A", "a", 0), web("B", "a", 0), web("C", "c", 0)], new Map([["a", 5000], ["c", 1000]]), 0), { shared: 2, counts: [{ code: "C", was: 0, qty: 1 }] });
+// Whatever the numbers: the website never offers more whole pieces than are free.
+let over = 0;
+for (let n = 0; n < 20_000; n++) {
+  const rnd = (max: number) => Math.floor(Math.random() * max);
+  const rows = Array.from({ length: 1 + rnd(6) }, (_, i) => web(`W${i}`, `p${rnd(6)}`, rnd(8)));
+  const free = new Map(rows.map((x) => [x.productId, rnd(12_000) - 3000]));
+  const keep = rnd(4);
+  const sent = countsToSend(rows, free, keep);
+  const after = new Map<string, number>();
+  for (const c of sent.counts) after.set(rows.find((x) => x.code === c.code)!.productId, (after.get(rows.find((x) => x.code === c.code)!.productId) ?? 0) + c.qty);
+  for (const [id, q] of after) if (q < 0 || (q > 0 && (q + keep) * 1000 > free.get(id)!)) over++;
+}
+check("20,000 random shops: never more than what is free", over, 0);
+
 // --- The website address ---
 check("addresses", ["example.com", "https://example.com/admin", "http://example.com", "http://localhost:3045", "javascript:alert(1)", "https://user:pw@example.com"].map(websiteOrigin), [
   "https://example.com",
@@ -159,7 +196,7 @@ if (!isLocal) {
   const ref = "ABS-1999-0001";
   const data = (status: string, updatedAt: string) => ({
     ref, status, fulfilment: "DELIVERY", payment: "COD", customerName: "Test", customerPhone: "03001234567", city: "Karachi", address: "Test", note: "",
-    subtotalPaisa: 1, shippingPaisa: 0, totalPaisa: 1, placedAt: "1999-01-01T00:00:00.000Z", updatedAt, items: [DRILL], slips: [],
+    subtotalPaisa: 1, shippingPaisa: 0, totalPaisa: 1, discountPaisa: 0, paidPaisa: 0, refundedPaisa: 0, courier: "", tracking: "", placedAt: "1999-01-01T00:00:00.000Z", updatedAt, items: [DRILL], slips: [],
   });
   const read = () => prisma.websiteOrder.findMany({ where: { ref }, select: { status: true, tallyNote: true } });
   try {

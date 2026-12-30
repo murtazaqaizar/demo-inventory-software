@@ -1,11 +1,13 @@
 import Link from "next/link";
 import { requirePage } from "@/lib/guards";
+import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/permissions";
 import { dayEnd, dayStart } from "@/lib/dates";
 import { formatPKR } from "@/lib/money";
 import { EmptyState, Panel, PanelHeader, PageHeader, inputClass, rowClass, tableClass, tdClass, tdNumClass, thClass, thNumClass } from "@/components/ui";
 import { billsWithUnknownRef, loadTallied, sinceStart, type TalliedOrder } from "@/lib/website/orders";
 import { cashToCome, onlineAndCounter } from "@/lib/website/money";
+import { DayCheckButton } from "../order-forms";
 import { OnlineTabs, PAYMENT, WEB_STATUS, dayOf, when } from "../parts";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -26,7 +28,24 @@ function sum(rows: TalliedOrder[]) {
   };
 }
 
+/** What a checked day looked like. If any of it moves, the check no longer covers the day. */
+const markOf = (s: ReturnType<typeof sum>) => [s.orders, s.ordersPaisa, s.entered, s.diffPaisa, s.closed].join("|");
+
 const signed = (paisa: number) => (paisa === 0 ? "—" : `${paisa > 0 ? "+" : "−"} ${formatPKR(Math.abs(paisa))}`);
+
+function DayCheck({ day, mark, check, mayTally }: { day: string; mark: string; check?: { mark: string; by: string; at: Date }; mayTally: boolean }) {
+  const same = check?.mark === mark;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      {check && (
+        <span className={`text-[13px] ${same ? "text-ok" : "text-warn"}`}>
+          {same ? "Checked" : "Changed since it was checked"} by {check.by}, {when(check.at)}
+        </span>
+      )}
+      {mayTally ? <DayCheckButton day={day} mark={mark} checked={same} /> : !check && "—"}
+    </div>
+  );
+}
 
 export default async function DailyTallyPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string }> }) {
   const user = await requirePage("onlineOrders");
@@ -35,14 +54,17 @@ export default async function DailyTallyPage({ searchParams }: { searchParams: P
   const to = DAY.test(sp.to ?? "") ? sp.to! : today;
   const from = DAY.test(sp.from ?? "") ? sp.from! : dayOf(new Date(dayStart(to).getTime() - 6 * 86_400_000));
   const seeSales = can(user.access, "reports");
-  const [rows, unknown, cash, sales] = await Promise.all([
+  const mayTally = can(user.access, "onlineTally");
+  const [rows, unknown, cash, sales, checks] = await Promise.all([
     loadTallied({ AND: [await sinceStart(), { placedAt: { gte: dayStart(from), lte: dayEnd(to) } }] }),
     billsWithUnknownRef(),
     cashToCome(),
     seeSales ? onlineAndCounter(dayStart(from), dayEnd(to)) : null,
+    prisma.websiteDayCheck.findMany({ where: { day: { gte: from, lte: to } } }),
   ]);
   const days = [...Map.groupBy(rows, (r) => dayOf(r.order.placedAt))].sort(([a], [b]) => (a < b ? 1 : -1));
   const all = sum(rows);
+  const checkOf = new Map(checks.map((c) => [c.day, c]));
   const line = (s: ReturnType<typeof sum>, bold = false) => (
     <>
       <td className={`${tdNumClass} ${bold ? "font-semibold" : ""}`} data-label="Website orders">
@@ -94,6 +116,7 @@ export default async function DailyTallyPage({ searchParams }: { searchParams: P
                     <th className={thNumClass}>Not entered</th>
                     <th className={thNumClass}>Difference on bills</th>
                     <th className={thNumClass}>Cancelled or not needed</th>
+                    <th className={thClass}>Checked</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -105,6 +128,9 @@ export default async function DailyTallyPage({ searchParams }: { searchParams: P
                         </Link>
                       </td>
                       {line(sum(list))}
+                      <td className={tdClass} data-label="Checked">
+                        <DayCheck day={day} mark={markOf(sum(list))} check={checkOf.get(day)} mayTally={mayTally} />
+                      </td>
                     </tr>
                   ))}
                   {days.length > 1 && (
@@ -113,6 +139,7 @@ export default async function DailyTallyPage({ searchParams }: { searchParams: P
                         All {days.length} days
                       </td>
                       {line(all, true)}
+                      <td className={tdClass} />
                     </tr>
                   )}
                 </tbody>

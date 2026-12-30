@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { Badge } from "@/components/ui";
 import { can, type Access } from "@/lib/permissions";
-import type { Tally } from "@/lib/website/tally";
+import { PAYMENT, type Tally } from "@/lib/website/tally";
+
+export { PAYMENT };
 
 export const WEB_STATUS: Record<string, string> = {
   PENDING: "New, not confirmed",
@@ -11,7 +13,6 @@ export const WEB_STATUS: Record<string, string> = {
   COMPLETED: "Completed",
   CANCELLED: "Cancelled",
 };
-export const PAYMENT: Record<string, string> = { COD: "Cash on delivery", BANK: "Bank transfer", PAY_AT_PICKUP: "Pay at pickup" };
 
 /** Pakistan time whatever clock the server runs on. */
 export const when = (d: Date) => d.toLocaleString("en-PK", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Karachi" });
@@ -26,10 +27,12 @@ export function TallyBadge({ tally }: { tally: Tally }) {
 
 const link = "inline-flex h-[34px] items-center rounded-control border px-3.5 text-sm font-medium transition-colors duration-150";
 
-export function OnlineTabs({ current, access }: { current: "orders" | "tally" | "products" | "connection"; access: Access }) {
+export function OnlineTabs({ current, access }: { current: "orders" | "tally" | "pack" | "asked" | "products" | "connection"; access: Access }) {
   const tabs = [
     { key: "orders", href: "/online-orders", label: "Orders", show: true },
     { key: "tally", href: "/online-orders/tally", label: "Daily tally", show: true },
+    { key: "pack", href: "/online-orders/pack", label: "To pack", show: true },
+    { key: "asked", href: "/online-orders/asked", label: "Asked for", show: can(access, "purchaseOrders") },
     { key: "products", href: "/online-orders/products", label: "Products and stock", show: can(access, "onlineMatch") },
     { key: "connection", href: "/online-orders/connection", label: "Connection", show: access.role === "OWNER" },
   ];

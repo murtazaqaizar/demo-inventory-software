@@ -2,10 +2,10 @@
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@/generated/prisma/client";
 import { getStockAtLocation, getStockMap } from "@/lib/stock";
-import { MILLI, lineAmount } from "@/lib/qty";
+import { lineAmount } from "@/lib/qty";
 import { num } from "@/lib/sql";
-import { tallyOrder, type Matched, type OrderItem, type Slip, type Tally, type TallyBill } from "./tally";
-import { getConnection } from "./sync";
+import { billedByGroup, tallyOrder, type Matched, type OrderItem, type Slip, type Tally, type TallyBill } from "./tally";
+import { getConnection } from "./connection";
 
 const BILL_SELECT = {
   id: true,
@@ -101,15 +101,23 @@ export async function notEnteredRefs(): Promise<string[]> {
   return (await prisma.$queryRaw<{ ref: string }[]>`SELECT o."ref" FROM "WebsiteOrder" o WHERE ${NOT_ENTERED}`).map((r) => r.ref);
 }
 
-/** What orders with no bill yet will take from our stock, by product (thousandths). */
+/** What website orders will still take from our stock, by product (thousandths): what is ordered and not billed yet. */
 export async function waitingByProduct(): Promise<Map<string, number>> {
-  const orders = (await prisma.websiteOrder.findMany({ where: { ref: { in: await notEnteredRefs() } }, select: { items: true } })) as unknown as { items: OrderItem[] }[];
-  const items = orders.flatMap((o) => o.items);
-  const matches = await loadMatches(items.map((i) => i.code));
+  const rows = await loadTallied({
+    AND: [
+      await sinceStart(),
+      { status: { not: "CANCELLED" }, closedAt: null },
+      { OR: [{ ref: { in: await notEnteredRefs() } }, { status: { in: ["PENDING", "CONFIRMED", "READY", "DISPATCHED"] } }] },
+    ],
+  });
+  const matches = await loadMatches(rows.flatMap((r) => r.order.items.map((i) => i.code)));
   const out = new Map<string, number>();
-  for (const i of items) {
-    const id = matches.get(i.code)?.productId;
-    if (id) out.set(id, (out.get(id) ?? 0) + i.qty * MILLI);
+  for (const { order, bills, tally } of rows) {
+    if (tally.accepted) continue; // the owner said the bill is right as it is
+    for (const g of billedByGroup(order.items, bills, matches).groups) {
+      const left = g.orderedMilli - g.billedMilli;
+      if (g.productId && left > 0) out.set(g.productId, (out.get(g.productId) ?? 0) + left);
+    }
   }
   return out;
 }

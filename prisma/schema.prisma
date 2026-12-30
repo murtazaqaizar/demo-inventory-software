@@ -1112,8 +1112,9 @@ model McpIdempotency {
 
 // ---------------------------------------------------------------------------
 // Website orders (client request 2026-12-27). READ-ONLY COPIES of what the website
-// says, so staff can tally them with bills. Nothing here moves stock or money, and
-// nothing is ever sent to the website. See src/lib/website.
+// says, so staff can tally them with bills. Nothing here moves stock or money. The one
+// thing that can be sent to the website is stock counts, and only when the owner
+// switches that on. See src/lib/website.
 // ---------------------------------------------------------------------------
 
 // How to reach the website. One row, id "default".
@@ -1131,6 +1132,11 @@ model WebsiteConnection {
   lastOkAt        DateTime?
   lastError       String?
   productsAt      DateTime? // last full copy of the product list
+  // Stock counts to the website. Off until the owner switches it on.
+  sendStock       Boolean   @default(false)
+  keepForCounter  Int       @default(0) // pieces of each product the website never offers
+  stockSentAt     DateTime?
+  stockResult     String    @default("") // what the last copy did, in words
   updatedAt       DateTime  @updatedAt
 }
 
@@ -1147,7 +1153,7 @@ model WebsiteOrder {
   ref              String   @unique // ABS-2026-1234; copying an order twice updates this row
   status           String // PENDING, CONFIRMED, READY, DISPATCHED, COMPLETED, CANCELLED
   fulfilment       String // DELIVERY, PICKUP
-  payment          String // COD, BANK, PAY_AT_PICKUP
+  payment          String // COD, BANK, PAY_AT_PICKUP, JAZZCASH, EASYPAISA, CARD
   customerName     String
   customerPhone    String
   city             String
@@ -1156,6 +1162,11 @@ model WebsiteOrder {
   subtotalPaisa    Int
   shippingPaisa    Int
   totalPaisa       Int
+  discountPaisa    Int      @default(0)
+  paidPaisa        Int      @default(0) // received so far, as the website has it
+  refundedPaisa    Int      @default(0)
+  courier          String   @default("")
+  tracking         String   @default("")
   items            Json // OrderItem[] in src/lib/website/tally.ts
   slips            Json // Slip[] (the website's DC slips)
   placedAt         DateTime
@@ -1176,6 +1187,15 @@ model WebsiteOrder {
   @@index([customerPhone])
 }
 
+// A day of website orders that someone looked through. `mark` is what the day looked
+// like then, so a later change shows.
+model WebsiteDayCheck {
+  day  String   @id // YYYY-MM-DD, Pakistan time
+  mark String
+  by   String
+  at   DateTime @default(now())
+}
+
 // The website's product list, and which of our products each one is.
 model WebsiteProduct {
   code       String    @id
@@ -1185,6 +1205,7 @@ model WebsiteProduct {
   pricePaisa Int? // null = price on request
   stockQty   Int
   isOnline   Boolean
+  counted    Boolean   @default(true) // false: the website sells it without counting, or as a set
   seenAt     DateTime
   productId  String?
   product    Product?  @relation(fields: [productId], references: [id], onDelete: SetNull)

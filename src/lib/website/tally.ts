@@ -19,6 +19,8 @@ export type TallyOrder = {
   customerPhone: string;
   shippingPaisa: number;
   totalPaisa: number;
+  discountPaisa: number;
+  refundedPaisa: number; // given back, as the website has it
   placedAt: Date;
   items: OrderItem[];
   slips: Slip[];
@@ -52,6 +54,10 @@ export type Tally = {
   billedPaisa: number;
   late: boolean; // confirmed more than a day ago and still not entered
 };
+
+export const PAYMENT: Record<string, string> = { COD: "Cash on delivery", BANK: "Bank transfer", PAY_AT_PICKUP: "Pay at pickup", JAZZCASH: "JazzCash", EASYPAISA: "Easypaisa", CARD: "Card, by payment link" };
+/** Paid from an account, not in cash. */
+export const PAID_BEFORE = ["BANK", "JAZZCASH", "EASYPAISA", "CARD"];
 
 const DAY_MS = 86_400_000;
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -165,17 +171,30 @@ export function tallyOrder(order: TallyOrder, bills: TallyBill[], matches: Map<s
       add("Delivery", `Delivery is ${formatPKR(order.shippingPaisa)} on the website, ${delivery ? formatPKR(delivery) : "nothing"} on the bill.`);
     }
     const discount = live.reduce((s, b) => s + b.discountPaisa, 0);
-    if (discount > 0) add("Discount", `The bill gives ${formatPKR(discount)} discount. The website order has none.`);
+    if (Math.abs(discount - order.discountPaisa) >= 100) {
+      add("Discount", order.discountPaisa ? `Discount is ${formatPKR(order.discountPaisa)} on the website, ${discount ? formatPKR(discount) : "nothing"} on the bill.` : `The bill gives ${formatPKR(discount)} discount. The website order has none.`);
+    }
     const returned = live.reduce((s, b) => s + b.returnedPaisa, 0);
-    if (returned > 0) add("Return", `${formatPKR(returned)} was returned against the bill. The website order is still open or completed.`);
+    const refunded = order.refundedPaisa;
+    if (Math.abs(returned - refunded) >= 100) {
+      add(
+        "Return",
+        !refunded
+          ? `${formatPKR(returned)} was returned against the bill. The website order shows no money given back.`
+          : !returned
+            ? `${formatPKR(refunded)} was given back on the website, but there is no return against the bill.`
+            : `${formatPKR(returned)} was returned against the bill, ${formatPKR(refunded)} was given back on the website.`
+      );
+    }
 
     const phone = pkPhone(order.customerPhone);
     // A blank phone means the website hides customer details, so there is nothing to compare.
     const other = live.filter((b) => phone && !b.isCashCustomer && b.customerPhone && pkPhone(b.customerPhone) !== phone);
     if (other.length) notes.push({ kind: "Customer", text: `The phone number on ${billNames(other)} is not the one on the website order.` });
     const methods = new Set(live.flatMap((b) => b.paidBy));
-    if (order.payment === "BANK" && methods.has("CASH")) notes.push({ kind: "Payment", text: "The website says bank transfer, the bill took cash." });
-    if (order.payment !== "BANK" && (methods.has("ONLINE") || methods.has("CHEQUE"))) {
+    const before = PAID_BEFORE.includes(order.payment);
+    if (before && methods.has("CASH")) notes.push({ kind: "Payment", text: `The website says ${PAYMENT[order.payment]}, the bill took cash.` });
+    if (!before && (methods.has("ONLINE") || methods.has("CHEQUE"))) {
       notes.push({ kind: "Payment", text: "The website says cash, the bill was paid online or by cheque." });
     }
   }

@@ -53,6 +53,11 @@ export default async function OnlineOrderPage({ params }: { params: Promise<{ re
             <Link href="/online-orders">
               <Button variant="secondary">All online orders</Button>
             </Link>
+            {can(user.access, "quotations") && !live.length && o.status !== "CANCELLED" && (
+              <Link href={`/quotations/new?order=${o.ref}`}>
+                <Button variant="secondary">Make a quotation</Button>
+              </Link>
+            )}
             {mayBill && leftToBill && o.status !== "CANCELLED" && !o.closedAt && (
               <Link href={`/online-orders/${o.ref}/bill`}>
                 <Button>{live.length ? "Bill the rest" : "Make the bill"}</Button>
@@ -165,10 +170,28 @@ export default async function OnlineOrderPage({ params }: { params: Promise<{ re
             <dl className="ml-auto grid max-w-sm grid-cols-[1fr_auto] gap-x-6 gap-y-1 px-6 py-4 text-[15px]">
               <dt className="text-ink-muted">Items</dt>
               <dd className="text-right font-mono">{formatPKR(o.subtotalPaisa)}</dd>
+              {o.discountPaisa > 0 && (
+                <>
+                  <dt className="text-ink-muted">Discount</dt>
+                  <dd className="text-right font-mono">−{formatPKR(o.discountPaisa)}</dd>
+                </>
+              )}
               <dt className="text-ink-muted">Delivery</dt>
               <dd className="text-right font-mono">{o.shippingPaisa ? formatPKR(o.shippingPaisa) : "Free"}</dd>
               <dt className="font-semibold">Order total</dt>
               <dd className="text-right font-mono font-semibold">{formatPKR(o.totalPaisa)}</dd>
+              {o.paidPaisa > 0 && (
+                <>
+                  <dt className="text-ink-muted">Received on the website</dt>
+                  <dd className="text-right font-mono">{formatPKR(o.paidPaisa)}</dd>
+                </>
+              )}
+              {o.refundedPaisa > 0 && (
+                <>
+                  <dt className="text-ink-muted">Given back</dt>
+                  <dd className="text-right font-mono">{formatPKR(o.refundedPaisa)}</dd>
+                </>
+              )}
             </dl>
           </Panel>
 
@@ -268,6 +291,14 @@ export default async function OnlineOrderPage({ params }: { params: Promise<{ re
               <dd>{WEB_STATUS[o.status] ?? o.status}</dd>
               <dt className="text-ink-muted">Payment</dt>
               <dd>{PAYMENT[o.payment] ?? o.payment}</dd>
+              {(o.courier || o.tracking) && (
+                <>
+                  <dt className="text-ink-muted">Courier</dt>
+                  <dd>
+                    {o.courier} <span className="font-mono">{o.tracking}</span>
+                  </dd>
+                </>
+              )}
               <dt className="text-ink-muted">DC slips</dt>
               <dd>
                 {slips.length

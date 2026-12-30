@@ -8,7 +8,7 @@ import { billedByGroup, itemLabel, type Matched, type OrderItem, type TallyBill 
 type Product = { id: string; category: { unit: Unit } | null; colors: { color: ColorRef }[] };
 
 export function orderSeed(
-  order: { ref: string; items: OrderItem[]; shippingPaisa: number },
+  order: { ref: string; items: OrderItem[]; shippingPaisa: number; discountPaisa: number },
   bills: TallyBill[],
   matches: Map<string, Matched>,
   products: Product[], // the ones that can be sold now
@@ -43,5 +43,6 @@ export function orderSeed(
   if (delivery > 0) {
     lines.push({ productId: null, colorId: null, description: "Delivery charge", unit: PIECE.short, qty: 1, rateRs: delivery / 100, costRs: 0, isSample: false });
   }
-  return { customerId, date: today, lines, payments: [], websiteRef: order.ref };
+  const discount = order.discountPaisa - bills.reduce((s, b) => s + (b.status === "VOIDED" ? 0 : b.discountPaisa), 0);
+  return { customerId, date: today, lines, payments: [], websiteRef: order.ref, ...(discount > 0 && { discountRs: discount / 100 }) };
 }
