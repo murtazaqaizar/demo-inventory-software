@@ -7,7 +7,18 @@ import { formatPKR } from "@/lib/money";
 
 // `paidLaterPaisa`: account payments currently applied to this bill. Voiding does
 // not undo them — they stay on the customer's account and settle their next bill.
-export function VoidButton({ invoiceId, number, paidLaterPaisa = 0 }: { invoiceId: string; number: number; paidLaterPaisa?: number }) {
+// `outsidePaidPaisa`: money the bill paid out for outside items; voiding puts it back.
+export function VoidButton({
+  invoiceId,
+  number,
+  paidLaterPaisa = 0,
+  outsidePaidPaisa = 0,
+}: {
+  invoiceId: string;
+  number: number;
+  paidLaterPaisa?: number;
+  outsidePaidPaisa?: number;
+}) {
   const [open, setOpen] = useState(false);
   const [state, formAction, pending] = useActionState(
     async (_p: { ok: boolean; error?: string }, fd: FormData) => voidInvoice(fd),
@@ -41,6 +52,12 @@ export function VoidButton({ invoiceId, number, paidLaterPaisa = 0 }: { invoiceI
           {formatPKR(paidLaterPaisa)} paid later on the customer&apos;s account is applied to this bill. After voiding it stays
           on their account as an advance and will settle their next bill. If that payment was also a mistake, reverse it
           from the customer&apos;s statement.
+        </span>
+      )}
+      {outsidePaidPaisa > 0 && (
+        <span className="basis-full text-[13px] text-warn">
+          This bill took {formatPKR(outsidePaidPaisa)} out of Cash or Bank for items bought from outside. Voiding puts that
+          money back. If you really spent it, enter it again on the Purchases or Expenses page.
         </span>
       )}
       {state.error && <span className="basis-full text-[13px] text-bad">{state.error}</span>}

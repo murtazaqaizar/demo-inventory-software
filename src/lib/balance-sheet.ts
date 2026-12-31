@@ -58,10 +58,11 @@ export async function getBalanceSheet(): Promise<BalanceSheet> {
       getIncomeStatement(EVER.from, EVER.to),
       getIncomeStatement(year.from, year.to),
       // Cash and bank movements by what they were for. A purchase for an outside
-      // sale (noStock) is kept apart: it never became stock.
+      // sale (noStock) is kept apart: it never became stock. Money a bill paid out
+      // for an outside item (invoiceId) is the same thing without the purchase.
       prisma.$queryRaw<{ type: string; purchase: boolean; outside: boolean; amount: Num }[]>`
-        SELECT mm."type"::text AS "type", mm."purchaseId" IS NOT NULL AS "purchase",
-               COALESCE(p."noStock", false) AS "outside", SUM(mm."amountPaisa") AS "amount"
+        SELECT mm."type"::text AS "type", (mm."purchaseId" IS NOT NULL OR mm."invoiceId" IS NOT NULL) AS "purchase",
+               (COALESCE(p."noStock", false) OR mm."invoiceId" IS NOT NULL) AS "outside", SUM(mm."amountPaisa") AS "amount"
         FROM "MoneyMovement" mm
         LEFT JOIN "Purchase" p ON p."id" = mm."purchaseId"
         GROUP BY 1, 2, 3
@@ -182,7 +183,7 @@ export async function getBalanceSheet(): Promise<BalanceSheet> {
     {
       label: "Outside goods: cost on bills against purchases",
       amountPaisa: num(billCosts[0]?.custom) - num(returnCosts[0]?.custom) + money((r) => r.purchase && r.outside) - ledger("outside"),
-      why: "Custom items on bills took their cost off profit, but no matching purchase (or a different amount) was recorded.",
+      why: "Custom items on bills took their cost off profit, but the money was not ticked as paid on the bill and no matching purchase was recorded.",
     },
     {
       label: "Goods on old paper bills",

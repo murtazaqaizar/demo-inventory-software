@@ -526,6 +526,7 @@ model Invoice {
   items       InvoiceItem[]
   movements   StockMovement[]
   payments    InvoicePayment[]
+  costsPaid   MoneyMovement[] // money paid out for outside goods on this bill
   allocations PaymentAllocation[] // later payments received against this bill
   creditNotes CreditNote[]
   quotation   Quotation? // set when this bill was made from an accepted quotation
@@ -577,6 +578,11 @@ model InvoiceItem {
   // On a custom line it is the optional cost the user typed (0 = not given).
   unitCostPaisa Int      @default(0)
   isSample      Boolean  @default(false) // free/bonus line (feature 18)
+  // Custom lines only (client request 2027-01-01): the account the goods were
+  // paid from on the spot. The bill then takes qty × cost out of it. Null = the
+  // cost is for profit only and no money moves.
+  costPaidFromId String?
+  costPaidFrom   MoneyAccount? @relation("OutsideCostPaidFrom", fields: [costPaidFromId], references: [id], onDelete: SetNull)
 
   @@index([invoiceId])
   @@index([productId])
@@ -742,6 +748,7 @@ model MoneyAccount {
   payments        Payment[]
   cheques         Cheque[]
   purchases       Purchase[] @relation("PurchasePaidFrom")
+  outsideCosts    InvoiceItem[] @relation("OutsideCostPaidFrom")
 }
 
 enum MoneyMovementType {
@@ -777,12 +784,18 @@ model MoneyMovement {
   // expense and the cash or bank movement stay tied together.
   expenseId   String?
   expense     Expense?          @relation(fields: [expenseId], references: [id], onDelete: SetNull)
+  // Set on money a bill paid out for outside goods (InvoiceItem.costPaidFromId):
+  // the PURCHASE_PAYMENT row and any VOID_REVERSAL of it. Money customers paid on
+  // the bill does not carry it.
+  invoiceId   String?
+  invoice     Invoice?          @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
 
   @@index([accountId])
   @@index([type])
   @@index([purchaseId])
   @@index([supplierEntryId])
   @@index([expenseId])
+  @@index([invoiceId])
 }
 
 // ---------------------------------------------------------------------------

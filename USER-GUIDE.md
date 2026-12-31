@@ -375,6 +375,17 @@ line before saving. A free sample line shows **Free**.
   intentional, or **Go back** to fix the price.
   *(Staff see the warning but never see the actual cost figure.)*
 
+### Paying for an outside item from the bill
+On a **+ Custom item** line, tick **I paid for this item now**, choose **Cash** or the **bank account** you
+paid from, and type **your cost**. When you save the bill, quantity × cost comes out of that account. It
+shows in Cash & Bank as "Bill #… bought … from outside".
+
+- Not ticked: no money moves. The cost is only used to work out your profit, as before.
+- Editing the bill corrects the money. Voiding the bill puts it back. If you really did spend it, enter it
+  again on Purchases or Expenses.
+- Don't also enter the same item on the **Purchases** page, or the money is taken out twice.
+- Profit doesn't change with the tick: the cost is counted once either way.
+
 ### d) Free samples / bonus items
 Tick **Free sample / bonus** on a line (e.g. "buy 10 get 1 free"). The rate becomes blank,
 the customer is charged nothing, stock still reduces, and the cost is still recorded so your

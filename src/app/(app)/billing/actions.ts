@@ -13,11 +13,12 @@ import { lockProducts } from "@/lib/stock-lock";
 import type { Prisma } from "@/generated/prisma/client";
 import { stockKey } from "@/lib/variants";
 import { SHOP_LOCATION_ID, locStockKey } from "@/lib/locations";
-import { belowCostNames, billTotal, buildLines, discountFor, discountRsSchema, itemRows, itemSchema, type BuiltLine } from "@/lib/bill-lines";
+import { belowCostNames, billTotal, billItemRows, buildLines, discountFor, discountRsSchema, itemSchema, type BuiltLine } from "@/lib/bill-lines";
 import { getCustomerBalance } from "@/lib/receivables";
 import { audit } from "@/lib/audit";
 import { can } from "@/lib/permissions";
 import { closedPeriodError } from "@/lib/period";
+import { changeOutsideCosts, outsideCostTotal, writeOutsideCosts } from "@/lib/outside-cost";
 import { cashSaleError, editLockError, sameMoney, shortStockError } from "@/lib/bill-rules";
 import {
   voidBlocker,
@@ -120,6 +121,9 @@ function oldBillProblem(d: InvoiceInput, mayEnterOld: boolean): string | null {
   if (d.isOld && !mayEnterOld) return "You don't have permission to enter old bills. Ask the owner.";
   if (d.recordOnly && d.payments.length > 0) {
     return "A record-only bill takes no payment. Remove the payment, or let the bill count in accounts.";
+  }
+  if (d.recordOnly && d.items.some((i) => !i.productId && i.costPaidFromId)) {
+    return 'A record-only bill moves no money. Untick "I paid for this item now", or let the bill count in accounts.';
   }
   return null;
 }
@@ -325,7 +329,7 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
           status: d.recordOnly ? "RECORD" : "ACTIVE",
           discountBps,
           discountPaisa,
-          items: { create: itemRows(lines).map((r) => ({ ...r, locationId: location.id })) },
+          items: { create: billItemRows(lines, location.id) },
         },
       });
 
@@ -348,6 +352,7 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
         },
         toPaymentInputs(d.payments)
       );
+      await writeOutsideCosts(tx, { id: invoice.id, number: invoice.number, date: billDate }, lines);
 
       // Close the quotation in the same transaction, so a bill can never exist
       // without its quotation being marked accepted (or the other way round).
@@ -385,7 +390,7 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
         discountPaisa ? ` after ${formatPKR(discountPaisa)} discount` : ""
       }${
         d.recordOnly ? " (record only)" : udhaarPaisa > 0 ? ` (${formatPKR(udhaarPaisa)} on udhaar)` : ""
-      }${d.isOld && d.oldBillNo ? ` — paper bill ${d.oldBillNo}` : ""}${quotation ? ` — from quotation Q-${quotation.number}` : ""}${
+      }${d.isOld && d.oldBillNo ? ` — paper bill ${d.oldBillNo}` : ""}${outsideCostTotal(lines) ? ` — ${formatPKR(outsideCostTotal(lines))} paid out for outside items` : ""}${quotation ? ` — from quotation Q-${quotation.number}` : ""}${
         location.id !== SHOP_LOCATION_ID ? ` — sold from ${location.name}` : ""
       }${replaced ? ` — re-issue of bill #${replaced.number}` : ""}${
         d.confirmShortStock ? ` — sold past stock: ${d.shortStockReason}` : ""
@@ -543,7 +548,7 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
           status: d.recordOnly ? "RECORD" : "ACTIVE",
           discountBps,
           discountPaisa,
-          items: { create: itemRows(lines).map((r) => ({ ...r, locationId: location.id })) },
+          items: { create: billItemRows(lines, location.id) },
         },
       });
 
@@ -565,6 +570,7 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
           newPayments
         );
       }
+      await changeOutsideCosts(tx, { id: old.id, number: old.number, oldDate: old.date, date: newDate }, lines);
       return null;
     }, TX_OPTIONS);
     if (shortNow) return { ok: false, shortStock: shortNow };
@@ -578,7 +584,7 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
         discountPaisa ? ` after ${formatPKR(discountPaisa)} discount` : ""
       }${
         d.recordOnly ? " (record only)" : ""
-      }${d.confirmShortStock ? ` — sold past stock: ${d.shortStockReason}` : ""}`
+      }${outsideCostTotal(lines) ? ` — ${formatPKR(outsideCostTotal(lines))} paid out for outside items` : ""}${d.confirmShortStock ? ` — sold past stock: ${d.shortStockReason}` : ""}`
     );
 
     revalidatePath("/billing");

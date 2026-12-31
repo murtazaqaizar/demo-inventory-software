@@ -3,6 +3,12 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Pay for an outside item from Cash or Bank on the bill (2027-01-01)
+
+- On a **Custom item**, tick **I paid for this item now** and choose Cash or a bank account. Your cost
+  comes out of that account when the bill is saved. Not ticked, no money moves, as before.
+- Editing the bill corrects the money, and voiding the bill puts it back. Profit is not affected.
+
 ## See and remove the entries behind samples and stock corrections (2026-12-31)
 
 - **Reports**: **See entries** next to **Free samples** and **Stock corrections** lists every entry
