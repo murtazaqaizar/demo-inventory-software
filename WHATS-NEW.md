@@ -3,6 +3,11 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## The full sales report on paper (2027-01-01)
+
+- **Sales report**, bill by bill: the **Margin** column was cut off when printed. Every column now
+  fits on A4.
+
 ## Pay for an outside item from Cash or Bank on the bill (2027-01-01)
 
 - On a **Custom item**, tick **I paid for this item now** and choose Cash or a bank account. Your cost

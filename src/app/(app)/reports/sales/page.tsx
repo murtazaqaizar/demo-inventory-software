@@ -79,7 +79,8 @@ export default async function SalesReportPage({
   const th = "border border-black/40 px-1.5 py-1 font-semibold";
   const td = "border border-black/40 px-1.5 py-1 align-middle";
   const num = `${td} text-right font-mono whitespace-nowrap`;
-  // Money cells drop the "Rs" (the headers carry it) so ten columns fit on A4.
+  // Money cells drop the "Rs" (the headers carry it), and `print-compact` in
+  // globals.css narrows the rest, so ten columns fit on A4.
   const rs = (paisa: number) => formatPKR(paisa).replace(/^Rs /, "");
   const qtyCell = `${td} text-right font-mono`;
   // One line per unit ("99 pcs" over "14.5 m"): units never add across.
@@ -183,7 +184,7 @@ export default async function SalesReportPage({
           </div>
 
           <div className="mt-3 overflow-x-auto">
-          <table className="w-full border-collapse text-[11px]">
+          <table className="print-compact w-full border-collapse text-[11px]">
             <thead>
               <tr className="text-left">
                 {byBill ? (
