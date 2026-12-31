@@ -22,6 +22,7 @@ const actionTone: Record<string, "neutral" | "green" | "amber" | "red"> = {
   INVOICE_VOID: "red",
   USER_DEACTIVATE: "red",
   LOGIN_FAILED: "amber",
+  STOCK_ENTRY_REMOVE: "red",
 };
 
 export default async function ActivityPage({

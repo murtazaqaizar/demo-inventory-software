@@ -42,6 +42,7 @@
     "verify:ledger": "tsx scripts/verify-ledger.mts",
     "verify:generated": "tsx scripts/verify-generated.mts",
     "verify:safety": "tsx scripts/verify-safety.mts",
+    "verify:stock-entries": "tsx scripts/verify-stock-entries.mts",
     "verify:accounting": "tsx scripts/verify-accounting.mts",
     "verify:money-links": "tsx scripts/verify-money-links.mts",
     "verify:money-account-required": "tsx scripts/verify-money-account-required.mts",
