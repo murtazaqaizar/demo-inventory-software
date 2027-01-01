@@ -20,7 +20,7 @@ import { productLabel } from "@/lib/product-label";
 import { formatQtyUnit, lineAmount, PIECE, qtyError, toMilli, unitOf } from "@/lib/qty";
 import { allocateLandedCost } from "@/lib/purchasing";
 import { poLabel } from "@/lib/purchase-orders";
-import { returnBillError } from "@/lib/returns";
+import { returnBillError, returnQtyProblem } from "@/lib/returns";
 import { getBusinessSettings } from "@/lib/settings";
 import { waLink } from "@/lib/whatsapp";
 import { createCustomer } from "@/app/(app)/customers/actions";
@@ -1474,6 +1474,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
             )
             .min(1, "Add at least one line")
             .max(100),
+          confirmMoreThanSold: z.boolean().default(false),
         }),
         annotations: WRITE_ANNOTATIONS,
       },
@@ -1558,6 +1559,23 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
             assertInt4(totalPaisa, "Cash refund total");
           }
 
+          const tooMany = await returnQtyProblem(
+            prisma,
+            customer.id,
+            args.invoiceId,
+            args.items.map((it) => {
+              const p = it.productId ? byId.get(it.productId) : undefined;
+              return {
+                productId: it.productId ?? null,
+                description: it.description ?? null,
+                name: p ? productLabel(p) : (it.description ?? "Item"),
+                unit: p ? unitOf(p).short : ((it.unitId && customUnits.get(it.unitId)) || PIECE).short,
+                qtyMilli: toMilli(it.qty),
+              };
+            })
+          );
+          if (tooMany?.error) throw new McpToolError(tooMany.error);
+
           let refundAccount: { id: string; name: string } | null = null;
           if (args.refundMethod === "CASH_REFUND" && totalPaisa > 0) {
             let cashAccountId: string;
@@ -1609,7 +1627,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
             return {
               mode: "preview",
               readyToCommit: true,
-              warnings: [],
+              warnings: tooMany?.warning ? [`${tooMany.warning} Pass confirmMoreThanSold: true on commit if the user approves.`] : [],
               summary,
               verificationUrl: buildPreviewUrl(origin, doc),
               visualCard: formatVisualCard(doc),
@@ -1631,9 +1649,16 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
                   reason: args.reason,
                   locationId: location.id,
                   items: args.items,
+                  confirmMoreThanSold: args.confirmMoreThanSold,
                 })
               );
-              if (!res.ok) throw new McpToolError(res.error ?? "Could not record return.");
+              if (!res.ok) {
+                throw new McpToolError(
+                  res.moreThanSold
+                    ? `${res.moreThanSold} Confirm with the user and retry with confirmMoreThanSold: true.`
+                    : (res.error ?? "Could not record return.")
+                );
+              }
               markCommitted({ entityType: "CreditNote", entityId: res.creditNoteId });
 
               await audit(

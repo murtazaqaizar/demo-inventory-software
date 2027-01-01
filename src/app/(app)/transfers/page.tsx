@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
+import { dayEnd, dayStart } from "@/lib/dates";
 import { requirePage } from "@/lib/guards";
 import { PRODUCT_BRAND, PRODUCT_UNIT } from "@/lib/products";
 import { productLabel } from "@/lib/product-label";
@@ -56,12 +57,8 @@ export default async function TransfersPage({
   if (sp.location) and.push({ OR: [{ fromLocationId: sp.location }, { toLocationId: sp.location }] });
   if (sp.from || sp.to) {
     const createdAt: Prisma.DateTimeFilter = {};
-    if (sp.from) createdAt.gte = new Date(sp.from);
-    if (sp.to) {
-      const end = new Date(sp.to);
-      end.setHours(23, 59, 59, 999);
-      createdAt.lte = end;
-    }
+    if (sp.from) createdAt.gte = dayStart(sp.from);
+    if (sp.to) createdAt.lte = dayEnd(sp.to);
     and.push({ createdAt });
   }
   if (and.length) where.AND = and;

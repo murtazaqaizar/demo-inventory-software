@@ -77,11 +77,14 @@ export async function setChequeStatus(formData: FormData): Promise<ActionResult>
       }
     }
 
-    await prisma.$transaction(async (tx) => {
-      await tx.cheque.update({
-        where: { id: chequeId },
+    const changed = await prisma.$transaction(async (tx) => {
+      // Only while it is still pending: two people clearing it at once, or a bill
+      // edit removing it, must not move the money twice.
+      const { count } = await tx.cheque.updateMany({
+        where: { id: chequeId, status: "PENDING" },
         data: { status, clearedAt: status === "CLEARED" ? new Date() : null, accountId: account?.id ?? null },
       });
+      if (count !== 1) return false;
       if (status === "CLEARED" && account) {
         // Cashed into hand, or deposited into / drawn on the account picked.
         // The note keeps its old "→ cash / bank" start: older code reads it back.
@@ -94,7 +97,9 @@ export async function setChequeStatus(formData: FormData): Promise<ActionResult>
           },
         });
       }
+      return true;
     }, TX_OPTIONS);
+    if (!changed) return { ok: false, error: "Someone else just changed this cheque. Refresh the page." };
     revalidatePath("/cheques");
     revalidatePath("/cash-bank");
     return { ok: true };

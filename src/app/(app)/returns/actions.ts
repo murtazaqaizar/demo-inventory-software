@@ -13,11 +13,27 @@ import { colorsOf, lineColorError } from "@/lib/variants";
 import { PIECE, lineAmount, qtyError, toMilli, unitOf } from "@/lib/qty";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
 import { audit } from "@/lib/audit";
-import { itemKey, returnBillError, soldCosts } from "@/lib/returns";
+import { lockBill } from "@/lib/billing-effects";
+import { docTotal } from "@/lib/receivables";
+import { itemKey, lockCustomer, returnBillError, returnQtyProblem, soldCosts } from "@/lib/returns";
 
 export type ReturnResult =
   | { ok: true; creditNoteId: string; number: number }
-  | { ok: false; error?: string };
+  // `moreThanSold`: more is coming back than the customer's bills show; the form
+  // shows it and sends again with confirmMoreThanSold.
+  | { ok: false; error?: string; moreThanSold?: string };
+
+/** This customer's bills that still stand, newest first, to return goods against. */
+export async function getReturnBills(customerId: string): Promise<{ id: string; label: string }[]> {
+  await requirePermApi("returns");
+  const bills = await prisma.invoice.findMany({
+    where: { customerId, status: "ACTIVE" },
+    orderBy: [{ date: "desc" }, { number: "desc" }],
+    take: 100,
+    include: { items: true },
+  });
+  return bills.map((b) => ({ id: b.id, label: `#${b.number} · ${b.date.toLocaleDateString("en-PK")} · ${formatPKR(docTotal(b))}` }));
+}
 
 // Stock line (productId set): goods come back onto the shelf, in the product's unit.
 // Custom line (productId blank): credits a free-text bill line — money only, never stock.
@@ -38,6 +54,7 @@ const schema = z.object({
   reason: z.string().optional(),
   // Where the returned goods go back in (client C). Blank = Shop.
   locationId: z.string().optional(),
+  confirmMoreThanSold: z.boolean().default(false),
   items: z.array(itemSchema).min(1, "Add at least one line"),
 });
 
@@ -65,8 +82,6 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
       select: { id: true, name: true },
     });
     if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
-    const billError = await returnBillError(prisma, d.customerId, d.invoiceId);
-    if (billError) return { ok: false, error: billError };
 
     const sold = await soldCosts(prisma, d.customerId, d.invoiceId, {
       productIds: ids,
@@ -121,7 +136,24 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
     }
     const total = lines.reduce((s, l) => s + lineAmount(l.qtyMilli, l.ratePaisa), 0);
 
-    const result = await prisma.$transaction(async (tx) => {
+    type Saved = { id: string; number: number; confirmed: boolean };
+    type Refused = { error?: string; moreThanSold?: string };
+    const result = await prisma.$transaction(async (tx): Promise<Saved | Refused> => {
+      // Held first, so a void of the same bill or a second return can't slip in
+      // between these checks and the save.
+      if (d.invoiceId) await lockBill(tx, d.invoiceId);
+      await lockCustomer(tx, d.customerId);
+      const billError = await returnBillError(tx, d.customerId, d.invoiceId);
+      if (billError) return { error: billError };
+      const tooMany = await returnQtyProblem(
+        tx,
+        d.customerId,
+        d.invoiceId,
+        lines.map((l) => ({ ...l, name: l.description ?? byId.get(l.productId!)?.name ?? "Item" }))
+      );
+      if (tooMany?.error) return { error: tooMany.error };
+      if (tooMany?.warning && !d.confirmMoreThanSold) return { moreThanSold: tooMany.warning };
+
       const note = await tx.creditNote.create({
         data: {
           customerId: d.customerId,
@@ -163,8 +195,9 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
         });
       }
 
-      return { id: note.id, number: note.number };
+      return { id: note.id, number: note.number, confirmed: Boolean(tooMany?.warning) };
     }, TX_OPTIONS);
+    if (!("id" in result)) return { ok: false, ...result };
 
     await audit(
       { id: user.id, username: user.username },
@@ -173,7 +206,7 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
       result.id,
       `Return #${result.number} from ${customer.name} — ${formatPKR(total)} (${
         d.refundMethod === "CASH_REFUND" ? "cash refund" : "credit to account"
-      })${location.id !== SHOP_LOCATION_ID ? `, back into ${location.name}` : ""}`
+      })${location.id !== SHOP_LOCATION_ID ? `, back into ${location.name}` : ""}${result.confirmed ? ", more than their bills show (confirmed)" : ""}`
     );
 
     revalidatePath("/returns");

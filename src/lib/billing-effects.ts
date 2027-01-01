@@ -9,6 +9,7 @@
 // bill must cost the same as a two-line one.
 
 import { closedPeriodError } from "@/lib/period";
+import { lockCustomer, returnsBlockingVoid } from "@/lib/returns";
 import { accountIdOrThrow, MissingMoneyAccountError } from "@/lib/money-accounts";
 import { isToday } from "@/lib/dates";
 import { reverseOutsideCosts } from "@/lib/outside-cost";
@@ -296,16 +297,21 @@ export async function refundClearedCheques(tx: Tx, chequeIds: string[], note: st
   if (data.length > 0) await tx.moneyMovement.createMany({ data });
 }
 
-// Why a bill cannot be voided, or null when it can.
-//
-// A bill with a return against it: the return already put some goods back and
-// credited (or refunded) the customer. Voiding would restock the WHOLE bill and
-// drop the whole charge, so those goods and that credit would count twice.
+// Hold a bill and its cheques until the transaction ends, so an edit, a void and
+// a cheque being cleared take turns. Read the bill AFTER this: what was read
+// before may already have been changed by whoever held it.
+export async function lockBill(tx: Tx, invoiceId: string) {
+  await tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "id" = ${invoiceId} FOR NO KEY UPDATE`;
+  await tx.$queryRaw`
+    SELECT c."id" FROM "Cheque" c JOIN "InvoicePayment" p ON p."chequeId" = c."id"
+    WHERE p."invoiceId" = ${invoiceId} ORDER BY c."id" FOR NO KEY UPDATE OF c
+  `;
+}
+
+// Why a bill cannot be voided, or null when it can (see returnsBlockingVoid).
 export async function voidBlocker(tx: Tx, invoiceId: string): Promise<string | null> {
-  const returns = await tx.creditNote.findMany({ where: { invoiceId }, select: { number: true }, orderBy: { number: "asc" } });
-  if (returns.length === 0) return null;
-  const list = returns.map((r) => `#${r.number}`).join(", ");
-  return `This bill has return ${list} against it. Voiding it would put those goods back into stock and credit the customer twice. Edit the bill instead, or record a return for the rest of the goods.`;
+  const bill = await tx.invoice.findUnique({ where: { id: invoiceId }, select: { id: true, customerId: true, createdAt: true } });
+  return bill ? returnsBlockingVoid(tx, bill) : null;
 }
 
 // Why a bill cannot be edited, or null when it can.
@@ -336,13 +342,14 @@ export async function voidInvoiceTx(
   by: { userId: string | null; reason: string }
 ): Promise<{ ok: true; number: number; customerName: string; websiteRef: string | null } | { ok: false; error: string }> {
   // Held first, so two people voiding the same bill can't both put its stock back.
-  await tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "id" = ${invoiceId} FOR NO KEY UPDATE`;
+  await lockBill(tx, invoiceId);
   const invoice = await tx.invoice.findUnique({
     where: { id: invoiceId },
     include: { items: true, payments: true, customer: true, quotation: { select: { id: true } } },
   });
   if (!invoice) return { ok: false, error: "Bill not found" };
   if (invoice.status === "VOIDED") return { ok: false, error: "Already voided" };
+  await lockCustomer(tx, invoice.customerId);
   const blocked = await voidBlocker(tx, invoiceId);
   if (blocked) return { ok: false, error: blocked };
   const closed = await closedPeriodError(invoice.date, `Bill #${invoice.number}`, tx);

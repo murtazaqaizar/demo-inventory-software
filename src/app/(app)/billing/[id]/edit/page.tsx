@@ -23,7 +23,7 @@ export default async function EditBillPage({
 
   const invoice = await prisma.invoice.findUnique({
     where: { id },
-    include: { items: true, payments: true },
+    include: { items: true, payments: { include: { cheque: true } } },
   });
   if (!invoice) notFound();
   if (invoice.status === "VOIDED") redirect("/billing");
@@ -73,7 +73,15 @@ export default async function EditBillPage({
             costPaidFromId: it.costPaidFromId,
             isSample: it.isSample,
           })),
-          payments: invoice.payments.map((p) => ({ method: p.method as "CASH" | "CHEQUE" | "ONLINE", amountRs: p.amountPaisa / 100, accountId: p.accountId })),
+          payments: invoice.payments.map((p) => ({
+            method: p.method as "CASH" | "CHEQUE" | "ONLINE",
+            amountRs: p.amountPaisa / 100,
+            accountId: p.accountId,
+            // Saving writes the cheque again, so its details must come along.
+            chequeNumber: p.cheque?.number,
+            chequeBank: p.cheque?.bank,
+            chequeDate: p.cheque ? dateInputValue(p.cheque.chequeDate) : undefined,
+          })),
           isOld: invoice.isOld,
           oldBillNo: invoice.oldBillNo ?? undefined,
           recordOnly: invoice.status === "RECORD",

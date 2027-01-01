@@ -8,7 +8,7 @@ import { COLOR_FIELDS, PRODUCT_BRAND, listLocations } from "@/lib/products";
 import { colorsOf, stockKey } from "@/lib/variants";
 import { getIncomeStatement, resolvePeriod } from "@/lib/reports";
 import { getBalanceSheet } from "@/lib/balance-sheet";
-import { dateInputValue } from "@/lib/dates";
+import { dateInputValue, todayInputValue } from "@/lib/dates";
 
 const rs = (paisa: number) => (paisa / 100).toFixed(2);
 
@@ -150,7 +150,7 @@ export async function GET(
         const total = docTotal(i);
         const paid = sumPaid(i.payments) + (laterPaid.get(i.id) ?? 0);
         rows.push([
-          i.number, i.oldBillNo ?? "", i.date.toISOString().slice(0, 10), i.customer.name, i.status,
+          i.number, i.oldBillNo ?? "", dateInputValue(i.date), i.customer.name, i.status,
           rs(total), rs(paid), rs(i.status !== "ACTIVE" ? 0 : total - paid), // VOIDED and RECORD charge nobody
         ]);
       }
@@ -162,7 +162,7 @@ export async function GET(
       rows = [["Date", "Category", "Business / personal", "Note", "Paid to", "Paid from", "How", "Cheque no.", "Amount (Rs)", "Status", "Void reason"]];
       for (const e of expenses) {
         rows.push([
-          e.date.toISOString().slice(0, 10), e.category, e.personal ? "Personal" : "Business", e.note ?? "", e.paidTo ?? "",
+          dateInputValue(e.date), e.category, e.personal ? "Personal" : "Business", e.note ?? "", e.paidTo ?? "",
           e.paidFrom?.name ?? "Cash", e.payMethod ?? "CASH", e.chequeNo ?? "",
           rs(e.amountPaisa), e.voidedAt ? "VOIDED" : "ACTIVE", e.voidReason ?? "",
         ]);
@@ -234,7 +234,7 @@ export async function GET(
   return new Response(body, {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${name}-${new Date().toISOString().slice(0, 10)}.csv"`,
+      "Content-Disposition": `attachment; filename="${name}-${todayInputValue()}.csv"`,
     },
   });
 }

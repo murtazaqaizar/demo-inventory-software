@@ -24,6 +24,7 @@ import { checkWebsiteRef } from "@/lib/website/bill-ref";
 import {
   voidBlocker,
   editBlocker,
+  lockBill,
   reverseInvoiceMoney,
   voidInvoiceTx,
   writeInvoicePayments,
@@ -524,28 +525,31 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     // Same payments on the same day: leave the money alone. Re-writing it would
     // add a "reversed / received again" pair to the cash book for every edit.
     const newPayments = toPaymentInputs(d.payments);
-    const moneyUnchanged = newDate.getTime() === old.date.getTime() && sameMoney(old.payments, newPayments);
+    const refused = await prisma.$transaction(async (tx): Promise<{ error?: string; shortStock?: ShortStock[] } | null> => {
+      // Hold the bill, then read it again: someone else may have just edited or
+      // voided it, and reversing the payments read above would undo theirs twice.
+      await lockBill(tx, old.id);
+      const was = await tx.invoice.findUnique({ where: { id: old.id }, include: { items: true, payments: true } });
+      if (!was) return { error: "Bill not found" };
+      if (was.status === "VOIDED") return { error: "This bill was just voided, so it cannot be edited." };
+      const blockedNow = (await editBlocker(tx, old.id)) ?? (await closedPeriodError(was.date, `Bill #${old.number}`, tx));
+      if (blockedNow) return { error: blockedNow };
+      const moneyUnchanged = newDate.getTime() === was.date.getTime() && sameMoney(was.payments, newPayments);
 
-    const shortNow = await prisma.$transaction(async (tx) => {
-      // Checked again with the products held, as in createInvoice. The bill's own
-      // lines are read again too: someone else may have just edited it.
-      await lockProducts(tx, [...lines, ...old.items].map((l) => l.productId));
+      // Checked again with the products held, as in createInvoice.
+      await lockProducts(tx, [...lines, ...was.items].map((l) => l.productId));
       if (!d.isOld && !d.confirmShortStock) {
-        const itemsNow = await tx.invoiceItem.findMany({
-          where: { invoiceId: old.id },
-          select: { productId: true, colorId: true, locationId: true, qtyMilli: true },
-        });
-        const shortStock = await findShortStock(lines, location, returningStock(itemsNow, old.isOld, location.id), tx);
-        if (shortStock.length > 0) return shortStock;
+        const shortStock = await findShortStock(lines, location, returningStock(was.items, was.isOld, location.id), tx);
+        if (shortStock.length > 0) return { shortStock };
       }
 
       // 1) reverse old money — the cheque this bill created never really existed,
       //    so it is removed rather than bounced.
       if (!moneyUnchanged) {
-        await reverseInvoiceMoney(tx, old.payments, {
+        await reverseInvoiceMoney(tx, was.payments, {
           note: `Bill #${old.number} edited`,
           chequeAction: "delete",
-          date: old.date,
+          date: was.date,
         });
         await tx.invoicePayment.deleteMany({ where: { invoiceId: old.id } });
       }
@@ -590,10 +594,10 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
           newPayments
         );
       }
-      await changeOutsideCosts(tx, { id: old.id, number: old.number, oldDate: old.date, date: newDate }, lines);
+      await changeOutsideCosts(tx, { id: old.id, number: old.number, oldDate: was.date, date: newDate }, lines);
       return null;
     }, TX_OPTIONS);
-    if (shortNow) return { ok: false, shortStock: shortNow };
+    if (refused) return { ok: false, ...refused };
 
     await audit(
       { id: user.id, username: user.username },

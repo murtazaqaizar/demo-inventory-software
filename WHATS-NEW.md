@@ -3,6 +3,21 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Returns, voids and dates (2027-01-01)
+
+Nothing already saved was changed. These rules apply from now on.
+
+- **Returns** ask which bill the goods came from. More than was sold on that bill is refused. With no
+  bill chosen, more than the customer ever bought asks you first. The AI assistant follows the same rule.
+- **A bill whose goods came back can't be voided**, even when the return didn't name the bill, so the
+  stock isn't added twice.
+- **Add stock:** taking back a wrong entry stops at what is still on the shelf.
+- **Editing a bill paid by cheque** keeps the cheque's number, bank and date.
+- Two people editing, voiding or clearing the same thing at the same moment can't count it twice.
+- **Purchase order and transfer filters, and the bill and expense downloads**, now use Pakistan dates.
+  Something entered between midnight and 5 AM used to show under the day before.
+- **Saves no longer get stuck on "Saving…"**, and the web framework has its latest security fixes.
+
 ## Add stock without a purchase (2027-01-01)
 
 - **Products**: the stock box has a new choice, **Add stock**. Stock goes up, nothing is added to

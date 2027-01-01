@@ -257,6 +257,15 @@ export async function recordMovement(formData: FormData): Promise<ActionResult> 
             ? `Only ${formatQtyUnit(left, unit)} was added here with Add stock, so you can't take back more than that. For broken or lost goods use Adjust ±.`
             : "No stock was added here with Add stock, so there is nothing to take back. For broken or lost goods use Adjust ±.";
         }
+        // Some of it may have been sold since: never take back what isn't there.
+        const here = await tx.stockMovement.aggregate({
+          where: { productId, colorId, locationId: location.id },
+          _sum: { qtyMilli: true },
+        });
+        const onShelf = Math.max(0, here._sum.qtyMilli ?? 0);
+        if (onShelf + delta < 0) {
+          return `Only ${formatQtyUnit(onShelf, unit)} is left here, so you can't take back more than that. The rest was already sold or moved.`;
+        }
       }
       await tx.stockMovement.create({
         data: {

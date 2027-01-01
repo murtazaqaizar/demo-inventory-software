@@ -22,18 +22,13 @@ process.env.AUTH_SECRET ??= randomBytes(24).toString("hex");
 
 // The action asks who is signed in and refreshes pages, which need a web request.
 const signedIn: { user?: { id: string; username: string } } = {};
-(globalThis as Record<string, unknown>).__addStockUser = signedIn;
-const STUBS: Record<string, string> = {
-  "@/lib/guards": `const who = async () => ({ ...globalThis.__addStockUser.user, access: { role: "OWNER", permissions: [] } });
-    class ForbiddenError extends Error {}
-    module.exports = { ForbiddenError, requireUserApi: who, requireOwnerApi: who, requirePermApi: who };`,
-  "next/cache": "module.exports = { revalidatePath() {} };",
-};
+(globalThis as Record<string, unknown>).__safetySignedIn = signedIn;
+const STUBS: Record<string, string> = { "@/lib/guards": "./safety-guards-stub.cjs", "next/cache": "./next-cache-stub.cjs" };
 registerHooks({
   resolve: (specifier, context, next) =>
-    STUBS[specifier] ? { url: `stub:${encodeURIComponent(specifier)}`, format: "commonjs", shortCircuit: true } : next(specifier, context),
-  load: (u, context, next) =>
-    u.startsWith("stub:") ? { format: "commonjs", source: STUBS[decodeURIComponent(u.slice(5))], shortCircuit: true } : next(u, context),
+    STUBS[specifier]
+      ? { url: new URL(STUBS[specifier], import.meta.url).href, format: "commonjs", shortCircuit: true }
+      : next(specifier, context),
 });
 
 const { prisma } = await import("../src/lib/prisma.js");

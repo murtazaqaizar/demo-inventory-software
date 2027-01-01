@@ -1,8 +1,8 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { createReturn } from "./actions";
+import { createReturn, getReturnBills } from "./actions";
 import {
   Button,
   Input,
@@ -44,6 +44,22 @@ export function ReturnBuilder({
   const [reason, setReason] = useState("");
   const [locationId, setLocationId] = useState(SHOP_LOCATION_ID);
   const [lines, setLines] = useState<Line[]>([{ ...emptyLine }]);
+  // The bill the goods came from. Naming it lets the server refuse more than was
+  // sold, and refuse voiding that bill later (the goods would come back twice).
+  const [bills, setBills] = useState<{ customerId: string; list: { id: string; label: string }[] } | null>(null);
+  const [invoiceId, setInvoiceId] = useState("");
+  const [moreThanSold, setMoreThanSold] = useState<string | null>(null);
+  useEffect(() => {
+    if (!customerId) return;
+    let current = true;
+    getReturnBills(customerId)
+      .then((list) => current && setBills({ customerId, list }))
+      .catch(() => current && setBills({ customerId, list: [] }));
+    return () => {
+      current = false;
+    };
+  }, [customerId]);
+  const billChoices = bills?.customerId === customerId ? bills.list : null;
 
   const totalPaisa = useMemo(
     () =>
@@ -55,11 +71,13 @@ export function ReturnBuilder({
   );
 
   function updateLine(i: number, patch: Partial<Line>) {
+    setMoreThanSold(null);
     setLines((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
   }
 
-  function submit() {
+  function submit(confirmMoreThanSold = false) {
     setError(null);
+    setMoreThanSold(null);
     const items = lines
       .filter((l) => (l.kind === "stock" ? l.productId : l.description.trim()) && Number(l.qty) > 0)
       .map((l) =>
@@ -79,8 +97,9 @@ export function ReturnBuilder({
       return;
     }
     startTransition(async () => {
-      const res = await createReturn({ customerId, refundMethod, reason, locationId, items });
+      const res = await createReturn({ customerId, invoiceId: invoiceId || undefined, refundMethod, reason, locationId, items, confirmMoreThanSold });
       if (res.ok) router.push("/returns");
+      else if (res.moreThanSold) setMoreThanSold(res.moreThanSold);
       else setError(res.error ?? "Could not save the return.");
     });
   }
@@ -91,7 +110,15 @@ export function ReturnBuilder({
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <div>
             <Label htmlFor="cust">Customer returning goods</Label>
-            <Select id="cust" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+            <Select
+              id="cust"
+              value={customerId}
+              onChange={(e) => {
+                setCustomerId(e.target.value);
+                setInvoiceId("");
+                setMoreThanSold(null);
+              }}
+            >
               {customers.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.isCash ? "Cash Sale (walk-in)" : c.name}
@@ -110,6 +137,25 @@ export function ReturnBuilder({
               <option value="CASH_REFUND">Cash refund (money paid back)</option>
             </Select>
           </div>
+        </div>
+        <div className="mt-4">
+          <Label htmlFor="return-bill">Which bill are the goods from?</Label>
+          <Select
+            id="return-bill"
+            value={invoiceId}
+            disabled={!billChoices}
+            onChange={(e) => {
+              setInvoiceId(e.target.value);
+              setMoreThanSold(null);
+            }}
+          >
+            <option value="">{billChoices ? "Not sure / not on a bill here" : "Loading bills…"}</option>
+            {billChoices?.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.label}
+              </option>
+            ))}
+          </Select>
         </div>
         <div className={`mt-4 grid grid-cols-1 gap-5 ${locations.length > 1 ? "sm:grid-cols-2" : ""}`}>
           <div>
@@ -249,6 +295,14 @@ export function ReturnBuilder({
       </Panel>
 
       {error && <p className="text-[13px] text-bad">{error}</p>}
+      {moreThanSold && (
+        <Panel className="border-warn/30 bg-warn-soft p-4">
+          <p className="text-[15px] text-ink">{moreThanSold}</p>
+          <Button type="button" variant="danger" className="mt-3" disabled={pending} onClick={() => submit(true)}>
+            {pending ? "Saving…" : "Save anyway"}
+          </Button>
+        </Panel>
+      )}
 
       <StickyActionBar>
         <TotalReadout label="Credit total" value={formatPKR(totalPaisa)} />
@@ -256,7 +310,7 @@ export function ReturnBuilder({
           <Button type="button" variant="secondary" onClick={() => router.push("/returns")}>
             Cancel
           </Button>
-          <Button type="button" onClick={submit} disabled={pending}>
+          <Button type="button" onClick={() => submit()} disabled={pending}>
             {pending ? "Saving…" : "Save return"}
           </Button>
         </div>
