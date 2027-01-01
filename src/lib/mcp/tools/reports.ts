@@ -14,6 +14,7 @@ import { getAccountBalances } from "@/lib/money-accounts";
 import { listLocations, PRODUCT_INCLUDE } from "@/lib/products";
 import { productDetails, productLabel } from "@/lib/product-label";
 import { formatQtyUnit, lineAmount } from "@/lib/qty";
+import { sameText } from "@/lib/same-text";
 import { dateInputValue, dayEnd, dayStart } from "@/lib/dates";
 import type { McpActor } from "@/lib/mcp/oauth";
 import {
@@ -662,7 +663,7 @@ export function registerReportTools(server: McpServer, actor: McpActor, origin: 
       {
         title: "Get stock summary, low stock, and valuation",
         description:
-          "Returns active product stock levels across locations, low-stock count, and (if caller has cost access) total inventory valuation.",
+          "Returns product stock levels across locations (hidden products only while they still hold stock), low-stock count, and (if caller has cost access) total inventory valuation.",
         inputSchema: z.strictObject({
           locationId: idSchema.optional(),
           onlyLowStock: z.boolean().optional(),
@@ -680,9 +681,8 @@ export function registerReportTools(server: McpServer, actor: McpActor, origin: 
             throw new McpToolError("Location not found.");
           }
 
-          const [products, stockMap, locStockMap, lowStock] = await Promise.all([
+          const [everyProduct, stockMap, locStockMap, lowStock] = await Promise.all([
             prisma.product.findMany({
-              where: { active: true },
               include: PRODUCT_INCLUDE,
               orderBy: [{ name: "asc" }, { code: "asc" }],
             }),
@@ -694,12 +694,14 @@ export function registerReportTools(server: McpServer, actor: McpActor, origin: 
           // Aggregate all location movements regardless of colorId, matching products/page.tsx & reports/page.tsx.
           const byProdLoc = aggregateByProductLocation(locStockMap);
 
+          const qtyOf = (id: string) => (args.locationId ? byProdLoc.get(`${id}|${args.locationId}`) : stockMap.get(id)) ?? 0;
+          // A hidden product that still holds stock is part of its value, as on the Reports page.
+          const products = everyProduct.filter((p) => p.active || qtyOf(p.id) !== 0);
+
           let totalValuationPaisa = 0;
           const items = products.map((p) => {
             const unit = p.category?.unit?.short ?? "pcs";
-            const qtyMilli = args.locationId
-              ? byProdLoc.get(`${p.id}|${args.locationId}`) ?? 0
-              : stockMap.get(p.id) ?? 0;
+            const qtyMilli = qtyOf(p.id);
 
             const valuationPaisa = lineAmount(qtyMilli, p.latestCostPaisa);
             totalValuationPaisa += valuationPaisa;
@@ -708,12 +710,13 @@ export function registerReportTools(server: McpServer, actor: McpActor, origin: 
               productId: p.id,
               code: p.code,
               label: productLabel(p),
+              ...(p.active ? {} : { hidden: true }),
               unit,
               qtyMilli,
               qtyFormatted: formatQtyUnit(qtyMilli, unit),
               minStockMilli: p.minStockMilli,
               minStockFormatted: formatQtyUnit(p.minStockMilli, unit),
-              isLowStock: (stockMap.get(p.id) ?? 0) <= p.minStockMilli,
+              isLowStock: p.active && (stockMap.get(p.id) ?? 0) <= p.minStockMilli,
               ...(showCosts
                 ? {
                     latestCost: money(p.latestCostPaisa),
@@ -727,7 +730,7 @@ export function registerReportTools(server: McpServer, actor: McpActor, origin: 
 
           return {
             locationId: args.locationId ?? "ALL",
-            activeProductCount: products.length,
+            activeProductCount: products.filter((p) => p.active).length,
             lowStockCount: lowStock.length,
             ...(showCosts ? { totalValuation: money(totalValuationPaisa) } : {}),
             returned: Math.min(filtered.length, limit),
@@ -1026,7 +1029,7 @@ export function registerReportTools(server: McpServer, actor: McpActor, origin: 
           }
 
           const where = {
-            ...(args.category ? { category: { equals: args.category, mode: "insensitive" as const } } : {}),
+            ...(args.category ? { category: sameText(args.category) } : {}),
             ...(args.accountId ? { paidFromId: args.accountId } : {}),
             ...(args.personal !== undefined ? { personal: args.personal } : {}),
             ...(args.includeVoided ? {} : { voidedAt: null }),

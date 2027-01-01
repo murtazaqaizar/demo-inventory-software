@@ -53,7 +53,8 @@ export default async function BillingPage({
       // An old bill can be found by the number on its paper copy.
       { oldBillNo: { contains: sp.q.trim(), mode: "insensitive" } },
       { websiteRef: { contains: sp.q.trim(), mode: "insensitive" } },
-      ...(isNaN(asNumber) ? [] : [{ number: asNumber }]),
+      // A phone number is too big to be a bill number, and the database refuses it.
+      ...(isNaN(asNumber) || Math.abs(asNumber) >= 2 ** 31 ? [] : [{ number: asNumber }]),
     ];
   }
   if (sp.from || sp.to) {
@@ -66,11 +67,13 @@ export default async function BillingPage({
     prisma.invoice.findMany({
       where,
       // Grouping by customer needs the rows clustered by customer first,
-      // otherwise a customer would appear under several group headers.
+      // otherwise a customer would appear under several group headers. The bill
+      // number settles ties: bills of one date would otherwise repeat on one page
+      // and be missing from another.
       orderBy:
         group === "cust"
-          ? [{ customer: { name: "asc" } }, { date: "desc" }]
-          : { date: "desc" },
+          ? [{ customer: { name: "asc" } }, { customerId: "asc" }, { date: "desc" }, { number: "desc" }]
+          : [{ date: "desc" }, { number: "desc" }],
       skip: (page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
       include: { customer: true, items: true, payments: PAYMENTS_WITH_CHEQUE },
@@ -197,7 +200,8 @@ export default async function BillingPage({
                         aggregateSpan={3}
                         aggregate={
                           <>
-                            {g.items.length} bill{g.items.length > 1 ? "s" : ""} ·{" "}
+                            {g.items.length} bill{g.items.length > 1 ? "s" : ""}
+                            {total > PAGE_SIZE ? " on this page" : ""} ·{" "}
                             {formatPKR(sum)}
                             {owed > 0 && (
                               <span className="text-warn"> · {formatPKR(owed)} owing</span>

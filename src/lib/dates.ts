@@ -61,8 +61,3 @@ export function dateTimeLabel(d: Date): string {
 export function isToday(d: Date): boolean {
   return dateInputValue(d) === todayInputValue();
 }
-
-/** Whole days between `from` and now. Used for "oldest unpaid bill N days". */
-export function daysSince(from: Date, now: Date = new Date()): number {
-  return Math.floor((now.getTime() - from.getTime()) / 86_400_000);
-}

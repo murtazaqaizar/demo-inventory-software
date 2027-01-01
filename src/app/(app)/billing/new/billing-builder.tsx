@@ -23,7 +23,7 @@ import { SHOP_LOCATION_ID, locStockKey, type LocationRef } from "@/lib/locations
 import { PIECE, PIECE_UNIT_ID, formatQtyUnit, fromMilli, lineAmount, qtyStep, toMilli, type Unit, type UnitOption } from "@/lib/qty";
 
 // Warnings the person has seen and said yes to.
-type Ack = { belowCost?: boolean; shortStock?: boolean; overLimit?: boolean; website?: boolean };
+type Ack = { belowCost?: boolean; shortStock?: boolean; overLimit?: boolean; website?: boolean; oldMoney?: boolean; quoteCustomer?: boolean };
 type CustomerOpt = { id: string; name: string; isCash: boolean };
 // A "stock" line sells a product, in that product's unit. A "custom" line is free
 // text for goods bought from outside for this customer: it has its own unit and an
@@ -139,6 +139,8 @@ export function BillingBuilder({
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [belowCost, setBelowCost] = useState<string[] | null>(null);
+  const [oldMoney, setOldMoney] = useState<string | null>(null);
+  const [quoteWarning, setQuoteWarning] = useState<string | null>(null);
   const [shortStock, setShortStock] = useState<ShortStock[] | null>(null);
   const [creditWarning, setCreditWarning] = useState<string | null>(null);
   const [websiteWarning, setWebsiteWarning] = useState<string | null>(null);
@@ -207,6 +209,10 @@ export function BillingBuilder({
         }))
       : [{ ...emptyPay }]
   );
+
+  // The account a saved payment went into, when it has been hidden since: still
+  // listed, so the person sees why and can pick another.
+  const isHidden = (accountId: string) => accountId !== "" && !accounts.some((a) => a.id === accountId);
 
   const selectedCustomer = customers.find((c) => c.id === customerId);
 
@@ -300,6 +306,8 @@ export function BillingBuilder({
     setShortStock(null);
     setCreditWarning(null);
     setWebsiteWarning(null);
+    setOldMoney(null);
+    setQuoteWarning(null);
   }
 
   function submit(ack: Ack = {}) {
@@ -383,6 +391,8 @@ export function BillingBuilder({
         confirmShortStock: !!ack.shortStock,
         confirmOverLimit: !!ack.overLimit,
         confirmWebsite: !!ack.website,
+        confirmOldMoney: !!ack.oldMoney,
+        confirmQuoteCustomer: !!ack.quoteCustomer,
         websiteRef: offerWebsite ? websiteRef : undefined,
         isOld,
         oldBillNo: isOld ? oldBillNo.trim() || undefined : undefined,
@@ -406,6 +416,10 @@ export function BillingBuilder({
         setCreditWarning(res.creditWarning);
       } else if (res.websiteWarning) {
         setWebsiteWarning(res.websiteWarning);
+      } else if (res.oldMoney) {
+        setOldMoney(res.oldMoney);
+      } else if (res.quoteWarning) {
+        setQuoteWarning(res.quoteWarning);
       } else {
         setError(res.error ?? "Could not save the bill.");
       }
@@ -427,7 +441,15 @@ export function BillingBuilder({
         <div className={`grid grid-cols-1 gap-5 ${chooseLocation ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
           <div>
             <Label htmlFor="customer">Customer</Label>
-            <Select id="customer" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+            <Select
+              id="customer"
+              value={customerId}
+              onChange={(e) => {
+                setCustomerId(e.target.value);
+                // A yes given for one customer doesn't count for the next.
+                setAcked((a) => ({ ...a, overLimit: false, quoteCustomer: false }));
+              }}
+            >
               {customers.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.isCash ? "Cash Sale (walk-in)" : c.name}
@@ -864,7 +886,7 @@ export function BillingBuilder({
                     ✕
                   </Button>
                 </div>
-                {!isQuote && p.method !== "CHEQUE" && accounts.filter((a) => a.kind === (p.method === "CASH" ? "CASH" : "BANK")).length > 1 && (
+                {!isQuote && p.method !== "CHEQUE" && (isHidden(p.accountId) || accounts.filter((a) => a.kind === (p.method === "CASH" ? "CASH" : "BANK")).length > 1) && (
                   <div className="mt-2 flex items-center gap-2">
                     <label htmlFor={`pay-acct-${i}`} className="text-[13px] text-ink-muted">
                       {p.method === "CASH" ? "Into" : "Transferred to"}
@@ -882,6 +904,7 @@ export function BillingBuilder({
                             {a.name}
                           </option>
                         ))}
+                      {isHidden(p.accountId) && <option value={p.accountId}>The account used before (now hidden)</option>}
                     </Select>
                   </div>
                 )}
@@ -1012,12 +1035,42 @@ export function BillingBuilder({
         </Panel>
       )}
 
+      {oldMoney && (
+        <Panel className="border-warn/30 bg-warn-soft p-4">
+          <p className="text-[15px] font-semibold text-warn">This money may already be counted</p>
+          <p className="mt-1 text-[15px] text-ink">{oldMoney}</p>
+          <div className="mt-3 flex gap-2">
+            <Button type="button" variant="danger" onClick={() => proceed("oldMoney")} disabled={pending}>
+              It was not counted, save
+            </Button>
+            <Button type="button" variant="secondary" onClick={clearWarnings}>
+              Go back
+            </Button>
+          </div>
+        </Panel>
+      )}
+
+      {quoteWarning && (
+        <Panel className="border-warn/30 bg-warn-soft p-4">
+          <p className="text-[15px] font-semibold text-warn">Different customer</p>
+          <p className="mt-1 text-[15px] text-ink">{quoteWarning} Is that right?</p>
+          <div className="mt-3 flex gap-2">
+            <Button type="button" variant="danger" onClick={() => proceed("quoteCustomer")} disabled={pending}>
+              Yes, save
+            </Button>
+            <Button type="button" variant="secondary" onClick={clearWarnings}>
+              Go back
+            </Button>
+          </div>
+        </Panel>
+      )}
+
       {notice && <p className="text-[13px] text-ok">{notice}</p>}
       {error && <p className="text-[13px] text-bad">{error}</p>}
 
       {/* Running totals travel with the form — you never scroll up to check the
           bill total before saving (design/DESIGN.md, sticky action bar). */}
-      {!shortStock && !belowCost && !creditWarning && !websiteWarning && (
+      {!shortStock && !belowCost && !creditWarning && !websiteWarning && !oldMoney && !quoteWarning && (
         <StickyActionBar>
           <div className="flex flex-wrap items-baseline gap-x-8 gap-y-2">
             <TotalReadout label={isQuote ? "Quotation total" : "Bill total"} value={formatPKR(totalPaisa)} />

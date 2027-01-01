@@ -138,7 +138,9 @@ async function oldAging(asOf: Date) {
       outstanding -= use;
       credit -= use;
       if (outstanding <= 0) continue;
-      const days = Math.max(0, Math.floor((asOf.getTime() - inv.date.getTime()) / 86_400_000));
+      // Calendar days: the age changes at midnight, not at the hour the bill was made.
+      const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      const days = Math.max(0, Math.round((midnight(asOf) - midnight(inv.date)) / 86_400_000));
       b[bucketFor(days)] += outstanding;
       if (oldestDays === null || days > oldestDays) oldestDays = days;
     }
@@ -212,12 +214,12 @@ async function main() {
     }
   }
 
-  // getTotalReceivable() must equal the old page's sum over active credit customers —
+  // getTotalReceivable() must equal the old page's sum over every credit customer, hidden ones too —
   // counting only customers who owe. A customer in advance is no longer netted off
   // against everyone else (verify-void-ledger section 9), so each balance is
   // floored at zero here too.
   const activeCredit = await prisma.customer.findMany({
-    where: { isCashCustomer: false, active: true },
+    where: { isCashCustomer: false },
     select: { id: true },
   });
   const expectedTotal = activeCredit.reduce((s, c) => s + Math.max(0, oldBal.get(c.id) ?? 0), 0);

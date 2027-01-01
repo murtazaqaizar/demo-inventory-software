@@ -8,7 +8,7 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
-import { safeAction } from "@/lib/action-errors";
+import { safeAction, SaveRefused } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
@@ -88,6 +88,13 @@ export async function saveQuotation(input: unknown): Promise<QuotationResult> {
       if (old.status !== "OPEN") return { ok: false, error: `Quotation Q-${old.number} is ${old.status.toLowerCase()} and can't be changed.` };
 
       await prisma.$transaction(async (tx) => {
+        // Held, then looked at again: someone else may have just edited it, or
+        // accepted it into a bill.
+        await tx.$queryRaw`SELECT "id" FROM "Quotation" WHERE "id" = ${old.id} FOR NO KEY UPDATE`;
+        const now = await tx.quotation.findUnique({ where: { id: old.id }, select: { status: true } });
+        if (now?.status !== "OPEN") {
+          throw new SaveRefused(`Quotation Q-${old.number} was just accepted or rejected by someone else, so it can't be changed. Refresh the page.`);
+        }
         await tx.quotationItem.deleteMany({ where: { quotationId: old.id } });
         await tx.quotationPayment.deleteMany({ where: { quotationId: old.id } });
         await tx.quotation.update({
@@ -141,10 +148,14 @@ export async function setQuotationRejected(
     const from = rejected ? "OPEN" : "REJECTED";
     if (q.status !== from) return { ok: false, error: `Quotation Q-${q.number} is ${q.status.toLowerCase()}.` };
 
-    await prisma.quotation.update({
-      where: { id: q.id },
+    if (q.invoiceId) return { ok: false, error: `Quotation Q-${q.number} already has a bill, so it can't be changed.` };
+
+    // Only while nobody else has accepted or rejected it since.
+    const changed = await prisma.quotation.updateMany({
+      where: { id: q.id, status: from, invoiceId: null },
       data: rejected ? { status: "REJECTED", closedAt: new Date() } : { status: "OPEN", closedAt: null },
     });
+    if (changed.count !== 1) return { ok: false, error: `Someone else just changed quotation Q-${q.number}. Refresh the page.` };
     await audit(
       user,
       rejected ? "QUOTE_REJECT" : "QUOTE_REOPEN",

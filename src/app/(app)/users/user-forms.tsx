@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useState } from "react";
 import {
   changePassword,
   createDemoLogin,
@@ -10,20 +10,17 @@ import {
   setPermissions,
   toggleUserActive,
   toggleUserMcp,
-  type ActionResult,
   type DemoLoginResult,
 } from "./actions";
 import { NEEDS, PERMISSIONS, type Permission } from "@/lib/permissions";
 import { Button, Panel, Input, Label, Select } from "@/components/ui";
+import { useSaveForm } from "@/lib/use-save-form";
 import { PasswordInput } from "@/components/password-input";
 
 export function ChangePasswordForm({ userId, username }: { userId: string; username: string }) {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => changePassword(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(changePassword);
   return (
-    <form action={formAction} className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
+    <form {...form} className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
       <input type="hidden" name="userId" value={userId} />
       <div>
         <Label htmlFor={`pw-${userId}`}>New password</Label>
@@ -45,17 +42,14 @@ export function ChangePasswordForm({ userId, username }: { userId: string; usern
 }
 
 export function AddUserForm() {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => createUser(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(createUser);
   return (
     <Panel pad>
       <h2 className="mb-1 font-semibold text-ink">Add a login</h2>
       <p className="mb-3 text-sm text-ink-muted">
         Give each person their own login so the activity log shows who did what.
       </p>
-      <form action={formAction} className="grid grid-cols-1 gap-3 sm:grid-cols-5 sm:items-end">
+      <form {...form} className="grid grid-cols-1 gap-3 sm:grid-cols-5 sm:items-end">
         <div>
           <Label htmlFor="u-name">Full name</Label>
           <Input id="u-name" name="name" required placeholder="Ahmed Ali" />
@@ -93,15 +87,14 @@ const randomPassword = () =>
   Array.from(crypto.getRandomValues(new Uint32Array(12)), (n) => PASSWORD_CHARS[n % PASSWORD_CHARS.length]).join("");
 
 export function DemoLoginForm({ link, today }: { link: string; today: string }) {
-  // Controlled, so a refused form keeps what was typed (React clears the rest).
   const [clientName, setClientName] = useState("");
   const [password, setPassword] = useState("");
   const [validFor, setValidFor] = useState("48h");
   const [untilDate, setUntilDate] = useState("");
   const [copied, setCopied] = useState<"" | "yes" | "failed">("");
 
-  const [state, formAction, pending] = useActionState(
-    async (_p: DemoLoginResult & { text?: string }, fd: FormData): Promise<DemoLoginResult & { text?: string }> => {
+  const [state, form, pending] = useSaveForm(
+    async (fd: FormData): Promise<DemoLoginResult & { text?: string }> => {
       setCopied("");
       const res = await createDemoLogin(fd);
       if (!res.ok || !res.login) return res;
@@ -119,7 +112,7 @@ export function DemoLoginForm({ link, today }: { link: string; today: string }) 
       setPassword("");
       return { ...res, text };
     },
-    { ok: false }
+    { keep: true }
   );
 
   return (
@@ -128,7 +121,7 @@ export function DemoLoginForm({ link, today }: { link: string; today: string }) 
       <p className="mb-3 text-sm text-ink-muted">
         For one client. It opens Billing, Products and Customer Credit only, and stops by itself.
       </p>
-      <form action={formAction} className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end xl:grid-cols-[1fr_1.3fr_1.3fr_auto]">
+      <form {...form} className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end xl:grid-cols-[1fr_1.3fr_1.3fr_auto]">
         <div>
           <Label htmlFor="d-name">Client name</Label>
           <Input id="d-name" name="clientName" required maxLength={60} placeholder="Ali Traders" autoComplete="off"
@@ -198,12 +191,9 @@ export function DemoLoginForm({ link, today }: { link: string; today: string }) 
 }
 
 export function ExtendDemoLogin({ userId }: { userId: string }) {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => extendDemoLogin(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(extendDemoLogin);
   return (
-    <form action={formAction} className="flex items-center gap-2">
+    <form {...form} className="flex items-center gap-2">
       <input type="hidden" name="userId" value={userId} />
       <Button type="submit" variant="secondary" disabled={pending} className="px-3 py-1.5">
         {pending ? "…" : "Add 24 hours"}
@@ -214,12 +204,9 @@ export function ExtendDemoLogin({ userId }: { userId: string }) {
 }
 
 export function ToggleActive({ userId, active }: { userId: string; active: boolean }) {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => toggleUserActive(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(toggleUserActive);
   return (
-    <form action={formAction} className="flex items-center gap-2">
+    <form {...form} className="flex items-center gap-2">
       <input type="hidden" name="userId" value={userId} />
       <Button type="submit" variant="secondary" disabled={pending} className="px-3 py-1.5">
         {pending ? "…" : active ? "Deactivate" : "Reactivate"}
@@ -242,17 +229,14 @@ export function PermissionsForm({
   username: string;
   permissions: string[];
 }) {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => setPermissions(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(setPermissions, { keep: true });
   // Pages switched off on the form right now: the switches inside them (NEEDS)
   // are greyed out, and a greyed-out box is saved as off.
   const [off, setOff] = useState<Permission[]>(() =>
     PERMISSIONS.map((p) => p.key).filter((k) => !permissions.includes(k))
   );
   return (
-    <form action={formAction} className="mb-5 rounded-control border border-line bg-surface-alt px-4 py-4">
+    <form {...form} className="mb-5 rounded-control border border-line bg-surface-alt px-4 py-4">
       <input type="hidden" name="userId" value={userId} />
       <p className="mb-3 text-[13px] font-medium text-ink-muted">
         What {username} can open and do. Unticked pages are hidden from the menu and refused by the server.
@@ -309,12 +293,9 @@ export function PermissionsForm({
 }
 
 export function ToggleMcp({ userId, enabled }: { userId: string; enabled: boolean }) {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => toggleUserMcp(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(toggleUserMcp);
   return (
-    <form action={formAction} className="flex items-center gap-2">
+    <form {...form} className="flex items-center gap-2">
       <input type="hidden" name="userId" value={userId} />
       <Button type="submit" variant="secondary" disabled={pending} className="px-3 py-1.5">
         {pending ? "…" : enabled ? "Disable AI" : "Enable AI"}
@@ -325,12 +306,9 @@ export function ToggleMcp({ userId, enabled }: { userId: string; enabled: boolea
 }
 
 export function RevokeMcpTokenButton({ tokenId }: { tokenId: string }) {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => revokeMcpToken(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(revokeMcpToken);
   return (
-    <form action={formAction} className="flex items-center gap-2">
+    <form {...form} className="flex items-center gap-2">
       <input type="hidden" name="tokenId" value={tokenId} />
       <Button type="submit" variant="secondary" disabled={pending} className="px-3 py-1.5">
         {pending ? "…" : "Revoke"}

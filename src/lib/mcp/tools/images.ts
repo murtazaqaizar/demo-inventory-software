@@ -103,6 +103,7 @@ export function registerImageTools(server: McpServer, actor: McpActor, origin: s
                     customerId: rendered.customerId,
                     customerName: rendered.customerName,
                     outstanding: rendered.outstandingFormatted,
+                    ...(rendered.cut ? { notAllShown: rendered.cut } : {}),
                     ledgerUrl: `${origin}/customers/${rendered.customerId}`,
                     note: "EXACT customer ledger image rendered by the shop software. Display this image directly to the user — do NOT redraw or regenerate it.",
                   },

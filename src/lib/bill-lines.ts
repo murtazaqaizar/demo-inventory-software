@@ -30,10 +30,20 @@ export const itemSchema = z.object({
 
 export type BuiltLine = SaleLine & { name: string };
 
+/**
+ * What each product cost on a bill that is being edited or re-issued. The goods
+ * left at that cost, so correcting the bill must not re-cost them at today's (the
+ * same rule as a return, see soldCosts). A line saved with no cost is left out.
+ */
+export const costsAtSale = (items: { productId: string | null; unitCostPaisa: number }[]) =>
+  new Map(items.flatMap((i) => (i.productId && i.unitCostPaisa > 0 ? [[i.productId, i.unitCostPaisa] as const] : [])));
+
 // Resolve form lines into stored lines: unit from the product's category (or the
-// custom line's own pick), quantity checked against that unit, cost captured.
+// custom line's own pick), quantity checked against that unit, cost captured
+// (today's, or `keepCosts` for products already on the bill being corrected).
 export async function buildLines(
-  items: z.infer<typeof itemSchema>[]
+  items: z.infer<typeof itemSchema>[],
+  keepCosts?: Map<string, number>
 ): Promise<{ lines: BuiltLine[] } | { error: string }> {
   const ids = items.map((i) => i.productId).filter((id): id is string => Boolean(id));
   const [products, customUnits] = await Promise.all([
@@ -65,7 +75,7 @@ export async function buildLines(
         qtyMilli,
         colorId,
         ratePaisa,
-        unitCostPaisa: product.latestCostPaisa,
+        unitCostPaisa: keepCosts?.get(product.id) ?? product.latestCostPaisa,
         isSample: it.isSample,
         name: productLabel(product, colorName),
       });

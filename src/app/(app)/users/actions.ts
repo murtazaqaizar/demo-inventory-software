@@ -4,7 +4,8 @@ import { z } from "zod";
 import bcrypt from "bcryptjs";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
-import { safeAction } from "@/lib/action-errors";
+import { SaveRefused, safeAction } from "@/lib/action-errors";
+import { TX_OPTIONS } from "@/lib/tx";
 import { requireOwnerApi } from "@/lib/guards";
 import { audit } from "@/lib/audit";
 import { dateTimeLabel, dayEnd } from "@/lib/dates";
@@ -153,23 +154,30 @@ export async function toggleUserActive(formData: FormData): Promise<ActionResult
     const parsed = toggleSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: "Invalid input" };
 
-    const user = await prisma.user.findUnique({ where: { id: parsed.data.userId } });
-    if (!user) return { ok: false, error: "User not found" };
-    if (user.id === actor.id) return { ok: false, error: "You cannot deactivate your own login" };
+    if (parsed.data.userId === actor.id) return { ok: false, error: "You cannot deactivate your own login" };
 
-    if (user.active && user.role === "OWNER") {
-      const owners = await prisma.user.count({ where: { role: "OWNER", active: true } });
-      if (owners <= 1) return { ok: false, error: "There must be at least one active owner" };
-    }
+    const user = await prisma.$transaction(async (tx) => {
+      // Every owner is held, so two owners switching each other off take turns and the
+      // second one is stopped. Always in id order, or each could wait for the other.
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "role" = 'OWNER' OR "id" = ${parsed.data.userId} ORDER BY "id" FOR NO KEY UPDATE`;
+      const user = await tx.user.findUnique({ where: { id: parsed.data.userId } });
+      if (!user) throw new SaveRefused("User not found");
+      const me = await tx.user.findUnique({ where: { id: actor.id }, select: { active: true } });
+      if (!me?.active) throw new SaveRefused("Your own login has just been switched off.");
 
-    await prisma.user.update({ where: { id: user.id }, data: { active: !user.active } });
-    if (user.active) {
-      const now = new Date();
-      await Promise.all([
-        prisma.oAuthToken.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: now } }),
-        prisma.oAuthAuthCode.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: now } }),
-      ]);
-    }
+      if (user.active && user.role === "OWNER") {
+        const owners = await tx.user.count({ where: { role: "OWNER", active: true } });
+        if (owners <= 1) throw new SaveRefused("There must be at least one active owner");
+      }
+
+      await tx.user.update({ where: { id: user.id }, data: { active: !user.active } });
+      if (user.active) {
+        const now = new Date();
+        await tx.oAuthToken.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: now } });
+        await tx.oAuthAuthCode.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: now } });
+      }
+      return user;
+    }, TX_OPTIONS);
     await audit(
       { id: actor.id, username: actor.username },
       user.active ? "USER_DEACTIVATE" : "USER_ACTIVATE",

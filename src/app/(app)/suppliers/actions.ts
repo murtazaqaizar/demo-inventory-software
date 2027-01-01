@@ -3,16 +3,19 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
+import { Prisma } from "@/generated/prisma/client";
 import { pickMoneyAccountId, requireMoneyAccountId } from "@/lib/money-accounts";
-import { safeAction } from "@/lib/action-errors";
+import { SaveRefused, safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { can } from "@/lib/permissions";
 import { audit } from "@/lib/audit";
-import { supplierHasHistory } from "@/lib/suppliers";
+import { closedPeriodError } from "@/lib/period";
+import { getSupplierBalance, supplierHasHistory } from "@/lib/suppliers";
 
-export type ActionResult = { ok: boolean; error?: string; message?: string };
+// `id`: the new record, when one was made.
+export type ActionResult = { ok: boolean; error?: string; message?: string; id?: string };
 
 const supplierSchema = z.object({
   name: z.string().min(1, "Name is required"),
@@ -40,7 +43,7 @@ export async function createSupplier(formData: FormData): Promise<ActionResult> 
       `Added supplier ${supplier.name}`
     );
     revalidatePath("/suppliers");
-    return { ok: true };
+    return { ok: true, id: supplier.id };
 }, (error) => ({ ok: false, error }));
 }
 
@@ -92,6 +95,10 @@ export async function deleteSupplier(formData: FormData): Promise<ActionResult> 
     if (!supplier) return { ok: false, error: "Supplier not found" };
 
     if (await supplierHasHistory(prisma, supplierId)) {
+      const balance = await getSupplierBalance(supplierId);
+      if (balance > 0) {
+        return { ok: false, error: `You still owe ${supplier.name} ${formatPKR(balance)}. Settle it first, then hide them.` };
+      }
       await prisma.supplier.update({ where: { id: supplierId }, data: { active: false } });
       await audit(
         { id: user.id, username: user.username },
@@ -103,7 +110,10 @@ export async function deleteSupplier(formData: FormData): Promise<ActionResult> 
       revalidatePath("/suppliers");
       return {
         ok: true,
-        message: `${supplier.name} had purchases or payments, so it was hidden instead of deleted.`,
+        message:
+          `${supplier.name} had purchases or payments, so it was hidden instead of deleted.` +
+          // Not refused: nothing in the app can settle an advance they never return.
+          (balance < 0 ? ` They still hold ${formatPKR(-balance)} of yours as an advance.` : ""),
       };
     }
 
@@ -142,6 +152,39 @@ const paymentSchema = z.object({
   note: z.string().optional(),
 });
 
+// The numbers of the purchases a payment names, held until it is saved: an edit
+// moving one to another supplier, or a second payment, must wait its turn.
+async function purchasesStillOwing(
+  tx: Prisma.TransactionClient,
+  supplierId: string,
+  links: { purchaseId: string; amountPaisa: number }[]
+): Promise<number[]> {
+  if (links.length === 0) return [];
+  const ids = links.map((l) => l.purchaseId);
+  await tx.$queryRaw`SELECT "id" FROM "Purchase" WHERE "id" IN (${Prisma.join(ids)}) ORDER BY "id" FOR UPDATE`;
+  const purchases = await tx.purchase.findMany({
+    where: { id: { in: ids } },
+    select: {
+      id: true,
+      number: true,
+      supplierId: true,
+      ledgerEntries: { where: { direction: "CHARGE" }, select: { amountPaisa: true } },
+      // Only what this supplier was paid, as their statement counts it: an older
+      // purchase moved to them can still carry a payment made to someone else.
+      supplierPaid: { where: { entry: { supplierId } }, select: { amountPaisa: true } },
+    },
+  });
+  const byId = new Map(purchases.map((p) => [p.id, p]));
+  return links.map((l) => {
+    const p = byId.get(l.purchaseId);
+    if (!p || p.supplierId !== supplierId) throw new SaveRefused("One of the purchases is not this supplier's. Refresh the page.");
+    const owing =
+      p.ledgerEntries.reduce((s, e) => s + e.amountPaisa, 0) - p.supplierPaid.reduce((s, a) => s + a.amountPaisa, 0);
+    if (l.amountPaisa > owing) throw new SaveRefused(`Purchase #${p.number} only owes ${formatPKR(Math.max(0, owing))} now. Refresh the page.`);
+    return p.number;
+  });
+}
+
 // Payment to a supplier reduces the payable (spec feature 10) and takes the
 // money out of Cash in Hand or the Bank. It may name the credit purchases it
 // covers (form fields `purchase_<purchaseId>` = rupees); the rest is an advance.
@@ -166,34 +209,13 @@ export async function recordSupplierPayment(formData: FormData): Promise<ActionR
       return { ok: false, error: `The purchases add up to ${formatPKR(linkedTotal)}, more than the ${formatPKR(amountPaisa)} paid.` };
     }
 
-    let purchaseNos: number[] = [];
-    if (links.length > 0) {
-      const purchases = await prisma.purchase.findMany({
-        where: { id: { in: links.map((l) => l.purchaseId) } },
-        select: {
-          id: true,
-          number: true,
-          supplierId: true,
-          ledgerEntries: { where: { direction: "CHARGE" }, select: { amountPaisa: true } },
-          supplierPaid: { select: { amountPaisa: true } },
-        },
-      });
-      const byId = new Map(purchases.map((p) => [p.id, p]));
-      for (const l of links) {
-        const p = byId.get(l.purchaseId);
-        if (!p || p.supplierId !== supplierId) return { ok: false, error: "One of the purchases is not this supplier's. Refresh the page." };
-        const owing =
-          p.ledgerEntries.reduce((s, e) => s + e.amountPaisa, 0) - p.supplierPaid.reduce((s, a) => s + a.amountPaisa, 0);
-        if (l.amountPaisa > owing) return { ok: false, error: `Purchase #${p.number} only owes ${formatPKR(Math.max(0, owing))}.` };
-      }
-      purchaseNos = links.map((l) => byId.get(l.purchaseId)!.number);
-    }
-
     const supplier = await prisma.supplier.findUnique({ where: { id: supplierId }, select: { name: true } });
     const supplierName = supplier?.name ?? "supplier";
-    const againstWords = purchaseNos.length ? ` (purchase ${purchaseNos.map((n) => `#${n}`).join(", ")})` : "";
+    let purchaseNos: number[] = [];
 
     const entry = await prisma.$transaction(async (tx) => {
+      purchaseNos = await purchasesStillOwing(tx, supplierId, links);
+      const againstWords = purchaseNos.length ? ` (purchase ${purchaseNos.map((n) => `#${n}`).join(", ")})` : "";
       // Reduce the payable (feature 10) ...
       const entry = await tx.supplierLedgerEntry.create({
         data: {
@@ -231,7 +253,7 @@ export async function recordSupplierPayment(formData: FormData): Promise<ActionR
     revalidatePath("/suppliers");
     revalidatePath(`/suppliers/${supplierId}`);
     revalidatePath("/cash-bank");
-    return { ok: true };
+    return { ok: true, id: entry.id };
 }, (error) => ({ ok: false, error }));
 }
 
@@ -263,11 +285,20 @@ export async function removePurchaseFromSupplierPayment(input: unknown): Promise
     });
     if (!alloc) return { ok: false, error: "That purchase is no longer on this payment. Refresh the page." };
     const { entry } = alloc;
-    const left = entry.amountPaisa - alloc.amountPaisa;
+    if (mode === "REDUCE") {
+      const closed = await closedPeriodError(entry.date, "This supplier payment");
+      if (closed) return { ok: false, error: closed };
+    }
 
-    await prisma.$transaction(async (tx) => {
-      await tx.supplierPaymentAllocation.delete({ where: { id: alloc.id } });
-      if (mode === "ADVANCE") return;
+    const left = await prisma.$transaction(async (tx) => {
+      // Held and read again: two purchases taken off the same payment at once
+      // must each come off what the other left.
+      await tx.$queryRaw`SELECT "id" FROM "SupplierLedgerEntry" WHERE "id" = ${entry.id} FOR UPDATE`;
+      const now = await tx.supplierLedgerEntry.findUnique({ where: { id: entry.id }, select: { amountPaisa: true } });
+      const { count } = await tx.supplierPaymentAllocation.deleteMany({ where: { id: alloc.id } });
+      if (!now || count !== 1) throw new SaveRefused("That purchase is no longer on this payment. Refresh the page.");
+      const left = now.amountPaisa - alloc.amountPaisa;
+      if (mode === "ADVANCE") return left;
 
       if (left > 0) {
         await tx.supplierLedgerEntry.update({ where: { id: entry.id }, data: { amountPaisa: left } });
@@ -290,6 +321,7 @@ export async function removePurchaseFromSupplierPayment(input: unknown): Promise
         });
       }
       if (left <= 0) await tx.supplierLedgerEntry.delete({ where: { id: entry.id } });
+      return left;
     }, TX_OPTIONS);
 
     await audit(

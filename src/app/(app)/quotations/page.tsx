@@ -42,7 +42,8 @@ export default async function QuotationsPage({
     const asNumber = parseInt(sp.q.replace(/^q-?/i, ""), 10);
     where.OR = [
       { customer: { name: { contains: sp.q, mode: "insensitive" } } },
-      ...(isNaN(asNumber) ? [] : [{ number: asNumber }]),
+      // A phone number is too big to be a Q-number, and the database refuses it.
+      ...(isNaN(asNumber) || Math.abs(asNumber) >= 2 ** 31 ? [] : [{ number: asNumber }]),
     ];
   }
   if (sp.from || sp.to) {

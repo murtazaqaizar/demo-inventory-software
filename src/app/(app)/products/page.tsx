@@ -110,9 +110,23 @@ export default async function ProductsPage({
     getColorStockMap(ids),
     multi ? getLocationStockMap(ids) : Promise.resolve(new Map<string, number>()),
   ]);
+  // Stock left in no color, or in a color the product no longer has (a bill from
+  // before its colors changed was voided). Shown on its own row, so it can be cleared.
+  const leftover = new Map<string, Set<string>>(); // product id → color ids, "" = no color
+  for (const p of products) {
+    const listed = new Set(p.colors.length ? p.colors.map((c) => c.color.id) : [""]);
+    for (const [key, qty] of multi ? locStock : colorStock) {
+      const [productId, colorId] = key.split("|");
+      if (productId === p.id && qty !== 0 && !listed.has(colorId)) leftover.set(p.id, (leftover.get(p.id) ?? new Set()).add(colorId));
+    }
+  }
+  const goneColors = new Map(
+    (await prisma.color.findMany({ where: { id: { in: [...leftover.values()].flatMap((s) => [...s]).filter(Boolean) } }, select: { id: true, name: true, hex: true } })).map((c) => [c.id, c])
+  );
   const picked = multi && sp.location ? locations.find((l) => l.id === sp.location) : undefined;
 
   // Stock of a product (all colors) or one color, in one location.
+  // colorId null = all colors, "" = only what is in no color.
   const atLocation = (productId: string, colorId: string | null, locationId: string) => {
     if (colorId !== null) return locStock.get(locStockKey(productId, colorId, locationId)) ?? 0;
     let sum = 0;
@@ -343,7 +357,15 @@ export default async function ProductsPage({
                         )}
                       </td>
                     </tr>
-                    {colors.map((c) => (
+                    {[
+                      ...colors.map((c) => ({ ...c, left: false })),
+                      // Not under a color filter: that shows the one color asked for.
+                      ...(sp.color ? [] : [...(leftover.get(p.id) ?? [])]).map((id) =>
+                        id
+                          ? { id, name: `${goneColors.get(id)?.name ?? "Color"} (removed color)`, hex: goneColors.get(id)?.hex ?? "#ffffff", left: true }
+                          : { id: "", name: "No color", hex: "#ffffff", left: true }
+                      ),
+                    ].map((c) => (
                       <tr key={c.id} className="bg-surface-alt/40">
                         <td className={tdClass} />
                         <td className={tdClass} data-label="Color">
@@ -351,6 +373,11 @@ export default async function ProductsPage({
                             <Swatch hex={c.hex} size={14} />
                             {c.name}
                           </span>
+                          {c.left && canStock && (
+                            <p className="pl-4 text-[13px] text-ink-muted">
+                              Take it out here with Adjust ±, then put it in the right color with Adjust ±.
+                            </p>
+                          )}
                         </td>
                         <td className={tdNumClass} data-label={`${c.name} stock`}>
                           {formatQtyUnit(
@@ -364,7 +391,7 @@ export default async function ProductsPage({
                         {seeCost && <td className={tdClass} />}
                         {canStock && (
                           <td className={tdClass} data-label="Adjust">
-                            <StockAdjuster productId={p.id} colorId={c.id} unit={unit} locations={locations} defaultLocationId={picked?.id} />
+                            <StockAdjuster productId={p.id} colorId={c.id || undefined} takeOutOnly={c.left} unit={unit} locations={locations} defaultLocationId={picked?.id} />
                           </td>
                         )}
                         <td className={tdClass} />

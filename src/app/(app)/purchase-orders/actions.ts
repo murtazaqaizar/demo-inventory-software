@@ -9,7 +9,7 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
-import { safeAction } from "@/lib/action-errors";
+import { SaveRefused, safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
@@ -100,6 +100,9 @@ export async function savePurchaseOrder(input: unknown): Promise<PurchaseOrderRe
         return { ok: false, error: `${poLabel(old.number)} is ${old.status.toLowerCase()} and can't be changed. Reopen it first.` };
       }
       await prisma.$transaction(async (tx) => {
+        // Still open? It may have been received or cancelled since it was read.
+        const { count } = await tx.purchaseOrder.updateMany({ where: { id: old.id, status: "OPEN" }, data: { status: "OPEN" } });
+        if (count !== 1) throw new SaveRefused(`Someone else just changed ${poLabel(old.number)}. Refresh the page.`);
         await tx.purchaseOrderItem.deleteMany({ where: { purchaseOrderId: old.id } });
         await tx.purchaseOrder.update({
           where: { id: old.id },
@@ -151,10 +154,11 @@ export async function setPurchaseOrderStatus(
       return { ok: false, error: `${poLabel(po.number)} is ${po.status.toLowerCase()}. Reopen it first.` };
     }
 
-    await prisma.purchaseOrder.update({
-      where: { id: po.id },
+    const { count } = await prisma.purchaseOrder.updateMany({
+      where: { id: po.id, status: po.status },
       data: parsed.data === "OPEN" ? { status: "OPEN", closedAt: null } : { status: parsed.data, closedAt: new Date() },
     });
+    if (count !== 1) return { ok: false, error: `Someone else just changed ${poLabel(po.number)}. Refresh the page.` };
     const word = { OPEN: "Reopened", RECEIVED: "Marked received", CANCELLED: "Cancelled" }[parsed.data];
     await audit(user, `PO_${parsed.data}`, "PurchaseOrder", po.id, `${word} ${poLabel(po.number)} (${po.vendorName})`);
     revalidatePath("/purchase-orders");

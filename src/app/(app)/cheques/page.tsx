@@ -1,8 +1,11 @@
+import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
 import { can } from "@/lib/permissions";
 import { formatPKR } from "@/lib/money";
 import { getAccountOptions } from "@/lib/money-accounts";
+import { chequeTotals } from "@/lib/cheque-totals";
+import { getWalkInOutstanding } from "@/lib/receivables";
 import {
   Badge,
   EmptyState,
@@ -34,14 +37,27 @@ export default async function ChequesPage({
   const sp = await searchParams;
   const group = sp.group === "month" ? "month" : "status";
 
+  const customers = canAdd
+    ? await prisma.customer.findMany({ where: { isCashCustomer: false }, orderBy: { name: "asc" }, select: { id: true, name: true } })
+    : [];
   const accounts = canSetStatus ? await getAccountOptions() : [];
   const cheques = await prisma.cheque.findMany({
-    include: { account: { select: { name: true } } },
+    include: {
+      account: { select: { name: true } },
+      invoicePayment: { select: { invoice: { select: { id: true, number: true } } } },
+    },
     orderBy:
       group === "month"
         ? { chequeDate: "desc" }
         : [{ status: "asc" }, { chequeDate: "desc" }],
   });
+
+  // A walk-in's bounced cheque has no customer to owe it, so the bill is named here.
+  const walkInOwes = new Map(
+    cheques.some((c) => c.status === "BOUNCED" && c.invoicePayment)
+      ? (await getWalkInOutstanding())?.bills.map((b) => [b.id, b.balancePaisa])
+      : []
+  );
 
   const rows = cheques.map((c) => ({
     c,
@@ -67,7 +83,7 @@ export default async function ChequesPage({
 
       {canAdd && (
         <div className="mb-6">
-          <AddCheque />
+          <AddCheque customers={customers} />
         </div>
       )}
 
@@ -103,7 +119,12 @@ export default async function ChequesPage({
               </thead>
               <tbody>
                 {groups.map((g) => {
-                  const sum = g.items.reduce((s, r) => s + r.c.amountPaisa, 0);
+                  const sum = chequeTotals(g.items.map((r) => r.c));
+                  const parts = [
+                    sum.inPaisa > 0 ? `In ${formatPKR(sum.inPaisa)}` : null,
+                    sum.outPaisa > 0 ? `Out ${formatPKR(sum.outPaisa)}` : null,
+                    sum.bouncedCount > 0 ? `${group === "month" ? `${sum.bouncedCount} bounced ` : ""}${formatPKR(sum.bouncedPaisa)}` : null,
+                  ].filter(Boolean);
                   return (
                     <GroupRow
                       key={g.key}
@@ -112,8 +133,7 @@ export default async function ChequesPage({
                       aggregateSpan={canSetStatus ? 3 : 2}
                       aggregate={
                         <>
-                          {g.items.length} cheque{g.items.length > 1 ? "s" : ""} ·{" "}
-                          {formatPKR(sum)}
+                          {g.items.length} cheque{g.items.length > 1 ? "s" : ""} · {parts.join(" · ")}
                         </>
                       }
                     >
@@ -132,6 +152,14 @@ export default async function ChequesPage({
                           </td>
                           <td className={`${tdClass} text-ink-muted`} data-label="Party">
                             {c.partyName ?? "—"}
+                            {c.status === "BOUNCED" && c.invoicePayment && walkInOwes.has(c.invoicePayment.invoice.id) && (
+                              <span className="block text-[13px] text-bad">
+                                <Link href={`/billing/${c.invoicePayment.invoice.id}/print`} className="underline">
+                                  Bill #{c.invoicePayment.invoice.number}
+                                </Link>{" "}
+                                is owed again: {formatPKR(walkInOwes.get(c.invoicePayment.invoice.id)!)}
+                              </span>
+                            )}
                           </td>
                           {/* Never repeat the grouping key in a column. */}
                           <td

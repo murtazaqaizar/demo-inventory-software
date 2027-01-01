@@ -4,7 +4,7 @@
 // Node build. The page (products/import/import-client.tsx) does the one
 // browser-only step — calling read-excel-file/browser — and hands the cells here.
 
-import { EXCEL_DATE_MARK, templateHeaders, type RowResult, type Sheet } from "@/lib/product-import";
+import { EXCEL_DATE_MARK, RETYPE_MARK, templateHeaders, type RowResult, type Sheet } from "@/lib/product-import";
 
 /** A cell as read-excel-file returns it (numbers kept as their exact text). */
 export type RawCell = string | number | boolean | Date | null | undefined;
@@ -165,14 +165,16 @@ export function templateSheets(lists: ShopLists): OutSheet[] {
 /**
  * The rows that were NOT imported (errors and skips), as a sheet the owner can fix
  * and re-upload: the original columns plus Row and Problem at the end.
+ * `retypeDates`: the sheet has no date columns, so a date is a size Excel damaged.
+ * As plain text it would be imported as the size, so it asks to be typed again.
  */
-export function problemRowsSheet(sheet: Sheet, results: RowResult[]): OutSheet {
+export function problemRowsSheet(sheet: Sheet, results: RowResult[], { retypeDates = false } = {}): OutSheet {
   const byLine = new Map(results.map((r) => [r.line, r]));
   const data: (string | number | null)[][] = [[...sheet.headers, "Row", "Problem"]];
   for (const r of sheet.rows) {
     const res = byLine.get(r.line);
     if (!res || res.status === "new") continue;
-    const cells = sheet.headers.map((_, i) => (r.cells[i] ?? "").replace(EXCEL_DATE_MARK, ""));
+    const cells = sheet.headers.map((_, i) => (r.cells[i] ?? "").replace(EXCEL_DATE_MARK, retypeDates ? `${RETYPE_MARK} ` : ""));
     data.push([...cells, r.line, res.messages.join(" ")]);
   }
   return { sheet: "Not imported", data, stickyRowsCount: 1 };

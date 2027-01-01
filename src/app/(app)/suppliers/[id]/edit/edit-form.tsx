@@ -1,9 +1,10 @@
 "use client";
 
-import { useActionState, useEffect } from "react";
+import { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { updateSupplier, type ActionResult } from "../../actions";
+import { updateSupplier } from "../../actions";
 import { Button, Panel, Input, Label } from "@/components/ui";
+import { useSaveForm } from "@/lib/use-save-form";
 
 export function SupplierEditForm({
   initial,
@@ -11,10 +12,7 @@ export function SupplierEditForm({
   initial: { id: string; name: string; phone: string | null; notes: string | null };
 }) {
   const router = useRouter();
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => updateSupplier(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(updateSupplier, { keep: true });
 
   useEffect(() => {
     if (state.ok) router.push("/suppliers");
@@ -22,7 +20,7 @@ export function SupplierEditForm({
 
   return (
     <Panel className="max-w-2xl p-6">
-      <form action={formAction} className="space-y-5">
+      <form {...form} className="space-y-5">
         <input type="hidden" name="supplierId" value={initial.id} />
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <div>

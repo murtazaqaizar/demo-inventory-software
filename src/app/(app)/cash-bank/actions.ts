@@ -7,13 +7,18 @@ import { safeAction } from "@/lib/action-errors";
 import { requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
+import { sameText } from "@/lib/same-text";
 import { closedPeriodError } from "@/lib/period";
 
 export type ActionResult = { ok: boolean; error?: string };
 
+// A hidden account is out of use: money put in it would be missing from every pick list.
+const hiddenError = (a: { name: string; active: boolean }) =>
+  a.active ? null : `${a.name} is hidden on the Cash & Bank page. Bring it back first, or pick another account.`;
+
 const drawingSchema = z.object({
   accountId: z.string().min(1),
-  amountRs: z.coerce.number().positive("Enter an amount"),
+  amountRs: z.coerce.number().min(0.01, "Enter an amount"),
   note: z.string().optional(),
 });
 
@@ -25,8 +30,10 @@ export async function recordDrawing(formData: FormData): Promise<ActionResult> {
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const closed = await closedPeriodError(new Date(), "A drawing");
     if (closed) return { ok: false, error: closed };
-    const account = await prisma.moneyAccount.findUnique({ where: { id: parsed.data.accountId }, select: { name: true } });
+    const account = await prisma.moneyAccount.findUnique({ where: { id: parsed.data.accountId }, select: { name: true, active: true } });
     if (!account) return { ok: false, error: "That account no longer exists. Refresh the page." };
+    const hidden = hiddenError(account);
+    if (hidden) return { ok: false, error: hidden };
     await prisma.moneyMovement.create({
       data: {
         accountId: parsed.data.accountId,
@@ -50,7 +57,7 @@ export async function recordDrawing(formData: FormData): Promise<ActionResult> {
 const transferSchema = z.object({
   fromAccountId: z.string().min(1),
   toAccountId: z.string().min(1),
-  amountRs: z.coerce.number().positive("Enter an amount"),
+  amountRs: z.coerce.number().min(0.01, "Enter an amount"),
 });
 
 export async function recordTransfer(formData: FormData): Promise<ActionResult> {
@@ -67,6 +74,8 @@ export async function recordTransfer(formData: FormData): Promise<ActionResult> 
     const from = pair.find((a) => a.id === fromAccountId);
     const to = pair.find((a) => a.id === toAccountId);
     if (!from || !to) return { ok: false, error: "One of those accounts no longer exists. Refresh the page." };
+    const hidden = hiddenError(from) ?? hiddenError(to);
+    if (hidden) return { ok: false, error: hidden };
     await prisma.$transaction([
       prisma.moneyMovement.create({
         data: { accountId: fromAccountId, type: "TRANSFER", amountPaisa: -amountPaisa, note: `Transfer to ${to.name}` },
@@ -93,11 +102,13 @@ export async function adjustAccount(formData: FormData): Promise<ActionResult> {
     const user = await requirePermApi("cashAdjust");
     const parsed = adjustSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: "Invalid input" };
-    if (parsed.data.amountRs === 0) return { ok: false, error: "Enter a non-zero amount" };
+    if (rupeesToPaisa(parsed.data.amountRs) === 0) return { ok: false, error: "Enter a non-zero amount" };
     const closed = await closedPeriodError(new Date(), "A balance change");
     if (closed) return { ok: false, error: closed };
-    const account = await prisma.moneyAccount.findUnique({ where: { id: parsed.data.accountId }, select: { name: true } });
+    const account = await prisma.moneyAccount.findUnique({ where: { id: parsed.data.accountId }, select: { name: true, active: true } });
     if (!account) return { ok: false, error: "That account no longer exists. Refresh the page." };
+    const hidden = hiddenError(account);
+    if (hidden) return { ok: false, error: hidden };
     const amountPaisa = rupeesToPaisa(parsed.data.amountRs);
     await prisma.moneyMovement.create({
       data: {
@@ -138,7 +149,7 @@ export async function addMoneyAccount(formData: FormData): Promise<ActionResult>
     const parsed = accountSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const { name, kind, detail, openingRs } = parsed.data;
-    const clash = await prisma.moneyAccount.findFirst({ where: { name: { equals: name, mode: "insensitive" } } });
+    const clash = await prisma.moneyAccount.findFirst({ where: { name: sameText(name) } });
     if (clash) return { ok: false, error: `There is already an account called ${clash.name}.` };
     const opening = rupeesToPaisa(openingRs);
     const closed = opening === 0 ? null : await closedPeriodError(new Date(), "An opening balance");
@@ -171,7 +182,7 @@ export async function editMoneyAccount(formData: FormData): Promise<ActionResult
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const { accountId, name, detail } = parsed.data;
     const clash = await prisma.moneyAccount.findFirst({
-      where: { name: { equals: name, mode: "insensitive" }, id: { not: accountId } },
+      where: { name: sameText(name), id: { not: accountId } },
     });
     if (clash) return { ok: false, error: `There is already an account called ${clash.name}.` };
     const before = await prisma.moneyAccount.findUnique({ where: { id: accountId } });

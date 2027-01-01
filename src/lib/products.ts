@@ -23,6 +23,23 @@ export async function nextProductCode(): Promise<string> {
   return formatProductCode((await lastProductNumber()) + 1);
 }
 
+/**
+ * Save a product under the next free code. Two people adding products at the same
+ * moment get the same number, and the second save is refused by the database: take
+ * the next number and try again. `save` must be safe to run more than once.
+ */
+export async function withNextProductCode<T>(save: (code: string) => Promise<T>): Promise<T> {
+  for (let left = 10; ; left--) {
+    const code = await nextProductCode();
+    try {
+      return await save(code);
+    } catch (e) {
+      const taken = (e as { code?: unknown } | null)?.code === "P2002";
+      if (!taken || left === 0 || !(await prisma.product.count({ where: { code } }))) throw e;
+    }
+  }
+}
+
 // Categories are their own records (client B feedback, 2026-10-06): each one sets
 // the unit its products are counted and sold in. Managed on /categories.
 export async function listCategories() {

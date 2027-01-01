@@ -43,10 +43,13 @@ export default async function SuppliersPage({
   // Keep it out of what we owe so it does not hide other suppliers' payables.
   let totalPayable = 0;
   let totalAdvance = 0;
-  for (const sup of suppliers) {
-    const bal = balances.get(sup.id) ?? 0;
+  const listed = new Set(suppliers.map((s) => s.id));
+  let notListed = 0; // owed to suppliers on the other (hidden / active) list
+  // Every supplier, hidden ones too: hiding one does not pay them.
+  for (const [id, bal] of balances) {
     if (bal > 0) totalPayable += bal;
     else totalAdvance -= bal;
+    if (bal > 0 && !listed.has(id)) notListed += bal;
   }
 
   return (
@@ -166,6 +169,11 @@ export default async function SuppliersPage({
                     colSpan={canPay ? 4 : 3}
                   >
                     {formatPKR(totalPayable)}
+                    {notListed > 0 && (
+                      <span className="ml-2 font-normal text-ink-muted">
+                        · {formatPKR(notListed)} of it to {showHidden ? "active" : "hidden"} suppliers
+                      </span>
+                    )}
                     {totalAdvance > 0 && (
                       <span className="ml-2 font-normal text-ink-muted">· advances paid {formatPKR(totalAdvance)}</span>
                     )}

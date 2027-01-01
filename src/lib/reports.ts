@@ -9,6 +9,9 @@ export type SalesTotals = { today: number; month: number; lastMonth: number };
 
 // The three dashboard sales figures in one query. Previously this pulled every
 // invoice line for all three periods into Node just to add them up.
+// Returns come off on the day they were made, as on the income statement and the
+// sales report. Today and this month also end: a bill dated ahead counts when its
+// day comes.
 export async function getSalesTotals(periods: {
   startToday: Date;
   startMonth: Date;
@@ -16,12 +19,14 @@ export async function getSalesTotals(periods: {
   endLastMonth: Date;
 }): Promise<SalesTotals> {
   const { startToday, startMonth, startLastMonth, endLastMonth } = periods;
+  const startTomorrow = new Date(startToday.getFullYear(), startToday.getMonth(), startToday.getDate() + 1);
+  const startNextMonth = new Date(startMonth.getFullYear(), startMonth.getMonth() + 1, 1);
   const rows = await prisma.$queryRaw<
     { today: number | string; month: number | string; lastMonth: number | string }[]
   >`
     SELECT
-      COALESCE(SUM(CASE WHEN x."date" >= ${startToday} THEN x."amt" ELSE 0 END), 0) AS "today",
-      COALESCE(SUM(CASE WHEN x."date" >= ${startMonth} THEN x."amt" ELSE 0 END), 0) AS "month",
+      COALESCE(SUM(CASE WHEN x."date" >= ${startToday} AND x."date" < ${startTomorrow} THEN x."amt" ELSE 0 END), 0) AS "today",
+      COALESCE(SUM(CASE WHEN x."date" >= ${startMonth} AND x."date" < ${startNextMonth} THEN x."amt" ELSE 0 END), 0) AS "month",
       COALESCE(SUM(CASE WHEN x."date" >= ${startLastMonth} AND x."date" <= ${endLastMonth}
                         THEN x."amt" ELSE 0 END), 0) AS "lastMonth"
     FROM (
@@ -30,6 +35,11 @@ export async function getSalesTotals(periods: {
       FROM "Invoice" i
       JOIN ${INVOICE_ITEMS_NET} it ON it."invoiceId" = i."id"
       WHERE i."status" = 'ACTIVE' AND i."date" >= ${startLastMonth}
+      UNION ALL
+      SELECT n."date", -ROUND(ci."qtyMilli"::numeric * ci."ratePaisa" / 1000)
+      FROM "CreditNote" n
+      JOIN "CreditNoteItem" ci ON ci."creditNoteId" = n."id"
+      WHERE n."date" >= ${startLastMonth}
     ) x
   `;
   const r = rows[0];

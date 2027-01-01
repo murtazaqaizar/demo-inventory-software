@@ -221,7 +221,7 @@ export function registerExtraReadTools(server: McpServer, actor: McpActor, origi
             include: {
               customer: { select: { id: true, name: true } },
               invoice: { select: { id: true, number: true } },
-              items: { include: { product: { include: { brand: { select: { name: true } } } } } },
+              items: { include: { product: { include: { brand: { select: { name: true } } } }, color: { select: { name: true } } } },
             },
             orderBy: [{ date: "desc" }, { number: "desc" }],
             take: args.limit,
@@ -240,7 +240,7 @@ export function registerExtraReadTools(server: McpServer, actor: McpActor, origi
                 reason: r.reason,
                 total: money(total),
                 items: r.items.map((it) => ({
-                  name: it.product ? productLabel(it.product) : it.description ?? "Custom item",
+                  name: it.product ? productLabel(it.product, it.color?.name) : it.description ?? "Custom item",
                   qtyFormatted: formatQtyUnit(it.qtyMilli, it.unit),
                   rate: money(it.ratePaisa),
                   lineTotal: money(lineAmount(it.qtyMilli, it.ratePaisa)),
@@ -385,7 +385,7 @@ export function registerExtraReadTools(server: McpServer, actor: McpActor, origi
             where: args.quotationId ? { id: args.quotationId } : { number: args.number! },
             include: {
               customer: { select: { id: true, name: true, phone: true } },
-              items: { include: { product: { include: { brand: { select: { name: true } } } } } },
+              items: { include: { product: { include: { brand: { select: { name: true } } } }, color: { select: { name: true } } } },
               payments: true,
             },
           });
@@ -400,7 +400,7 @@ export function registerExtraReadTools(server: McpServer, actor: McpActor, origi
             discount: money(q.discountPaisa),
             total: money(docTotal(q)),
             items: q.items.map((it) => ({
-              name: it.product ? productLabel(it.product) : it.description ?? "Custom item",
+              name: it.product ? productLabel(it.product, it.color?.name) : it.description ?? "Custom item",
               qtyFormatted: formatQtyUnit(it.qtyMilli, it.unit),
               rate: money(it.ratePaisa),
               lineTotal: money(it.isSample ? 0 : lineAmount(it.qtyMilli, it.ratePaisa)),
@@ -436,7 +436,7 @@ export function registerExtraReadTools(server: McpServer, actor: McpActor, origi
             where: args.purchaseOrderId ? { id: args.purchaseOrderId } : { number: args.number! },
             include: {
               supplier: { select: { id: true, name: true } },
-              items: true,
+              items: { include: { color: { select: { name: true } } }, orderBy: { position: "asc" } },
             },
           });
           if (!po) throw new McpToolError("Purchase order not found.");
@@ -456,6 +456,7 @@ export function registerExtraReadTools(server: McpServer, actor: McpActor, origi
             lines: po.items.map((it) => ({
               description: it.description,
               productId: it.productId,
+              color: it.color?.name ?? null,
               qtyFormatted: formatQtyUnit(it.qtyMilli, it.unit),
               rate: money(it.ratePaisa),
               lineTotal: money(lineAmount(it.qtyMilli, it.ratePaisa)),

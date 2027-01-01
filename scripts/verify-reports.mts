@@ -81,30 +81,42 @@ async function oldLowStock() {
     .map((p) => ({ id: p.id, qty: p.qty, minStockMilli: p.minStockMilli }));
 }
 
-// --- OLD: sales totals ------------------------------------------------------
+// --- Sales totals, worked out plainly ---------------------------------------
+// Not the old rule any more: the dashboard used to count bills only, with no end
+// to today or this month. Now returns come off by their own date and a bill dated
+// ahead waits for its day, so these agree with the income statement.
 
 const sumLines = (items: { ratePaisa: number; qtyMilli: number; isSample: boolean }[]) =>
   items.reduce((s, it) => s + (it.isSample ? 0 : amt(it.qtyMilli, it.ratePaisa)), 0);
 
-async function oldSalesTotals(p: {
+async function plainSalesTotals(p: {
   startToday: Date;
   startMonth: Date;
   startLastMonth: Date;
   endLastMonth: Date;
 }) {
-  const sel = { discountPaisa: true, items: { select: { ratePaisa: true, qtyMilli: true, isSample: true } } };
-  const [today, month, lastMonth] = await Promise.all([
-    prisma.invoice.findMany({ where: { status: "ACTIVE", date: { gte: p.startToday } }, select: sel }),
-    prisma.invoice.findMany({ where: { status: "ACTIVE", date: { gte: p.startMonth } }, select: sel }),
-    prisma.invoice.findMany({
-      where: { status: "ACTIVE", date: { gte: p.startLastMonth, lte: p.endLastMonth } },
-      select: sel,
-    }),
-  ]);
-  // A bill's sales are its lines less its whole-bill discount.
-  const sum = (rows: { discountPaisa: number; items: { ratePaisa: number; qtyMilli: number; isSample: boolean }[] }[]) =>
-    rows.reduce((s, r) => s + sumLines(r.items) - r.discountPaisa, 0);
-  return { today: sum(today), month: sum(month), lastMonth: sum(lastMonth) };
+  const between = async (from: Date, to: Date) => {
+    const date = { gte: from, lte: to };
+    const [bills, returns] = await Promise.all([
+      prisma.invoice.findMany({
+        where: { status: "ACTIVE", date },
+        select: { discountPaisa: true, items: { select: { ratePaisa: true, qtyMilli: true, isSample: true } } },
+      }),
+      prisma.creditNoteItem.findMany({ where: { creditNote: { date } }, select: { ratePaisa: true, qtyMilli: true } }),
+    ]);
+    // A bill's sales are its lines less its whole-bill discount.
+    return (
+      bills.reduce((s, r) => s + sumLines(r.items) - r.discountPaisa, 0) -
+      returns.reduce((s, r) => s + amt(r.qtyMilli, r.ratePaisa), 0)
+    );
+  };
+  const endOfDay = (y: number, m: number, d: number) => new Date(y, m, d, 23, 59, 59, 999);
+  const t = p.startToday;
+  return {
+    today: await between(t, endOfDay(t.getFullYear(), t.getMonth(), t.getDate())),
+    month: await between(p.startMonth, endOfDay(t.getFullYear(), t.getMonth() + 1, 0)),
+    lastMonth: await between(p.startLastMonth, p.endLastMonth),
+  };
 }
 
 // --- OLD: income statement --------------------------------------------------
@@ -263,7 +275,7 @@ async function main() {
     startLastMonth: new Date(now.getFullYear(), now.getMonth() - 1, 1),
     endLastMonth: new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999),
   };
-  eq("salesTotals", await oldSalesTotals(periods), await getSalesTotals(periods));
+  eq("salesTotals", await plainSalesTotals(periods), await getSalesTotals(periods));
 
   // Income statement over several periods, including ones with no data.
   const ranges: [string, Date, Date][] = [

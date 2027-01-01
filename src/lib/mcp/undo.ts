@@ -6,11 +6,12 @@ import { formatQtyUnit, lineAmount } from "@/lib/qty";
 import { closedPeriodError } from "@/lib/period";
 import { getStockAtLocation } from "@/lib/stock";
 import { lockProducts } from "@/lib/stock-lock";
+import { locStockKey } from "@/lib/locations";
 import { stockKey } from "@/lib/variants";
 import { voidInvoice } from "@/app/(app)/billing/actions";
 import { voidPurchase } from "@/app/(app)/purchases/actions";
 import { voidExpense } from "@/app/(app)/expenses/actions";
-import { reverseCustomerPayment, deleteCustomer } from "@/app/(app)/customers/actions";
+import { reverseCustomerPayment } from "@/app/(app)/customers/actions";
 import { deleteSupplier } from "@/app/(app)/suppliers/actions";
 import { deleteProduct } from "@/app/(app)/products/actions";
 
@@ -53,8 +54,9 @@ export function resolveEntityLink(entityType: string | null, entityId: string | 
     case "ExpenseVoid":
       return `/expenses`;
     case "PaymentReverse":
+    case "CustomerEdit":
     case "Customer":
-      return entityType === "Customer" ? `/customers/${entityId}` : `/customers`;
+      return entityType !== "PaymentReverse" ? `/customers/${entityId}` : `/customers`;
     case "Cheque":
     case "ChequeStatus":
       return `/cheques`;
@@ -119,6 +121,8 @@ export function toolLabel(toolName: string): string {
       return "Cheque";
     case "create_customer":
       return "New Customer";
+    case "edit_customer":
+      return "Customer Balance / Limit";
     case "create_supplier":
       return "New Supplier";
     case "create_product":
@@ -252,21 +256,52 @@ export async function undoMcpAction(actionId: string, actor: UndoActor): Promise
         break;
       }
       case "Customer": {
-        const res = await deleteCustomer(fdOf({ customerId: entityId }));
-        if (!res.ok) return await fail(res.error ?? "Could not delete customer.");
-        undoNote = "Customer removed.";
+        // Not deleteCustomer: it refuses one with an opening udhaar, which here was
+        // typed by the AI and goes with them.
+        const res = await prisma.$transaction(async (tx): Promise<{ error: string } | { name: string; openingPaisa: number }> => {
+          // FOR UPDATE: a bill or payment being saved for them right now waits, or is seen below.
+          await tx.$queryRaw`SELECT "id" FROM "Customer" WHERE "id" = ${entityId} FOR UPDATE`;
+          const c = await tx.customer.findUnique({
+            where: { id: entityId },
+            select: {
+              name: true,
+              openingBalancePaisa: true,
+              _count: { select: { invoices: true, payments: true, creditNotes: true, quotations: true } },
+            },
+          });
+          if (!c) return { error: "That customer was already removed." };
+          const has = [
+            c._count.invoices ? "bills" : null,
+            c._count.payments ? "payments" : null,
+            c._count.creditNotes ? "returns" : null,
+            c._count.quotations ? "quotations" : null,
+          ].filter(Boolean);
+          if (has.length) {
+            return { error: `${c.name} has ${has.join(", ")} on record now, so adding them can't be undone. Settle what they owe, then hide them on the Customers page.` };
+          }
+          await tx.customer.delete({ where: { id: entityId } });
+          return { name: c.name, openingPaisa: c.openingBalancePaisa };
+        }, TX_OPTIONS);
+        if ("error" in res) return await fail(res.error);
+        const opening = res.openingPaisa ? ` with their opening udhaar of ${formatPKR(res.openingPaisa)}` : "";
+        await audit(actor, "MCP_UNDO_CUSTOMER", "Customer", entityId, `[MCP UNDO] Removed customer ${res.name}${opening}`);
+        undoNote = `Customer removed${opening}.`;
         break;
       }
       case "Supplier": {
         const res = await deleteSupplier(fdOf({ supplierId: entityId }));
         if (!res.ok) return await fail(res.error ?? "Could not delete supplier.");
-        undoNote = "Supplier removed.";
+        undoNote = (await prisma.supplier.count({ where: { id: entityId } }))
+          ? "Supplier hidden, not deleted, because they have purchases or payments."
+          : "Supplier removed.";
         break;
       }
       case "Product": {
         const res = await deleteProduct(fdOf({ productId: entityId }));
         if (!res.ok) return await fail(res.error ?? "Could not delete product.");
-        undoNote = "Product removed.";
+        undoNote = (await prisma.product.count({ where: { id: entityId } }))
+          ? "Product hidden, not deleted, because it has stock or sales history."
+          : "Product removed.";
         break;
       }
       case "SupplierLedgerEntry": {
@@ -305,7 +340,9 @@ export async function undoMcpAction(actionId: string, actor: UndoActor): Promise
         if (invLinks > 0 || payLinks > 0) {
           return await fail(`Cannot undo cheque #${chq.number}: it is linked to a bill or payment.`);
         }
-        await prisma.cheque.delete({ where: { id: chq.id } });
+        // Only while it is still pending: someone may have cleared it since it was read.
+        const { count } = await prisma.cheque.deleteMany({ where: { id: chq.id, status: "PENDING" } });
+        if (count !== 1) return await fail(`Someone else just changed cheque #${chq.number}. Refresh the page.`);
         await audit(
           actor,
           "MCP_UNDO_CHEQUE",
@@ -322,7 +359,8 @@ export async function undoMcpAction(actionId: string, actor: UndoActor): Promise
         if (q.status !== "OPEN") {
           return await fail(`Cannot undo quotation Q-${q.number}: it is already ${q.status.toLowerCase()}.`);
         }
-        await prisma.quotation.delete({ where: { id: q.id } });
+        const { count } = await prisma.quotation.deleteMany({ where: { id: q.id, status: "OPEN" } });
+        if (count !== 1) return await fail(`Someone else just changed quotation Q-${q.number}. Refresh the page.`);
         await audit(actor, "MCP_UNDO_QUOTATION", "Quotation", q.id, `[MCP UNDO] Deleted open quotation Q-${q.number}`);
         undoNote = `Open quotation Q-${q.number} deleted.`;
         break;
@@ -333,7 +371,8 @@ export async function undoMcpAction(actionId: string, actor: UndoActor): Promise
         if (po.status !== "OPEN") {
           return await fail(`Cannot undo PO-${po.number}: it is already ${po.status.toLowerCase()}.`);
         }
-        await prisma.purchaseOrder.delete({ where: { id: po.id } });
+        const { count } = await prisma.purchaseOrder.deleteMany({ where: { id: po.id, status: "OPEN" } });
+        if (count !== 1) return await fail(`Someone else just changed PO-${po.number}. Refresh the page.`);
         await audit(actor, "MCP_UNDO_PO", "PurchaseOrder", po.id, `[MCP UNDO] Deleted open purchase order PO-${po.number}`);
         undoNote = `Open purchase order PO-${po.number} deleted.`;
         break;
@@ -356,19 +395,27 @@ export async function undoMcpAction(actionId: string, actor: UndoActor): Promise
           // Guard against negative stock if returned items were already sold/transferred,
           // with the products held so a sale can't slip in before the delete.
           await lockProducts(tx, cn.movements.map((m) => m.productId));
-          const byLoc = new Map<string, string[]>();
+          // The same item on two lines counts once, with both quantities.
+          const back = new Map<string, (typeof cn.movements)[number]>();
           for (const m of cn.movements) {
-            const arr = byLoc.get(m.locationId) ?? [];
-            arr.push(m.productId);
-            byLoc.set(m.locationId, arr);
+            const key = locStockKey(m.productId, m.colorId, m.locationId);
+            const prev = back.get(key);
+            back.set(key, prev ? { ...prev, qtyMilli: prev.qtyMilli + m.qtyMilli } : m);
           }
-          for (const [locId, prodIds] of byLoc) {
-            const here = await getStockAtLocation(locId, prodIds, tx);
-            for (const m of cn.movements.filter((x) => x.locationId === locId)) {
-              const avail = here.byColor.get(stockKey(m.productId, m.colorId)) ?? 0;
-              if (avail < m.qtyMilli) {
-                return `Cannot undo return #${cn.number}: ${m.product.name} returned stock was already sold or moved (only ${formatQtyUnit(avail, "pcs")} remaining at that location).`;
-              }
+          for (const m of back.values()) {
+            const where = { productId: m.productId, colorId: m.colorId, locationId: m.locationId };
+            const sumOf = async (w: object) =>
+              (await tx.stockMovement.aggregate({ where: { ...where, ...w }, _sum: { qtyMilli: true } }))._sum.qtyMilli ?? 0;
+            const avail = await sumOf({});
+            if (avail >= m.qtyMilli) continue;
+            // Stock that was already below zero before the return may go back to
+            // where it was, but no lower.
+            const before = await sumOf({
+              createdAt: { lt: m.createdAt },
+              OR: [{ creditNoteId: null }, { creditNoteId: { not: cn.id } }],
+            });
+            if (avail - m.qtyMilli < Math.min(0, before)) {
+              return `Cannot undo return #${cn.number}: ${m.product.name} returned stock was already sold or moved (only ${formatQtyUnit(avail, "pcs")} remaining at that location).`;
             }
           }
           await tx.stockMovement.deleteMany({ where: { creditNoteId: cn.id } });

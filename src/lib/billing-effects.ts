@@ -9,11 +9,12 @@
 // bill must cost the same as a two-line one.
 
 import { closedPeriodError } from "@/lib/period";
-import { lockCustomer, returnsBlockingVoid } from "@/lib/returns";
+import { itemKey, lockCustomer, returnsBlockingVoid } from "@/lib/returns";
 import { accountIdOrThrow, MissingMoneyAccountError } from "@/lib/money-accounts";
 import { isToday } from "@/lib/dates";
 import { reverseOutsideCosts } from "@/lib/outside-cost";
-import type { Prisma } from "@/generated/prisma/client";
+import { formatQtyUnit } from "@/lib/qty";
+import { Prisma } from "@/generated/prisma/client";
 import type { PaymentMethod } from "@/generated/prisma/enums";
 
 type Tx = Prisma.TransactionClient;
@@ -92,29 +93,44 @@ export async function writeSaleStock(tx: Tx, invoiceId: string, lines: SaleLine[
   });
 }
 
-// Last-price memory (feature 14). An upsert per line becomes a delete of the
-// rows we're about to replace plus one insert. Samples are excluded — a free
-// line must not become the customer's remembered price — and so is the walk-in
-// cash customer, who has no price history.
-export async function writeLastPrices(tx: Tx, customerId: string, lines: SaleLine[]) {
-  const priced = stockLines(lines).filter((l) => !l.isSample);
-  if (priced.length === 0) return;
+// Last-price memory (feature 14), worked out again from the customer's bills: the
+// rate on their latest bill that still stands. So a voided or moved bill takes its
+// rate with it, and a bill typed in for an earlier day doesn't replace a newer
+// one. Call it after the bill is saved, with every product it has (or had).
+// Samples are excluded — a free line must not become the customer's remembered
+// price — and so are old paper bills and the walk-in cash customer, who has no
+// price history. Two statements at most, whatever the number of lines.
+export async function refreshLastPrices(tx: Tx, customerId: string, products: (string | null)[]) {
+  const productIds = [...new Set(products.filter((id): id is string => id !== null))];
+  if (productIds.length === 0) return;
+  // A product can appear on more than one line of a bill; the last one entered wins.
+  const kept = await tx.$queryRaw<{ productId: string }[]>`
+    INSERT INTO "CustomerProductPrice" ("id", "customerId", "productId", "lastRatePaisa", "updatedAt")
+    SELECT gen_random_uuid()::text, x."customerId", x."productId", x."ratePaisa", ${new Date()}
+    FROM (
+      SELECT DISTINCT ON (it."productId") it."productId", it."ratePaisa", i."customerId"
+      FROM "InvoiceItem" it
+      JOIN "Invoice" i ON i."id" = it."invoiceId"
+      JOIN "Customer" c ON c."id" = i."customerId"
+      WHERE i."customerId" = ${customerId} AND c."isCashCustomer" = false
+        AND i."status" = 'ACTIVE' AND i."isOld" = false AND it."isSample" = false
+        AND it."productId" IN (${Prisma.join(productIds)})
+      ORDER BY it."productId", i."date" DESC, i."number" DESC, it."id" COLLATE "C" DESC
+    ) x
+    ON CONFLICT ("customerId", "productId")
+    DO UPDATE SET "lastRatePaisa" = EXCLUDED."lastRatePaisa", "updatedAt" = EXCLUDED."updatedAt"
+    RETURNING "productId"
+  `;
+  const gone = productIds.filter((id) => !kept.some((k) => k.productId === id));
+  if (gone.length > 0) await tx.customerProductPrice.deleteMany({ where: { customerId, productId: { in: gone } } });
+}
 
-  // A product can appear on more than one line; the last one entered wins.
-  const byProduct = new Map<string, StockLine>();
-  for (const l of priced) byProduct.set(l.productId, l);
-  const productIds = [...byProduct.keys()];
-
-  await tx.customerProductPrice.deleteMany({
-    where: { customerId, productId: { in: productIds } },
-  });
-  await tx.customerProductPrice.createMany({
-    data: [...byProduct.values()].map((l) => ({
-      customerId,
-      productId: l.productId,
-      lastRatePaisa: l.ratePaisa,
-    })),
-  });
+// Goods going back on the shelf in a color that was taken off the product since.
+// Without the color on the product that stock can't be seen, sold or corrected,
+// so the color comes back with it.
+export async function restoreColors(tx: Tx, items: { productId: string | null; colorId: string | null }[]) {
+  const data = items.flatMap((i) => (i.productId && i.colorId ? [{ productId: i.productId, colorId: i.colorId }] : []));
+  if (data.length > 0) await tx.productColor.createMany({ data, skipDuplicates: true });
 }
 
 // Money taken at billing time. Cheques land in the register as PENDING and only
@@ -330,6 +346,117 @@ export async function editBlocker(tx: Tx, invoiceId: string): Promise<string | n
   return `Cheque ${c.number} on this bill has already ${c.status === "CLEARED" ? "cleared" : "bounced"}, so its payments can no longer be changed. Void the bill and make a new one, or record a return.`;
 }
 
+// A re-issued bill takes over the payments received against the one it replaces,
+// oldest first, up to what it still owes. What doesn't fit stays on the customer's
+// account as an advance. Reversed payments and bounced cheques don't count, so
+// they stay listed on the voided bill.
+export async function moveBillPayments(tx: Tx, fromId: string, toId: string, owingPaisa: number) {
+  const links = await tx.paymentAllocation.findMany({
+    where: {
+      invoiceId: fromId,
+      payment: { reversedAt: null, OR: [{ chequeId: null }, { cheque: { status: { not: "BOUNCED" } } }] },
+    },
+    orderBy: [{ payment: { date: "asc" } }, { id: "asc" }],
+    select: { id: true, amountPaisa: true },
+  });
+  let room = owingPaisa;
+  const whole: string[] = [];
+  const left: string[] = [];
+  const part: { id: string; amountPaisa: number }[] = []; // one at most
+  for (const l of links) {
+    if (l.amountPaisa <= room) whole.push(l.id);
+    else if (room > 0) part.push({ id: l.id, amountPaisa: room });
+    else left.push(l.id);
+    room = Math.max(0, room - l.amountPaisa);
+  }
+  if (whole.length > 0) await tx.paymentAllocation.updateMany({ where: { id: { in: whole } }, data: { invoiceId: toId } });
+  for (const p of part) await tx.paymentAllocation.update({ where: { id: p.id }, data: { invoiceId: toId, amountPaisa: p.amountPaisa } });
+  if (left.length > 0) await tx.paymentAllocation.deleteMany({ where: { id: { in: left } } });
+}
+
+type GoodsLine = { productId: string | null; description: string | null; qtyMilli: number };
+const goodsKey = (l: Omit<GoodsLine, "qtyMilli">) => l.productId ?? `custom:${itemKey(l.description ?? "")}`;
+function goodsTotals(lines: GoodsLine[]): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const l of lines) m.set(goodsKey(l), (m.get(goodsKey(l)) ?? 0) + l.qtyMilli);
+  return m;
+}
+
+// Why this change to a bill clashes with goods that already came back on it, or
+// null when it doesn't.
+//
+// A return put those goods back and credited (or refunded) this customer. The
+// bill must go on showing that they were sold to them: lowering it below what came
+// back, moving it to someone else or making it record-only would restock or credit
+// the same goods twice. Rates, added goods and a smaller cut are all fine. Call it
+// with the bill and the customer locked (see returnsBlockingVoid for the void).
+export async function returnsBlockingEdit(
+  tx: Tx,
+  was: { id: string; customerId: string; status: string; createdAt: Date; items: (GoodsLine & { unit: string })[] },
+  next: { customerId: string; recordOnly: boolean; lines: GoodsLine[] }
+): Promise<string | null> {
+  const numbered = (ns: number[]) => [...new Set(ns)].sort((a, b) => a - b).map((n) => `#${n}`).join(", ");
+  const before = goodsTotals(was.items);
+  const after = goodsTotals(next.lines);
+
+  const linked = await tx.creditNote.findMany({
+    where: { invoiceId: was.id },
+    select: { number: true, items: { select: { productId: true, description: true, qtyMilli: true, product: { select: { name: true } } } } },
+  });
+  if (linked.length > 0) {
+    const notes = numbered(linked.map((r) => r.number));
+    if (next.customerId !== was.customerId) {
+      return `This bill has return ${notes} against it, so it can't be moved to another customer. Record a return for the rest of the goods, then make a new bill for the right customer.`;
+    }
+    if (next.recordOnly) return `This bill has return ${notes} against it, so it can't be made record only: it has to count in the accounts.`;
+    const returned = linked.flatMap((r) => r.items);
+    for (const [key, back] of goodsTotals(returned)) {
+      const had = before.get(key);
+      // Not on the bill as it stood (a custom item typed under another name).
+      if (had === undefined || (after.get(key) ?? 0) >= Math.min(back, had)) continue;
+      const item = returned.find((r) => goodsKey(r) === key)!;
+      const unit = was.items.find((i) => goodsKey(i) === key)?.unit;
+      return `${formatQtyUnit(back, unit)} of ${item.product?.name ?? item.description} already came back on return ${notes}, so this bill can't have less than that.`;
+    }
+  }
+
+  // Returns saved without naming a bill, when the customer's other bills don't
+  // cover them. A record-only bill never covered any.
+  if (was.status !== "ACTIVE") return null;
+  const stays = next.customerId === was.customerId && !next.recordOnly;
+  const cut = new Map<string, number>();
+  for (const it of was.items) {
+    if (!it.productId) continue;
+    const less = before.get(it.productId)! - (stays ? (after.get(it.productId) ?? 0) : 0);
+    if (less > 0) cut.set(it.productId, less);
+  }
+  if (cut.size === 0) return null;
+  const productIds = [...cut.keys()];
+  const loose = await tx.creditNoteItem.findMany({
+    where: { productId: { in: productIds }, creditNote: { customerId: was.customerId, invoiceId: null, createdAt: { gt: was.createdAt } } },
+    select: { productId: true, creditNote: { select: { number: true } } },
+  });
+  if (loose.length === 0) return null;
+  const sold = await tx.invoiceItem.groupBy({
+    by: ["productId"],
+    where: { productId: { in: productIds }, invoice: { customerId: was.customerId, status: "ACTIVE" } },
+    _sum: { qtyMilli: true },
+  });
+  const back = await tx.creditNoteItem.groupBy({
+    by: ["productId"],
+    where: { productId: { in: productIds }, creditNote: { customerId: was.customerId } },
+    _sum: { qtyMilli: true },
+  });
+  const qtyOf = (rows: { productId: string | null; _sum: { qtyMilli: number | null } }[], id: string) =>
+    rows.find((r) => r.productId === id)?._sum.qtyMilli ?? 0;
+  const clash = loose.filter((l) => {
+    const left = qtyOf(sold, l.productId!) - qtyOf(back, l.productId!);
+    return Math.max(0, cut.get(l.productId!)! - left) > Math.max(0, -left);
+  });
+  if (clash.length === 0) return null;
+  return `Goods on this bill already came back on return ${numbered(clash.map((l) => l.creditNote.number))}. Taking them off the bill as well would count them back twice.`;
+}
+
 // Void a bill: stock back, money taken at billing reversed, status VOIDED, and the
 // quotation it came from (if any) re-opened so it can be billed again.
 //
@@ -376,6 +503,8 @@ export async function voidInvoiceTx(
     where: { id: invoiceId },
     data: { status: "VOIDED", voidedAt: new Date(), voidedById: by.userId, voidReason: by.reason },
   });
+  // The customer's last rate goes back to the one on their latest other bill.
+  if (!invoice.isOld) await refreshLastPrices(tx, invoice.customerId, invoice.items.map((i) => i.productId));
   if (invoice.quotation) {
     await tx.quotation.update({
       where: { id: invoice.quotation.id },
@@ -397,6 +526,7 @@ export async function writeVoidRestock(
   // Custom lines were never in stock, so nothing comes back for them.
   const stocked = items.filter((it): it is typeof it & { productId: string } => it.productId !== null);
   if (stocked.length === 0) return;
+  await restoreColors(tx, stocked);
   await tx.stockMovement.createMany({
     data: stocked.map((it) => ({
       productId: it.productId,

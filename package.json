@@ -47,6 +47,7 @@
     "verify:stock-entries": "tsx scripts/verify-stock-entries.mts",
     "verify:add-stock": "tsx scripts/verify-add-stock.mts",
     "verify:bill-safety": "tsx scripts/verify-bill-safety.mts",
+    "verify:known-gaps": "tsx scripts/verify-known-gaps.mts",
     "verify:timezone": "tsx scripts/verify-timezone.mts",
     "verify:accounting": "tsx scripts/verify-accounting.mts",
     "verify:money-links": "tsx scripts/verify-money-links.mts",
@@ -56,6 +57,14 @@
     "db:restore": "tsx scripts/restore-db.mts",
     "demo:seed": "tsx scripts/seed-demo.mts",
     "verify:demo-login": "tsx scripts/verify-demo-login.mts",
+    "verify:access-fixes": "tsx scripts/verify-access-fixes.mts",
+    "verify:reports-fixes": "tsx scripts/verify-reports-fixes.mts",
+    "verify:purchase-fixes": "tsx scripts/verify-purchase-fixes.mts",
+    "verify:books-agree": "tsx scripts/verify-books-agree.mts",
+    "verify:billing-fixes": "tsx scripts/verify-billing-fixes.mts",
+    "verify:stock-fixes": "tsx scripts/verify-stock-fixes.mts",
+    "verify:money-fixes": "tsx scripts/verify-money-fixes.mts",
+    "verify:aitools-fixes": "tsx scripts/verify-aitools-fixes.mts",
     "verify:mcp": "tsx scripts/verify-mcp.mts"
   },
   "dependencies": {

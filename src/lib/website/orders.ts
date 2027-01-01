@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { Prisma } from "@/generated/prisma/client";
 import { getStockAtLocation, getStockMap } from "@/lib/stock";
 import { lineAmount } from "@/lib/qty";
+import { productLabel } from "@/lib/product-label";
 import { num } from "@/lib/sql";
 import { billedByGroup, tallyOrder, type Matched, type OrderItem, type Slip, type Tally, type TallyBill } from "./tally";
 import { getConnection } from "./connection";
@@ -55,10 +56,19 @@ export async function websiteStock(productIds: string[], locationId: string | nu
 export async function loadMatches(codes: string[]): Promise<Map<string, Matched>> {
   const rows = await prisma.websiteProduct.findMany({
     where: { code: { in: [...new Set(codes)] }, productId: { not: null } },
-    select: { code: true, productId: true },
+    select: {
+      code: true,
+      productId: true,
+      product: { select: { name: true, size: true, variant: true, model: true, brand: { select: { name: true } }, colors: { select: { color: { select: { name: true } } } } } },
+    },
   });
   const stock = await websiteStock([...new Set(rows.map((r) => r.productId!))], (await getConnection())?.stockLocationId ?? null);
-  return new Map(rows.map((r) => [r.code, { productId: r.productId!, stockMilli: stock.get(r.productId!) ?? 0 }]));
+  return new Map(
+    rows.map((r) => {
+      const labels = r.product ? [null, ...r.product.colors.map((c) => c.color.name)].map((color) => productLabel(r.product!, color)) : [];
+      return [r.code, { productId: r.productId!, stockMilli: stock.get(r.productId!) ?? 0, labels }];
+    })
+  );
 }
 
 export async function loadTallied(where: Prisma.WebsiteOrderWhereInput): Promise<TalliedOrder[]> {

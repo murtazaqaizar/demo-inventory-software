@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
-import { safeAction } from "@/lib/action-errors";
+import { SaveRefused, safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
@@ -25,6 +25,7 @@ import { isToday } from "@/lib/dates";
 import { audit } from "@/lib/audit";
 import { pickMoneyAccountId } from "@/lib/money-accounts";
 import { poLabel } from "@/lib/purchase-orders";
+import { getCreditPurchases } from "@/lib/suppliers";
 import { PRODUCT_INCLUDE } from "@/lib/products";
 import { colorsOf, lineColorError } from "@/lib/variants";
 import { qtyError, toMilli, unitOf } from "@/lib/qty";
@@ -36,6 +37,7 @@ export type ActionResult = {
   error?: string;
   message?: string;
   purchaseId?: string;
+  alreadyPaid?: string; // a question: save again with confirmPaid to go ahead
 };
 
 const itemSchema = z.object({
@@ -72,7 +74,11 @@ async function resolveLocation(locationId: string | undefined) {
   return prisma.location.findUnique({ where: { id: locationId || SHOP_LOCATION_ID }, select: { id: true, name: true } });
 }
 
-const editPurchaseSchema = purchaseSchema.extend({ purchaseId: z.string().min(1) });
+const editPurchaseSchema = purchaseSchema.extend({
+  purchaseId: z.string().min(1),
+  // The person saw that the supplier was already paid for this purchase.
+  confirmPaid: z.boolean().default(false),
+});
 
 async function paymentFields(
   tx: Parameters<typeof pickMoneyAccountId>[0],
@@ -189,7 +195,7 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
           where: { id: po.id, status: "OPEN" },
           data: { status: "RECEIVED", closedAt: new Date(), purchaseId: purchase.id },
         });
-        if (moved.count !== 1) throw new Error(`${poLabel(po.number)} was received by someone else just now.`);
+        if (moved.count !== 1) throw new SaveRefused(`${poLabel(po.number)} was received by someone else just now.`);
       }
       return purchase;
     }, TX_OPTIONS);
@@ -246,6 +252,17 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
       return { ok: false, error: "Choose how this purchase was paid: cash, bank or on credit." };
     }
 
+    // Paid to the supplier once already: taking it from cash or bank pays it twice.
+    if (existing.onCredit && existing.supplierId && (d.paidBy === "CASH" || d.paidBy === "BANK") && !d.confirmPaid) {
+      const row = (await getCreditPurchases(existing.supplierId)).find((p) => p.id === existing.id);
+      if (row && row.paidPaisa > 0) {
+        return {
+          ok: false,
+          alreadyPaid: `You have already paid the supplier ${formatPKR(row.paidPaisa)} for this purchase. If you save it as paid by ${d.paidBy === "CASH" ? "cash" : "bank"}, the full amount goes out again and the earlier payment becomes an advance with them.`,
+        };
+      }
+    }
+
     const location = await resolveLocation(d.locationId);
     if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
     const { lines: computed, totalValuePaisa: totalValue } = computeLines(d);
@@ -257,6 +274,8 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
     const refused = await prisma.$transaction(async (tx) => {
       // Checked with the products held, so a sale can't slip in before the save.
       await lockProducts(tx, [...existing.items, ...computed].map((l) => l.productId));
+      // Held too, so a supplier payment can't be put against it halfway through.
+      await tx.$queryRaw`SELECT "id" FROM "Purchase" WHERE "id" = ${existing.id} FOR UPDATE`;
       // Every edit writes new lines, so different ids mean someone else just saved it.
       const now = await tx.purchase.findUnique({ where: { id: existing.id }, select: { status: true, items: { select: { id: true } } } });
       const ids = (items: { id: string }[]) => items.map((it) => it.id).sort().join();
@@ -271,9 +290,16 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
       await applyAverageCost(
         tx,
         existing.noStock ? [] : costLines(existing.items),
-        d.noStock ? [] : costLines(computed)
+        d.noStock ? [] : costLines(computed),
+        existing
       );
       await reversePurchaseEffects(tx, existing);
+      // A payment made against this purchase belongs to the supplier who was paid.
+      // Moved to another supplier, or no longer on credit, it goes back to being
+      // that supplier's advance instead of counting as paid here.
+      if (existing.supplierId !== (d.supplierId || null) || d.paidBy !== "CREDIT") {
+        await tx.supplierPaymentAllocation.deleteMany({ where: { purchaseId: existing.id } });
+      }
 
       const purchase = await tx.purchase.update({
         where: { id: d.purchaseId },
@@ -336,12 +362,15 @@ export async function voidPurchase(formData: FormData): Promise<ActionResult> {
       // Checked with the products held, so neither a sale nor a second void of the
       // same purchase can slip in before the save.
       await lockProducts(tx, purchase.items.map((it) => it.productId));
-      const now = await tx.purchase.findUnique({ where: { id: purchaseId }, select: { status: true } });
+      const now = await tx.purchase.findUnique({ where: { id: purchaseId }, select: { status: true, items: { select: { id: true } } } });
       if (now?.status !== "ACTIVE") return "Already voided";
+      // An edit writes new lines: voiding the ones read above would reverse the old purchase.
+      const ids = (items: { id: string }[]) => items.map((it) => it.id).sort().join();
+      if (ids(now.items) !== ids(purchase.items)) return "Someone else just changed this purchase. Refresh the page and try again.";
       const refused = await purchaseVoidBlocker(tx, purchase);
       if (refused) return refused;
 
-      if (!purchase.noStock) await applyAverageCost(tx, costLines(purchase.items), []);
+      if (!purchase.noStock) await applyAverageCost(tx, costLines(purchase.items), [], purchase);
       // Stock back out of where it was received, the supplier charge and any
       // cash/bank payment reversed, and a purchase order it came from re-opened.
       await voidPurchaseEffects(tx, purchase, reason);

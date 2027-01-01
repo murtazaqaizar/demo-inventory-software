@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useState } from "react";
 import {
   createCategory,
   updateCategory,
@@ -17,9 +17,9 @@ import {
   createLocation,
   updateLocation,
   deleteLocation,
-  type ActionResult,
 } from "./actions";
 import { Button, Input, Label, Panel, Select } from "@/components/ui";
+import { useSaveForm } from "@/lib/use-save-form";
 import { DeleteButton } from "@/components/delete-button";
 import { Swatch, type ColorOption } from "@/components/color-select";
 import { PIECE_UNIT_ID, type UnitOption } from "@/lib/qty";
@@ -41,10 +41,7 @@ function UnitSelect({ id, units, defaultValue }: { id: string; units: UnitOption
 // ---------------------------------------------------------------------------
 
 export function AddCategoryForm({ units }: { units: UnitOption[] }) {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => createCategory(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(createCategory);
   return (
     <Panel pad>
       <h2 className="mb-1 font-semibold text-ink">Add a category</h2>
@@ -55,7 +52,7 @@ export function AddCategoryForm({ units }: { units: UnitOption[] }) {
       {/* key resets the inputs after a successful add */}
       <form
         key={state.ok ? state.message : "form"}
-        action={formAction}
+        {...form}
         className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end"
       >
         <div>
@@ -92,17 +89,13 @@ export function CategoryRow({
   owner: boolean;
 }) {
   const [editing, setEditing] = useState(false);
-  const [state, formAction, pending] = useActionState(async (_p: ActionResult, fd: FormData) => {
-    const r = await updateCategory(fd);
-    if (r.ok) setEditing(false);
-    return r;
-  }, { ok: false });
+  const [state, form, pending] = useSaveForm(updateCategory, { keep: true, onSaved: () => setEditing(false) });
   const unit = category.unit;
 
   if (editing) {
     return (
       <form
-        action={formAction}
+        {...form}
         className="grid grid-cols-1 gap-3 border-b border-line px-6 py-4 last:border-0 sm:grid-cols-4 sm:items-end"
       >
         <input type="hidden" name="categoryId" value={category.id} />
@@ -187,14 +180,11 @@ function UnitFields({ idPrefix, unit }: { idPrefix: string; unit?: UnitOption })
 }
 
 export function AddUnitForm() {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => createUnit(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(createUnit);
   return (
     <form
       key={state.ok ? state.message : "unit-form"}
-      action={formAction}
+      {...form}
       className="grid grid-cols-1 gap-3 border-b border-line px-6 py-4 sm:grid-cols-[1fr_140px_auto_auto] sm:items-end"
     >
       <UnitFields idPrefix="new-unit" />
@@ -211,16 +201,12 @@ export function AddUnitForm() {
 
 export function UnitRow({ unit, categoryCount, owner }: { unit: UnitOption; categoryCount: number; owner: boolean }) {
   const [editing, setEditing] = useState(false);
-  const [state, formAction, pending] = useActionState(async (_p: ActionResult, fd: FormData) => {
-    const r = await updateUnit(fd);
-    if (r.ok) setEditing(false);
-    return r;
-  }, { ok: false });
+  const [state, form, pending] = useSaveForm(updateUnit, { keep: true, onSaved: () => setEditing(false) });
 
   if (editing) {
     return (
       <form
-        action={formAction}
+        {...form}
         className="grid grid-cols-1 gap-3 border-b border-line px-6 py-4 last:border-0 sm:grid-cols-[1fr_140px_auto_auto] sm:items-end"
       >
         <input type="hidden" name="unitId" value={unit.id} />
@@ -293,14 +279,11 @@ function ColorFields({ idPrefix, color }: { idPrefix: string; color?: ColorOptio
 }
 
 export function AddColorForm() {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => createColor(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(createColor);
   return (
     <form
       key={state.ok ? state.message : "color-form"}
-      action={formAction}
+      {...form}
       className="grid grid-cols-1 gap-3 border-b border-line px-6 py-4 sm:grid-cols-[1fr_auto_auto] sm:items-end"
     >
       <ColorFields idPrefix="new-color" />
@@ -317,16 +300,12 @@ export function AddColorForm() {
 
 export function ColorRow({ color, productCount, owner }: { color: ColorOption; productCount: number; owner: boolean }) {
   const [editing, setEditing] = useState(false);
-  const [state, formAction, pending] = useActionState(async (_p: ActionResult, fd: FormData) => {
-    const r = await updateColor(fd);
-    if (r.ok) setEditing(false);
-    return r;
-  }, { ok: false });
+  const [state, form, pending] = useSaveForm(updateColor, { keep: true, onSaved: () => setEditing(false) });
 
   if (editing) {
     return (
       <form
-        action={formAction}
+        {...form}
         className="grid grid-cols-1 gap-3 border-b border-line px-6 py-3 last:border-0 sm:grid-cols-[1fr_auto_auto] sm:items-end"
       >
         <input type="hidden" name="colorId" value={color.id} />
@@ -374,14 +353,11 @@ export function ColorRow({ color, productCount, owner }: { color: ColorOption; p
 // ---------------------------------------------------------------------------
 
 export function AddLocationForm() {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => createLocation(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(createLocation);
   return (
     <form
       key={state.ok ? state.message : "location-form"}
-      action={formAction}
+      {...form}
       className="grid grid-cols-1 gap-3 border-b border-line px-6 py-4 sm:grid-cols-[1fr_auto] sm:items-end"
     >
       <div>
@@ -411,16 +387,12 @@ export function LocationRow({
   owner: boolean;
 }) {
   const [editing, setEditing] = useState(false);
-  const [state, formAction, pending] = useActionState(async (_p: ActionResult, fd: FormData) => {
-    const r = await updateLocation(fd);
-    if (r.ok) setEditing(false);
-    return r;
-  }, { ok: false });
+  const [state, form, pending] = useSaveForm(updateLocation, { keep: true, onSaved: () => setEditing(false) });
 
   if (editing) {
     return (
       <form
-        action={formAction}
+        {...form}
         className="grid grid-cols-1 gap-3 border-b border-line px-6 py-3 last:border-0 sm:grid-cols-[1fr_auto] sm:items-end"
       >
         <input type="hidden" name="locationId" value={location.id} />
@@ -470,14 +442,11 @@ export function LocationRow({
 type BrandOption = { id: string; name: string };
 
 export function AddBrandForm() {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => createBrand(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(createBrand);
   return (
     <form
       key={state.ok ? state.message : "brand-form"}
-      action={formAction}
+      {...form}
       className="grid grid-cols-1 gap-3 border-b border-line px-6 py-4 sm:grid-cols-[1fr_auto] sm:items-end"
     >
       <div>
@@ -497,16 +466,12 @@ export function AddBrandForm() {
 
 export function BrandRow({ brand, productCount, owner }: { brand: BrandOption; productCount: number; owner: boolean }) {
   const [editing, setEditing] = useState(false);
-  const [state, formAction, pending] = useActionState(async (_p: ActionResult, fd: FormData) => {
-    const r = await updateBrand(fd);
-    if (r.ok) setEditing(false);
-    return r;
-  }, { ok: false });
+  const [state, form, pending] = useSaveForm(updateBrand, { keep: true, onSaved: () => setEditing(false) });
 
   if (editing) {
     return (
       <form
-        action={formAction}
+        {...form}
         className="grid grid-cols-1 gap-3 border-b border-line px-6 py-3 last:border-0 sm:grid-cols-[1fr_auto] sm:items-end"
       >
         <input type="hidden" name="brandId" value={brand.id} />

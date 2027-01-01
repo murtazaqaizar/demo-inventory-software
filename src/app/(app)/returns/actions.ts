@@ -14,8 +14,8 @@ import { PIECE, lineAmount, qtyError, toMilli, unitOf } from "@/lib/qty";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
 import { audit } from "@/lib/audit";
 import { lockBill } from "@/lib/billing-effects";
-import { docTotal } from "@/lib/receivables";
-import { itemKey, lockCustomer, returnBillError, returnQtyProblem, soldCosts } from "@/lib/returns";
+import { docTotal, lineTotal, sumLines } from "@/lib/receivables";
+import { itemKey, lockCustomer, returnBillError, returnCreditError, returnQtyProblem, soldCosts, walkInCreditError } from "@/lib/returns";
 
 export type ReturnResult =
   | { ok: true; creditNoteId: string; number: number }
@@ -23,8 +23,12 @@ export type ReturnResult =
   // shows it and sends again with confirmMoreThanSold.
   | { ok: false; error?: string; moreThanSold?: string };
 
-/** This customer's bills that still stand, newest first, to return goods against. */
-export async function getReturnBills(customerId: string): Promise<{ id: string; label: string }[]> {
+/**
+ * This customer's bills that still stand, newest first, to return goods against.
+ * `rates`: product id → what one unit was charged in rupees, after the bill's
+ * discount, to fill in the rate. Left out when the bill has it at several rates.
+ */
+export async function getReturnBills(customerId: string): Promise<{ id: string; label: string; rates: Record<string, number> }[]> {
   await requirePermApi("returns");
   const bills = await prisma.invoice.findMany({
     where: { customerId, status: "ACTIVE" },
@@ -32,7 +36,17 @@ export async function getReturnBills(customerId: string): Promise<{ id: string; 
     take: 100,
     include: { items: true },
   });
-  return bills.map((b) => ({ id: b.id, label: `#${b.number} · ${b.date.toLocaleDateString("en-PK")} · ${formatPKR(docTotal(b))}` }));
+  return bills.map((b) => {
+    const before = sumLines(b.items);
+    const share = before > 0 ? docTotal(b) / before : 1;
+    const rates: Record<string, number> = {};
+    for (const productId of new Set(b.items.flatMap((i) => (i.productId && lineTotal(i) > 0 ? [i.productId] : [])))) {
+      const charged = b.items.filter((i) => i.productId === productId && !i.isSample);
+      // Rounded down, so bringing everything back never comes to more than the bill.
+      if (charged.every((i) => i.ratePaisa === charged[0].ratePaisa)) rates[productId] = Math.floor(charged[0].ratePaisa * share + 1e-6) / 100;
+    }
+    return { id: b.id, label: `#${b.number} · ${b.date.toLocaleDateString("en-PK")} · ${formatPKR(docTotal(b))}`, rates };
+  });
 }
 
 // Stock line (productId set): goods come back onto the shelf, in the product's unit.
@@ -135,6 +149,8 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
       }
     }
     const total = lines.reduce((s, l) => s + lineAmount(l.qtyMilli, l.ratePaisa), 0);
+    const walkInError = walkInCreditError(customer.isCashCustomer, d.refundMethod, total);
+    if (walkInError) return { ok: false, error: walkInError };
 
     type Saved = { id: string; number: number; confirmed: boolean };
     type Refused = { error?: string; moreThanSold?: string };
@@ -152,6 +168,8 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
         lines.map((l) => ({ ...l, name: l.description ?? byId.get(l.productId!)?.name ?? "Item" }))
       );
       if (tooMany?.error) return { error: tooMany.error };
+      const tooMuch = await returnCreditError(tx, d.invoiceId, total);
+      if (tooMuch) return { error: tooMuch };
       if (tooMany?.warning && !d.confirmMoreThanSold) return { moreThanSold: tooMany.warning };
 
       const note = await tx.creditNote.create({

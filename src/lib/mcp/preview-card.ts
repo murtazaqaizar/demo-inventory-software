@@ -126,7 +126,7 @@ export function formatVisualCard(doc: Omit<VisualPreviewDoc, "exp" | "v">): stri
     lines.push("| Item | Qty | Rate | Amount |");
     lines.push("|---|---:|---:|---:|");
     for (const l of doc.lines) {
-      lines.push(`| ${l.name} | ${l.qty ?? "-"} | ${l.rate ?? "-"} | ${l.amount ?? "-"} |`);
+      lines.push(`| ${l.name}${l.note ? ` (${l.note})` : ""} | ${l.qty ?? "-"} | ${l.rate ?? "-"} | ${l.amount ?? "-"} |`);
     }
   }
 

@@ -102,6 +102,12 @@ export const MAX_ROWS = 5000;
 // size "2026-07-29". The sheet reader (step 6) writes date cells as this marker +
 // the date, and planImport refuses them with a message saying how to fix it.
 export const EXCEL_DATE_MARK = "\u0000excel-date:";
+// What the "rows to fix" file shows in such a cell, so uploading it again without
+// fixing it is refused too.
+export const RETYPE_MARK = "(type again)";
+
+// The largest whole number a database column holds.
+const MAX_INT = 2_147_483_647;
 
 // ---------------------------------------------------------------------------
 // Columns
@@ -150,6 +156,10 @@ export function templateHeaders(locationNames: string[]): string[] {
  * — capitals and spacing don't matter.
  */
 export function locationStockColumn(header: string, locationNames: string[]): string | null {
+  // The template's own header, letter for letter. Checked first: normalizeHeader
+  // drops Urdu letters, and "Low stock" is also the name of another field.
+  const exact = locationNames.find((name) => tidy(`${name} stock`) === tidy(header));
+  if (exact) return exact;
   const h = normalizeHeader(header);
   if (!h || fieldOf(header)) return null; // "stock", "opening_stock", "low_stock"… are other fields
   for (const name of locationNames) {
@@ -297,9 +307,9 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
   };
 
   // --- Columns -------------------------------------------------------------
-  const fieldAt: (Field | null)[] = sheet.headers.map(fieldOf);
-  // Per-location stock columns (client C): column index → location id.
   const locNames = catalog.locations.map((l) => l.name);
+  const fieldAt: (Field | null)[] = sheet.headers.map((h) => (locationStockColumn(h, locNames) ? null : fieldOf(h)));
+  // Per-location stock columns (client C): column index → location id.
   const locIdByName = new Map(catalog.locations.map((l) => [l.name, l.id]));
   const locColumns = new Map<number, string>();
   sheet.headers.forEach((h, i) => {
@@ -371,6 +381,7 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
     const errs: string[] = [];
 
     r.cells.forEach((v, i) => {
+      if (tidy(v).startsWith(RETYPE_MARK)) errs.push(`"${tidy(sheet.headers[i])}" still has to be typed again.`);
       if (fieldAt[i] && (v ?? "").startsWith(EXCEL_DATE_MARK)) {
         const date = v.slice(EXCEL_DATE_MARK.length);
         errs.push(
@@ -451,6 +462,7 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
       else if (unit) {
         const e = qtyError(toMilli(n), unit, { allowZero: true });
         if (e) problem = `${label}: ${e}.`;
+        else if (toMilli(n) > MAX_INT) problem = `${label} is too large (the most is ${Math.floor(MAX_INT / 1000).toLocaleString("en-US")}).`;
       }
       if (problem) {
         errs.push(problem);
@@ -477,6 +489,7 @@ export function planImport(sheet: Sheet, catalog: Catalog): ImportPlan {
     if (cost !== null) {
       if (!Number.isFinite(cost)) errs.push("Cost is not a number.");
       else if (cost < 0) errs.push("Cost can't be negative.");
+      else if (rupeesToPaisa(cost) > MAX_INT) errs.push(`Cost is too large (the most is Rs ${Math.floor(MAX_INT / 100).toLocaleString("en-US")}).`);
       else costPaisa = rupeesToPaisa(cost);
     }
 

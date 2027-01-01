@@ -291,6 +291,7 @@ export function ProductForm({
             <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
               <div>
                 <Label htmlFor="latestCostRs">Cost per {per} (Rs)</Label>
+                <input type="hidden" name="loadedCostRs" value={initial!.latestCostRs} />
                 <Input id="latestCostRs" name="latestCostRs" type="number" min={0} step="0.01" defaultValue={initial!.latestCostRs} className={numInputClass} />
               </div>
             </div>

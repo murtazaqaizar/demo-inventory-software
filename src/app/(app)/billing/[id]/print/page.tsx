@@ -70,9 +70,9 @@ export default async function InvoicePrintPage({
     invoice.status === "ACTIVE"
       ? ((await getLaterPaidByInvoice([invoice.customerId])).get(invoice.id) ?? 0)
       : 0;
-  // A record-only old bill charges nobody, so it shows no balance.
+  // A record-only old bill or a voided bill charges nobody, so it shows no balance.
   const record = invoice.status === "RECORD";
-  const owing = record ? 0 : total - paid - paidLater;
+  const owing = invoice.status !== "ACTIVE" ? 0 : total - paid - paidLater;
 
   // Payments received against this bill, for the panel under the sheet. A
   // reversed payment or bounced cheque is listed but doesn't count, the same

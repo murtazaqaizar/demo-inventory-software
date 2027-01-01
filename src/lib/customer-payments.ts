@@ -2,10 +2,14 @@
 // warning when it is more than they owe, and reversing one entered by mistake.
 // The server actions in customers/actions.ts call these inside a transaction.
 
-import type { Prisma } from "@/generated/prisma/client";
+import { Prisma } from "@/generated/prisma/client";
+import { prisma } from "@/lib/prisma";
 import { formatPKR } from "@/lib/money";
+import { sameText } from "@/lib/same-text";
 import { pickMoneyAccountId, requireMoneyAccountId } from "@/lib/money-accounts";
 import { refundClearedCheques } from "@/lib/billing-effects";
+import { lockCustomer } from "@/lib/returns";
+import { SaveRefused } from "@/lib/action-errors";
 import { docTotal, paymentCounts, sumPaid } from "@/lib/receivables";
 
 type Tx = Prisma.TransactionClient;
@@ -24,14 +28,70 @@ export type CustomerPaymentInput = {
   // Bills this payment was received against (client request 2026-12-08). The
   // caller has checked each belongs to the customer and is owed that much.
   allocations?: { invoiceId: string; amountPaisa: number }[];
+  // Part of an earlier payment recorded again: the money is already in
+  // `accountId`, so that account is used even when it has been hidden since.
+  reentry?: boolean;
 };
+
+// Everyone changing what these bills are paid with waits here, so two saves
+// can't both count the same money. Bills first (in id order), then the customer.
+async function lockBillsAndCustomer(tx: Tx, invoiceIds: string[], customerId: string) {
+  if (invoiceIds.length > 0) {
+    await tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "id" IN (${Prisma.join(invoiceIds)}) ORDER BY "id" FOR NO KEY UPDATE`;
+  }
+  await lockCustomer(tx, customerId);
+}
+
+// Hold a payment and its cheque until the transaction ends. Read the payment
+// AFTER this: a reversal, or the cheque being cleared, may have just changed it.
+async function lockPayment(tx: Tx, paymentId: string) {
+  await tx.$queryRaw`SELECT "id" FROM "Payment" WHERE "id" = ${paymentId} FOR NO KEY UPDATE`;
+  await tx.$queryRaw`
+    SELECT c."id" FROM "Cheque" c JOIN "Payment" p ON p."chequeId" = c."id"
+    WHERE p."id" = ${paymentId} FOR NO KEY UPDATE OF c
+  `;
+}
+
+/** Why a payment can't be put against these bills, and their numbers when it can. */
+export async function billLinksError(
+  tx: Tx,
+  customerId: string,
+  links: { invoiceId: string; amountPaisa: number }[]
+): Promise<{ error: string | null; billNos: number[] }> {
+  if (links.length === 0) return { error: null, billNos: [] };
+  const ids = links.map((l) => l.invoiceId);
+  const bills = await tx.invoice.findMany({ where: { id: { in: ids }, customerId }, select: { id: true, number: true, status: true } });
+  const owing = new Map((await billsOwingBeforeAdvance(tx, customerId, ids)).map((b) => [b.id, b.owingPaisa]));
+  const billNos: number[] = [];
+  for (const l of links) {
+    const b = bills.find((x) => x.id === l.invoiceId);
+    if (!b) return { error: "One of the bills is not this customer's. Refresh the page.", billNos: [] };
+    if (b.status !== "ACTIVE") return { error: `Bill #${b.number} is not an active bill.`, billNos: [] };
+    const owes = Math.max(0, owing.get(b.id) ?? 0);
+    if (l.amountPaisa > owes) return { error: `Bill #${b.number} only owes ${formatPKR(owes)}.`, billNos: [] };
+    billNos.push(b.number);
+  }
+  return { error: null, billNos };
+}
 
 // Cash/online move money straight into an account (feature 24). A cheque goes
 // into the cheque register as PENDING, linked to the payment, so it can clear
 // into the bank — or bounce, which puts the amount back on the customer.
 export async function recordCustomerPaymentTx(tx: Tx, p: CustomerPaymentInput) {
+  if (p.allocations?.length) {
+    // Checked again now that nobody else can pay these bills: the same payment
+    // sent twice at once would otherwise settle one bill twice.
+    await lockBillsAndCustomer(tx, p.allocations.map((a) => a.invoiceId), p.customerId);
+    const { error } = await billLinksError(tx, p.customerId, p.allocations);
+    if (error) throw new SaveRefused(`${error} Nothing was saved.`);
+  }
   // Checked before anything is written: in use, and the right kind.
-  const accountId = p.method === "CHEQUE" ? null : await pickMoneyAccountId(tx, p.method === "CASH" ? "CASH" : "BANK", p.accountId);
+  const accountId =
+    p.method === "CHEQUE"
+      ? null
+      : p.reentry && p.accountId
+        ? p.accountId
+        : await pickMoneyAccountId(tx, p.method === "CASH" ? "CASH" : "BANK", p.accountId);
   const cheque =
     p.method === "CHEQUE"
       ? await tx.cheque.create({
@@ -68,6 +128,57 @@ export async function recordCustomerPaymentTx(tx: Tx, p: CustomerPaymentInput) {
   return payment;
 }
 
+/** A cheque "not from a customer" can't carry a customer's name: it would never come off what they owe. */
+export async function customerNameError(partyName?: string | null): Promise<string | null> {
+  const name = partyName?.trim();
+  if (!name) return null;
+  const named = await prisma.customer.findFirst({
+    where: { name: sameText(name), isCashCustomer: false },
+    select: { name: true },
+  });
+  return named
+    ? `${named.name} is one of your customers. Record the cheque as their payment, so it comes off what they owe.`
+    : null;
+}
+
+/**
+ * The same cheque typed in twice (once here, once as a payment) would count its
+ * money twice. Same number, bank and amount, and not bounced = the same cheque.
+ * One whose payment was reversed or whose bill was voided may be entered again:
+ * that is how a cheque put on the wrong customer is corrected. With no bank
+ * typed the bank can't tell two cheques apart, so any bank counts.
+ */
+export async function sameChequeError(c: {
+  number?: string;
+  bank?: string;
+  amountPaisa: number;
+  direction: "RECEIVED" | "ISSUED";
+}): Promise<string | null> {
+  const number = c.number?.trim();
+  const bank = c.bank?.trim();
+  if (!number) return null;
+  const same = await prisma.cheque.findMany({
+    where: {
+      number: sameText(number),
+      ...(bank ? { bank: sameText(bank) } : {}),
+      amountPaisa: c.amountPaisa,
+      direction: c.direction,
+      status: { not: "BOUNCED" },
+    },
+    select: {
+      bank: true,
+      partyName: true,
+      createdAt: true,
+      payment: { select: { reversedAt: true } },
+      invoicePayment: { select: { invoice: { select: { status: true } } } },
+    },
+  });
+  const twin = same.find((t) => !t.payment?.reversedAt && t.invoicePayment?.invoice.status !== "VOIDED");
+  return twin
+    ? `Cheque ${number} (${bank || twin.bank}) for ${formatPKR(c.amountPaisa)} is already entered${twin.partyName ? ` for ${twin.partyName}` : ""}, on ${twin.createdAt.toLocaleDateString("en-PK")}. Nothing was saved.${bank ? "" : " If this is another cheque, type its bank."}`
+    : null;
+}
+
 // A payment bigger than what the customer owes leaves them in advance, and that
 // advance silently settles their next bills. Usually that's a typo or a payment
 // meant for someone else, so the form asks once before saving it.
@@ -88,6 +199,7 @@ export async function reverseCustomerPaymentTx(
   paymentId: string,
   by: { userId?: string | null; reason?: string } = {}
 ): Promise<{ ok: true; customerId: string; amountPaisa: number; method: string } | { ok: false; error: string }> {
+  await lockPayment(tx, paymentId);
   const payment = await tx.payment.findUnique({ where: { id: paymentId }, include: { cheque: true, customer: { select: { name: true } } } });
   if (!payment) return { ok: false, error: "Payment not found" };
   if (payment.reversedAt) return { ok: false, error: "This payment was already reversed." };
@@ -135,6 +247,15 @@ export async function removeBillFromPaymentTx(
   | { ok: true; customerId: string; customerName: string; billNo: number; billPaisa: number; paymentPaisa: number; newPaymentId: string | null }
   | { ok: false; error: string }
 > {
+  const gone = "That bill is no longer on this payment. Refresh the page.";
+  const found = await tx.paymentAllocation.findUnique({
+    where: { id: allocationId },
+    select: { payment: { select: { id: true, customerId: true, allocations: { select: { invoiceId: true } } } } },
+  });
+  if (!found) return { ok: false, error: gone };
+  await lockBillsAndCustomer(tx, found.payment.allocations.map((a) => a.invoiceId), found.payment.customerId);
+  await lockPayment(tx, found.payment.id);
+
   const alloc = await tx.paymentAllocation.findUnique({
     where: { id: allocationId },
     include: {
@@ -142,7 +263,7 @@ export async function removeBillFromPaymentTx(
       payment: { include: { customer: { select: { name: true } }, cheque: { select: { status: true } }, allocations: true } },
     },
   });
-  if (!alloc) return { ok: false, error: "That bill is no longer on this payment. Refresh the page." };
+  if (!alloc) return { ok: false, error: gone };
   const { payment } = alloc;
   if (payment.reversedAt) return { ok: false, error: "This payment was reversed. Its bills no longer count." };
   const base = {
@@ -168,16 +289,23 @@ export async function removeBillFromPaymentTx(
   const left = payment.amountPaisa - alloc.amountPaisa;
   let newPaymentId: string | null = null;
   if (left > 0) {
+    // Its other bills go onto the new payment, except one that was voided or is
+    // no longer this customer's since.
+    const rest = payment.allocations.filter((a) => a.id !== alloc.id);
+    const owing = new Map(
+      (await billsOwingBeforeAdvance(tx, payment.customerId, rest.map((a) => a.invoiceId))).map((b) => [b.id, b.owingPaisa])
+    );
     const created = await recordCustomerPaymentTx(tx, {
       customerId: payment.customerId,
       customerName: payment.customer.name,
       amountPaisa: left,
       method: payment.method,
       accountId: payment.accountId,
+      reentry: true,
       note: `Re-entered without bill #${alloc.invoice.number} (was ${formatPKR(payment.amountPaisa)} on ${payment.date.toLocaleDateString("en-PK")})`,
-      allocations: payment.allocations
-        .filter((a) => a.id !== alloc.id)
-        .map((a) => ({ invoiceId: a.invoiceId, amountPaisa: a.amountPaisa })),
+      allocations: rest
+        .map((a) => ({ invoiceId: a.invoiceId, amountPaisa: Math.min(a.amountPaisa, owing.get(a.invoiceId) ?? 0) }))
+        .filter((a) => a.amountPaisa > 0),
     });
     newPaymentId = created.id;
   }
@@ -201,6 +329,8 @@ export async function billsOwingBeforeAdvance(tx: Tx, customerId: string, invoic
       items: { select: { qtyMilli: true, ratePaisa: true, isSample: true } },
       payments: { select: { amountPaisa: true, cheque: { select: { status: true } } } },
       allocations: {
+        // A bill moved to another customer is not paid by the old one's money.
+        where: { payment: { customerId } },
         select: { amountPaisa: true, payment: { select: { amountPaisa: true, reversedAt: true, cheque: { select: { status: true } } } } },
       },
     },
@@ -216,6 +346,19 @@ export async function billsOwingBeforeAdvance(tx: Tx, customerId: string, invoic
   }));
 }
 
+/**
+ * How much of a payment is held by bills. A voided bill, or one moved to another
+ * customer, lets go of the money: it is advance again.
+ */
+function linkedPaisa(payment: {
+  customerId: string;
+  allocations: { amountPaisa: number; invoice: { status: string; customerId: string } }[];
+}): number {
+  return payment.allocations
+    .filter((a) => a.invoice.status === "ACTIVE" && a.invoice.customerId === payment.customerId)
+    .reduce((s, a) => s + a.amountPaisa, 0);
+}
+
 // Put part of a payment's advance against one bill (client request 2026-12-09):
 // a payment saved without ticking a bill can be tied to the bill it was for.
 // Only the link is added; no money moves and the payment keeps its date, so any
@@ -229,15 +372,19 @@ export async function addBillToPaymentTx(
   | { ok: false; error: string }
 > {
   if (!Number.isInteger(input.amountPaisa) || input.amountPaisa <= 0) return { ok: false, error: "Enter an amount more than zero." };
+  const owner = await tx.payment.findUnique({ where: { id: input.paymentId }, select: { customerId: true } });
+  if (!owner) return { ok: false, error: "Payment not found. Refresh the page." };
+  await lockBillsAndCustomer(tx, [input.invoiceId], owner.customerId);
+  await lockPayment(tx, input.paymentId);
   const payment = await tx.payment.findUnique({
     where: { id: input.paymentId },
-    include: { customer: { select: { name: true } }, cheque: { select: { status: true } }, allocations: { select: { amountPaisa: true } } },
+    include: { customer: { select: { name: true } }, cheque: { select: { status: true } }, allocations: { select: { amountPaisa: true, invoice: { select: { status: true, customerId: true } } } } },
   });
   if (!payment) return { ok: false, error: "Payment not found. Refresh the page." };
   if (payment.reversedAt) return { ok: false, error: "This payment was reversed, so it can't be put against a bill." };
   if (!paymentCounts(payment)) return { ok: false, error: "This cheque bounced, so the payment doesn't count against any bill." };
 
-  const advance = payment.amountPaisa - payment.allocations.reduce((s, a) => s + a.amountPaisa, 0);
+  const advance = payment.amountPaisa - linkedPaisa(payment);
   if (input.amountPaisa > advance) {
     return { ok: false, error: `Only ${formatPKR(Math.max(0, advance))} of this payment is advance (not against a bill).` };
   }

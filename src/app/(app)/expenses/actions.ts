@@ -4,19 +4,21 @@ import { closedPeriodError } from "@/lib/period";
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
-import { safeAction } from "@/lib/action-errors";
+import { SaveRefused, safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
+import { sameText } from "@/lib/same-text";
 import { isBuiltIn, isKnownHead, PERSONAL_HEAD } from "@/lib/expense-heads";
 
-export type ActionResult = { ok: boolean; error?: string };
+// `id`: the new record, when one was made.
+export type ActionResult = { ok: boolean; error?: string; id?: string };
 
 const expenseSchema = z.object({
   // Not sent for personal money, which has no head of its own.
   category: z.string().optional(),
-  amountRs: z.coerce.number().positive("Enter an amount"),
+  amountRs: z.coerce.number().min(0.01, "Enter an amount"),
   date: z.string().optional(),
   note: z.string().optional(),
   accountId: z.string().optional(), // Cash or Bank; blank means Cash
@@ -77,7 +79,7 @@ export async function createExpense(formData: FormData): Promise<ActionResult> {
     // What Cash & Bank shows: head, who it went to, how, and the note.
     const how = payMethod === "CASH" ? "" : ` · ${METHOD_WORD[payMethod]}${chequeNo ? ` #${chequeNo}` : ""}`;
     const lineNote = movementNote(category, [paidTo ? `to ${paidTo}` : null, note].filter(Boolean).join(" — ") || null) + how;
-    await prisma.$transaction(async (tx) => {
+    const id = await prisma.$transaction(async (tx) => {
       const expense = await tx.expense.create({
         data: { category, amountPaisa, note, date: when, paidFromId: account.id, payMethod, chequeNo, paidTo, personal },
       });
@@ -93,12 +95,13 @@ export async function createExpense(formData: FormData): Promise<ActionResult> {
           expenseId: expense.id,
         },
       });
+      return expense.id;
     }, TX_OPTIONS);
 
     revalidatePath("/expenses");
     revalidatePath("/cash-bank");
     revalidatePath("/reports");
-    return { ok: true };
+    return { ok: true, id };
 }, (error) => ({ ok: false, error }));
 }
 
@@ -147,7 +150,7 @@ export async function voidExpense(formData: FormData): Promise<ActionResult> {
         where: { id, voidedAt: null },
         data: { voidedAt: now, voidedById: user.id, voidReason: reason },
       });
-      if (flipped.count === 0) throw new Error("Already voided");
+      if (flipped.count === 0) throw new SaveRefused("Already voided");
       for (const [accountId, sum] of out) {
         if (sum === 0) continue;
         await tx.moneyMovement.create({
@@ -188,7 +191,7 @@ export async function addExpenseHead(formData: FormData): Promise<ActionResult> 
     if (isBuiltIn(name)) return { ok: false, error: `"${name}" is already a built-in head.` };
     // Case-insensitive, so the list never shows "Chai" and "chai" side by side.
     const clash = await prisma.expenseHead.findFirst({
-      where: { name: { equals: name, mode: "insensitive" } },
+      where: { name: sameText(name) },
     });
     if (clash) {
       if (clash.active) return { ok: false, error: `"${clash.name}" is already on the list.` };

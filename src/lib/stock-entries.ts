@@ -19,6 +19,22 @@ import { Prisma } from "@/generated/prisma/client";
 /** What "Add stock" on the Products page writes. Must start with "Opening" (see below). */
 export const ADD_STOCK_REASON = "Opening stock added by hand";
 
+/**
+ * Had the product of movement `m` been bought, sold, returned or sampled before it?
+ * Judged by when the document was first saved: editing a bill or purchase writes
+ * its stock rows again with a new time, and a loss entered in between must stay a
+ * loss. `without`: as if these movements did not exist.
+ */
+export const tradedBefore = (without: string[] = []) => Prisma.sql`EXISTS (
+        SELECT 1 FROM "StockMovement" e
+        LEFT JOIN "Invoice" ei ON ei."id" = e."invoiceId"
+        LEFT JOIN "Purchase" ep ON ep."id" = e."purchaseId"
+        WHERE e."productId" = m."productId"
+          AND LEAST(e."createdAt", ei."createdAt", ep."createdAt") < m."createdAt"
+          AND e."type" NOT IN ('ADJUST', 'TRANSFER')
+          ${without.length ? Prisma.sql`AND e."id" NOT IN (${Prisma.join(without)})` : Prisma.empty}
+      )`;
+
 export const STOCK_ENTRY_KIND = Prisma.sql`(
   CASE
     WHEN m."purchaseId" IS NOT NULL THEN 'purchase'
@@ -28,11 +44,7 @@ export const STOCK_ENTRY_KIND = Prisma.sql`(
     WHEN m."type" = 'SAMPLE_OUT' THEN 'sample'
     WHEN m."type" = 'ADJUST' AND (
       m."reason" ILIKE 'opening%'
-      OR NOT EXISTS (
-        SELECT 1 FROM "StockMovement" e
-        WHERE e."productId" = m."productId" AND e."createdAt" < m."createdAt"
-          AND e."type" NOT IN ('ADJUST', 'TRANSFER')
-      )
+      OR NOT ${tradedBefore()}
     ) THEN 'opening'
     ELSE 'adjust'
   END

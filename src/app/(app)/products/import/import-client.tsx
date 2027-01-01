@@ -209,7 +209,7 @@ export function ImportClient({
             <Button>Go to products</Button>
           </Link>
           {leftOut > 0 && (
-            <Button type="button" variant="secondary" onClick={() => download([problemRowsSheet(sheet, plan.rows)], "not-imported.xlsx")}>
+            <Button type="button" variant="secondary" onClick={() => download([problemRowsSheet(sheet, plan.rows, { retypeDates: true })], "not-imported.xlsx")}>
               Download rows not imported
             </Button>
           )}
@@ -227,7 +227,7 @@ export function ImportClient({
   }
 
   // --- 2/3. Preview -----------------------------------------------------------
-  const col = Object.fromEntries(sheet.headers.map((h, i) => [fieldOf(h), i])) as Partial<Record<Field, number>>;
+  const col = Object.fromEntries(sheet.headers.map((h, i) => [locationStockColumn(h, lists.locations) ? null : fieldOf(h), i])) as Partial<Record<Field, number>>;
   // A date cell carries an internal marker (EXCEL_DATE_MARK) for the checker; show
   // just the date Excel made of it, the way the problem-rows download already does.
   const get = (cells: string[], f: Field) =>
@@ -335,7 +335,7 @@ export function ImportClient({
             title="Rows"
             action={
               s.skippedRows + s.errorRows > 0 ? (
-                <Button type="button" variant="quiet" onClick={() => download([problemRowsSheet(sheet, plan.rows)], "rows-to-fix.xlsx")}>
+                <Button type="button" variant="quiet" onClick={() => download([problemRowsSheet(sheet, plan.rows, { retypeDates: true })], "rows-to-fix.xlsx")}>
                   Download problem &amp; skipped rows
                 </Button>
               ) : undefined

@@ -63,9 +63,19 @@ export function allocateLandedCost(
 //
 // `removed` = lines leaving the average (an edited or voided purchase), `added` =
 // lines joining it. Units already on hand are read before anything is written.
+//
+// `purchase` = the one being edited or voided. Some of its goods may be sold by
+// now, and a sale leaves the average as it was, so the lines are swapped in the
+// pool as it stood before those sales. Against only what is left on the shelf,
+// one unsold piece would carry the whole correction (Rs 100 goods "costing" Rs 650).
 type CostLine = { productId: string; qtyMilli: number; unitCostPaisa: number };
 
-export async function applyAverageCost(tx: Tx, removed: CostLine[], added: CostLine[]) {
+export async function applyAverageCost(
+  tx: Tx,
+  removed: CostLine[],
+  added: CostLine[],
+  purchase?: { id: string; createdAt: Date }
+) {
   const ids = [...new Set([...removed, ...added].map((l) => l.productId))];
   if (ids.length === 0) return;
   // Held, so two purchases of one product saved together both count in its average.
@@ -73,23 +83,33 @@ export async function applyAverageCost(tx: Tx, removed: CostLine[], added: CostL
   const stock = await tx.stockMovement.groupBy({ by: ["productId"], where: { productId: { in: ids } }, _sum: { qtyMilli: true } });
   const products = await tx.product.findMany({ where: { id: { in: ids } }, select: { id: true, latestCostPaisa: true } });
   const onHand = new Map(stock.map((g) => [g.productId, g._sum.qtyMilli ?? 0]));
+  const { sold, costs } = await soldSince(tx, removed.length > 0 ? purchase : undefined, ids);
   const sum = (lines: CostLine[], id: string) => {
     const mine = lines.filter((l) => l.productId === id);
     return { qty: mine.reduce((s, l) => s + l.qtyMilli, 0), value: mine.reduce((s, l) => s + l.qtyMilli * l.unitCostPaisa, 0) };
   };
   const changed: { id: string; avg: number }[] = [];
   for (const p of products) {
-    let qty = onHand.get(p.id) ?? 0;
-    let avg = p.latestCostPaisa;
     const out = sum(removed, p.id);
-    if (out.qty > 0) {
-      const left = qty - out.qty;
-      if (left > 0) avg = Math.max(0, Math.round((qty * avg - out.value) / left));
-      qty = left;
-    }
     const inn = sum(added, p.id);
-    if (inn.qty > 0) {
-      avg = qty > 0 ? Math.round((qty * avg + inn.value) / (qty + inn.qty)) : Math.round(inn.value / inn.qty);
+    if (out.qty === inn.qty && out.value === inn.value) continue; // same goods, same cost
+    // Out and in together, never one after the other: once some of the goods are
+    // sold, taking the old lines out first can leave nothing (or less) to average.
+    const soldQty = out.qty > 0 ? (sold.get(p.id) ?? 0) : 0;
+    const qty = (onHand.get(p.id) ?? 0) + soldQty;
+    const newQty = qty - out.qty + inn.qty;
+    const value = qty * p.latestCostPaisa - out.value + inn.value;
+    let avg = p.latestCostPaisa;
+    // Less in the pool than this purchase brought: it arrived while stock was below
+    // zero, so it set the cost by itself and its corrected cost does the same.
+    if (qty > 0 && qty >= out.qty && newQty > 0 && Math.round(value / newQty) > 0) avg = Math.round(value / newQty);
+    else if (inn.qty > 0) avg = Math.round(inn.value / inn.qty);
+    // Other purchases may have come in between those sales, so the pool is not
+    // exact: never leave the range of what the goods really cost.
+    const known = costs.get(p.id);
+    if (soldQty > 0 && known) {
+      const range = [known.min, known.max, p.latestCostPaisa, ...(inn.qty > 0 ? [Math.round(inn.value / inn.qty)] : [])];
+      avg = Math.min(Math.max(avg, Math.min(...range)), Math.max(...range));
     }
     if (avg !== p.latestCostPaisa) changed.push({ id: p.id, avg });
   }
@@ -101,6 +121,43 @@ export async function applyAverageCost(tx: Tx, removed: CostLine[], added: CostL
     FROM (VALUES ${Prisma.join(changed.map((c) => Prisma.sql`(${c.id}, ${c.avg}::int)`))}) AS v(id, cost)
     WHERE p."id" = v.id
   `;
+}
+
+// For an edited or voided purchase, per product: how much was sold (or given out,
+// lost) since it was entered, less what came back, and the lowest and highest cost
+// of the other goods that came in.
+async function soldSince(tx: Tx, purchase: { id: string; createdAt: Date } | undefined, ids: string[]) {
+  const sold = new Map<string, number>();
+  const costs = new Map<string, { min: number; max: number }>();
+  if (!purchase) return { sold, costs };
+  const moved = await tx.stockMovement.groupBy({
+    by: ["productId"],
+    where: {
+      productId: { in: ids },
+      createdAt: { gte: purchase.createdAt },
+      purchaseId: null,
+      transferId: null,
+      OR: [{ invoiceId: { not: null } }, { creditNoteId: { not: null } }, { qtyMilli: { lt: 0 } }],
+    },
+    _sum: { qtyMilli: true },
+  });
+  for (const m of moved) sold.set(m.productId, Math.max(0, -(m._sum.qtyMilli ?? 0)));
+  const others = await tx.stockMovement.groupBy({
+    by: ["productId"],
+    where: {
+      productId: { in: ids },
+      qtyMilli: { gt: 0 },
+      unitCostPaisa: { gt: 0 },
+      invoiceId: null,
+      creditNoteId: null,
+      transferId: null,
+      OR: [{ purchaseId: null }, { purchase: { id: { not: purchase.id }, status: "ACTIVE" } }],
+    },
+    _min: { unitCostPaisa: true },
+    _max: { unitCostPaisa: true },
+  });
+  for (const o of others) costs.set(o.productId, { min: o._min.unitCostPaisa ?? 0, max: o._max.unitCostPaisa ?? 0 });
+  return { sold, costs };
 }
 
 export const costLines = (lines: { productId: string; qtyMilli: number; landedUnitCostPaisa: number }[]): CostLine[] =>

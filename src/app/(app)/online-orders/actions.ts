@@ -3,11 +3,14 @@
 import { z } from "zod";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
-import { safeAction } from "@/lib/action-errors";
+import { SaveRefused, safeAction } from "@/lib/action-errors";
+import { TX_OPTIONS } from "@/lib/tx";
 import { requireOwnerApi, requirePermApi } from "@/lib/guards";
 import { audit } from "@/lib/audit";
 import { dayStart } from "@/lib/dates";
 import { loadTallied } from "@/lib/website/orders";
+import { lockWebsiteRef } from "@/lib/website/bill-ref";
+import { lockBill } from "@/lib/billing-effects";
 import { getConnection, syncWebsite } from "@/lib/website/sync";
 import { websiteOrigin } from "@/lib/website/client";
 import { pkPhone } from "@/lib/website/tally";
@@ -38,14 +41,20 @@ export async function linkBill(ref: string, billNumber: number, confirmed = fals
     if (bill.status === "VOIDED") return fail(`Bill #${bill.number} is voided.`);
     if (bill.websiteRef === ref) return fail(`Bill #${bill.number} is already linked to this order.`);
     if (bill.websiteRef) return fail(`Bill #${bill.number} is linked to ${bill.websiteRef}. Unlink it there first.`);
-    if (!confirmed) {
-      const others = await prisma.invoice.findMany({ where: { websiteRef: ref, status: { not: "VOIDED" } }, select: { number: true } });
-      if (others.length) {
-        return { ok: false, confirm: `This order already has bill ${others.map((o) => `#${o.number}`).join(", ")}. Link bill #${bill.number} too, as the rest of the same order?` };
-      }
+    const others = await prisma.$transaction(async (tx) => {
+      // The bill first, then the order, as when a bill is saved. With the order held, a bill
+      // someone else is making for it right now is seen here, or this one is seen there.
+      await lockBill(tx, bill.id);
+      await lockWebsiteRef(tx, ref);
+      const others = confirmed ? [] : await tx.invoice.findMany({ where: { websiteRef: ref, status: { not: "VOIDED" } }, select: { number: true }, orderBy: { number: "asc" } });
+      if (others.length) return others;
+      const linked = await tx.invoice.updateMany({ where: { id: bill.id, websiteRef: null, status: { not: "VOIDED" } }, data: { websiteRef: ref } });
+      if (linked.count !== 1) throw new SaveRefused("Someone else just changed that bill. Refresh the page.");
+      return [];
+    }, TX_OPTIONS);
+    if (others.length) {
+      return { ok: false, confirm: `This order already has bill ${others.map((o) => `#${o.number}`).join(", ")}. Link bill #${bill.number} too, as the rest of the same order?` };
     }
-    const linked = await prisma.invoice.updateMany({ where: { id: bill.id, websiteRef: null, status: { not: "VOIDED" } }, data: { websiteRef: ref } });
-    if (linked.count !== 1) return fail("Someone else just changed that bill. Refresh the page.");
     await audit(user, "ONLINE_LINK", "WebsiteOrder", ref, `Bill #${bill.number} (${bill.customer.name}) linked to website order ${ref}`);
     return done(`Bill #${bill.number} linked.`);
   }, fail);
@@ -135,10 +144,14 @@ export async function addCustomerFromOrder(ref: string): Promise<Result> {
     const order = await prisma.websiteOrder.findUnique({ where: { ref: String(ref) } });
     if (!order) return fail("Website order not found.");
     if (!order.customerPhone) return fail("The website hides customer details from this software.");
-    const phones = await prisma.customer.findMany({ where: { active: true, phone: { not: null } }, select: { name: true, phone: true } });
-    const same = phones.find((c) => pkPhone(c.phone) === pkPhone(order.customerPhone));
-    if (same) return fail(`${same.name} already has this phone number. Refresh the page.`);
-    const c = await prisma.customer.create({ data: { name: order.customerName.trim().slice(0, 120) || order.customerPhone, phone: order.customerPhone } });
+    const c = await prisma.$transaction(async (tx) => {
+      // Two people adding the same phone number take turns, so the second sees the first's customer.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`customer-phone:${pkPhone(order.customerPhone)}`}))`;
+      const phones = await tx.customer.findMany({ where: { active: true, phone: { not: null } }, select: { name: true, phone: true } });
+      const same = phones.find((c) => pkPhone(c.phone) === pkPhone(order.customerPhone));
+      if (same) throw new SaveRefused(`${same.name} already has this phone number. Refresh the page.`);
+      return tx.customer.create({ data: { name: order.customerName.trim().slice(0, 120) || order.customerPhone, phone: order.customerPhone } });
+    }, TX_OPTIONS);
     await audit(user, "CUSTOMER_CREATE", "Customer", c.id, `Customer ${c.name} added from website order ${ref}`);
     revalidatePath("/customers");
     return done(`${c.name} added.`);

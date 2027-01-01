@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requirePage } from "@/lib/guards";
-import { getAging } from "@/lib/receivables";
+import { getAging, getWalkInOutstanding } from "@/lib/receivables";
 import { formatPKR } from "@/lib/money";
 import {
   Badge,
@@ -21,7 +21,7 @@ import {
 
 export default async function AgingPage() {
   await requirePage("aging");
-  const rows = await getAging();
+  const [rows, walkIn] = await Promise.all([getAging(), getWalkInOutstanding()]);
 
   const totals = rows.reduce(
     (t, r) => ({
@@ -136,6 +136,28 @@ export default async function AgingPage() {
               </div>
             )}
           </Panel>
+          {walkIn && (
+            <Panel className="mt-6 p-5">
+              <p className="text-[15px] font-semibold text-ink">
+                Walk-in bills still owe {formatPKR(walkIn.totalPaisa)}
+              </p>
+              <p className="mt-1 text-[15px] text-ink-muted">
+                Usually a cheque that bounced. No customer&apos;s name is on them, so they are not in the list above,
+                but the balance sheet counts them.
+              </p>
+              <ul className="mt-3 space-y-1 text-[15px]">
+                {walkIn.bills.map((b) => (
+                  <li key={b.id}>
+                    <Link href={`/billing/${b.id}/print`} className="text-accent hover:underline">
+                      Bill #{b.number}
+                    </Link>{" "}
+                    <span className="font-mono">{formatPKR(b.balancePaisa)}</span>
+                    <span className="text-ink-muted"> · {b.date.toLocaleDateString("en-PK")}</span>
+                  </li>
+                ))}
+              </ul>
+            </Panel>
+          )}
         </div>
 
         <Rail>
@@ -146,6 +168,7 @@ export default async function AgingPage() {
               note={overdue > 0 ? `${formatPKR(overdue)} over 30 days` : "nothing overdue"}
               tone={overdue > 0 ? "warn" : "good"}
             />
+            {walkIn && <RailStat label="Walk-in bills" value={formatPKR(walkIn.totalPaisa)} note="not in the total above" tone="warn" />}
           </RailBlock>
 
           <RailBlock title="By age">

@@ -95,6 +95,7 @@ export default async function CashBankPage({
     }
   }
 
+  const belowZero = accounts.filter((a) => a.balancePaisa < 0);
   const combined = accounts.reduce((s, a) => s + a.balancePaisa, 0);
 
   return (
@@ -106,6 +107,18 @@ export default async function CashBankPage({
 
       <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
         <div className="min-w-0 flex-1">
+          {belowZero.length > 0 && (
+            <Panel className="mb-6 border-bad/30 bg-bad-soft p-4">
+              <p className="text-[15px] font-semibold text-bad">
+                {belowZero.map((a) => `${a.name} is at −${formatPKR(-a.balancePaisa)}`).join(", ")}
+              </p>
+              <p className="mt-1 text-[15px] text-ink">
+                An account can&apos;t hold less than nothing. Money that came in was not entered, or was entered in
+                another account. Check its statement below.
+              </p>
+            </Panel>
+          )}
+
           <div className="mb-6">
             <AccountsPanel accounts={accounts} canEdit={canAdjust} />
           </div>

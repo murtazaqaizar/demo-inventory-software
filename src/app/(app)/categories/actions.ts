@@ -7,6 +7,7 @@ import { safeAction } from "@/lib/action-errors";
 import { requireOwnerApi, requirePermApi } from "@/lib/guards";
 import { audit } from "@/lib/audit";
 import { PIECE_UNIT_ID } from "@/lib/qty";
+import { sameText } from "@/lib/same-text";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
 
 export type ActionResult = { ok: boolean; error?: string; message?: string };
@@ -34,7 +35,7 @@ async function unitName(unitId: string) {
 // Same name ignoring case counts as a duplicate, so "wire" can't sit next to "Wire".
 async function categoryNameTaken(name: string, exceptId?: string) {
   const hit = await prisma.category.findFirst({
-    where: { name: { equals: name, mode: "insensitive" }, ...(exceptId ? { id: { not: exceptId } } : {}) },
+    where: { name: sameText(name), ...(exceptId ? { id: { not: exceptId } } : {}) },
     select: { id: true },
   });
   return !!hit;
@@ -142,8 +143,8 @@ const unitSchema = z.object({
 async function unitClash(name: string, short: string, exceptId?: string): Promise<string | null> {
   const not = exceptId ? { id: { not: exceptId } } : {};
   const [byName, byShort] = await Promise.all([
-    prisma.unit.findFirst({ where: { name: { equals: name, mode: "insensitive" }, ...not }, select: { id: true } }),
-    prisma.unit.findFirst({ where: { short: { equals: short, mode: "insensitive" }, ...not }, select: { id: true } }),
+    prisma.unit.findFirst({ where: { name: sameText(name), ...not }, select: { id: true } }),
+    prisma.unit.findFirst({ where: { short: sameText(short), ...not }, select: { id: true } }),
   ]);
   if (byName) return `A unit called "${name}" already exists.`;
   if (byShort) return `The short label "${short}" is already used by another unit.`;
@@ -233,7 +234,7 @@ const colorSchema = z.object({
 
 async function colorNameTaken(name: string, exceptId?: string) {
   const hit = await prisma.color.findFirst({
-    where: { name: { equals: name, mode: "insensitive" }, ...(exceptId ? { id: { not: exceptId } } : {}) },
+    where: { name: sameText(name), ...(exceptId ? { id: { not: exceptId } } : {}) },
     select: { id: true },
   });
   return !!hit;
@@ -278,7 +279,14 @@ export async function deleteColor(formData: FormData): Promise<ActionResult> {
     const colorId = String(formData.get("colorId") ?? "");
     const existing = await prisma.color.findUnique({
       where: { id: colorId },
-      include: { _count: { select: { variants: true, movements: true } } },
+      include: {
+        _count: {
+          select: {
+            variants: true, movements: true, invoiceItems: true, purchaseItems: true,
+            creditNoteItems: true, quotationItems: true, poItems: true,
+          },
+        },
+      },
     });
     if (!existing) return { ok: false, error: "Color not found" };
     if (existing._count.variants > 0) {
@@ -287,6 +295,11 @@ export async function deleteColor(formData: FormData): Promise<ActionResult> {
     // Stock history keeps the color it moved in; deleting would blank it out.
     if (existing._count.movements > 0) {
       return { ok: false, error: `${existing.name} has stock history, so it can't be deleted.` };
+    }
+    // So do the papers it was written on.
+    const { invoiceItems, purchaseItems, creditNoteItems, quotationItems, poItems } = existing._count;
+    if (invoiceItems + purchaseItems + creditNoteItems + quotationItems + poItems > 0) {
+      return { ok: false, error: `${existing.name} is on a saved bill, quotation, purchase, order or return, so it can't be deleted.` };
     }
     await prisma.color.delete({ where: { id: colorId } });
     await audit({ id: user.id, username: user.username }, "COLOR_DELETE", "Color", colorId, `Deleted color ${existing.name}`);
@@ -304,7 +317,7 @@ const locationSchema = z.object({ name: nameField });
 
 async function locationNameTaken(name: string, exceptId?: string) {
   const hit = await prisma.location.findFirst({
-    where: { name: { equals: name, mode: "insensitive" }, ...(exceptId ? { id: { not: exceptId } } : {}) },
+    where: { name: sameText(name), ...(exceptId ? { id: { not: exceptId } } : {}) },
     select: { id: true },
   });
   return !!hit;
@@ -378,7 +391,7 @@ const brandSchema = z.object({ name: nameField });
 
 async function brandNameTaken(name: string, exceptId?: string) {
   const hit = await prisma.brand.findFirst({
-    where: { name: { equals: name, mode: "insensitive" }, ...(exceptId ? { id: { not: exceptId } } : {}) },
+    where: { name: sameText(name), ...(exceptId ? { id: { not: exceptId } } : {}) },
     select: { id: true },
   });
   return !!hit;

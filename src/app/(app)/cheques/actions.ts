@@ -7,30 +7,89 @@ import { requireMoneyAccountId } from "@/lib/money-accounts";
 import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requirePermApi } from "@/lib/guards";
-import { rupeesToPaisa } from "@/lib/money";
+import { can } from "@/lib/permissions";
+import { audit } from "@/lib/audit";
+import { formatPKR, rupeesToPaisa } from "@/lib/money";
+import { customerNameError, overpaymentWarning, recordCustomerPaymentTx, sameChequeError } from "@/lib/customer-payments";
+import { getCustomerBalance } from "@/lib/receivables";
 
-export type ActionResult = { ok: boolean; error?: string };
+// `overpay`: the cheque is more than the customer owes; the form shows it and
+// sends again with confirmOverpay.
+// `id`: the new cheque.
+export type ActionResult = { ok: boolean; error?: string; overpay?: string; id?: string };
 
 const chequeSchema = z.object({
   number: z.string().min(1, "Cheque number is required"),
   bank: z.string().min(1, "Bank is required"),
-  amountRs: z.coerce.number().positive("Enter an amount"),
+  amountRs: z.coerce.number().min(0.01, "Enter an amount"),
   chequeDate: z.string().optional(),
   direction: z.enum(["RECEIVED", "ISSUED"]),
-  partyName: z.string().optional(),
+  partyName: z.string().trim().optional(),
+  // Received cheques only: the customer it came from, or "OTHER" for money that
+  // is not a customer's. A customer's cheque is saved as their payment, so it
+  // comes off what they owe and is never typed in a second time.
+  from: z.string().optional(),
+  confirmOverpay: z.string().optional(),
 });
 
 export async function createCheque(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requirePermApi("chequeAdd");
+    const user = await requirePermApi("chequeAdd");
     const parsed = chequeSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const d = parsed.data;
-    await prisma.cheque.create({
+    const amountPaisa = rupeesToPaisa(d.amountRs);
+    const twin = await sameChequeError({ number: d.number, bank: d.bank, amountPaisa, direction: d.direction });
+    if (twin) return { ok: false, error: twin };
+
+    if (d.direction === "RECEIVED") {
+      if (!d.from) return { ok: false, error: "Choose which customer gave this cheque, or \"Not from a customer\"." };
+      if (d.from !== "OTHER") {
+        if (!can(user.access, "customerPay")) {
+          return { ok: false, error: "A customer's cheque is a payment from them, and you don't have permission to record payments. Ask the owner." };
+        }
+        const customer = await prisma.customer.findUnique({ where: { id: d.from }, select: { id: true, name: true } });
+        if (!customer) return { ok: false, error: "Customer not found. Refresh the page." };
+        if (!d.confirmOverpay) {
+          const overpay = overpaymentWarning(customer.name, await getCustomerBalance(customer.id), amountPaisa);
+          if (overpay) return { ok: false, overpay };
+        }
+        const payment = await prisma.$transaction(
+          (tx) =>
+            recordCustomerPaymentTx(tx, {
+              customerId: customer.id,
+              customerName: customer.name,
+              amountPaisa,
+              method: "CHEQUE",
+              chequeNumber: d.number,
+              chequeBank: d.bank,
+              chequeDate: d.chequeDate ? new Date(d.chequeDate) : undefined,
+            }),
+          TX_OPTIONS
+        );
+        await audit(
+          { id: user.id, username: user.username },
+          "PAYMENT_CREATE",
+          "Payment",
+          payment.id,
+          `Payment from ${customer.name} — ${formatPKR(amountPaisa)} (cheque ${d.number}, added on the Cheques page)`
+        );
+        revalidatePath("/cheques");
+        revalidatePath("/customers");
+        revalidatePath(`/customers/${customer.id}`);
+        revalidatePath("/billing");
+        revalidatePath("/aging");
+        return { ok: true };
+      }
+      const nameError = await customerNameError(d.partyName);
+      if (nameError) return { ok: false, error: nameError };
+    }
+
+    const created = await prisma.cheque.create({
       data: {
         number: d.number,
         bank: d.bank,
-        amountPaisa: rupeesToPaisa(d.amountRs),
+        amountPaisa,
         chequeDate: d.chequeDate ? new Date(d.chequeDate) : new Date(),
         direction: d.direction,
         status: "PENDING",
@@ -38,7 +97,7 @@ export async function createCheque(formData: FormData): Promise<ActionResult> {
       },
     });
     revalidatePath("/cheques");
-    return { ok: true };
+    return { ok: true, id: created.id };
 }, (error) => ({ ok: false, error }));
 }
 

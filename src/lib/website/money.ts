@@ -1,7 +1,7 @@
 // Money questions about website orders: what is still to come in, and how much of
 // the shop's sales are online.
 import { prisma } from "@/lib/prisma";
-import { docTotal, getLaterPaidByInvoice } from "@/lib/receivables";
+import { docTotal, getLaterPaidByInvoice, sumPaid } from "@/lib/receivables";
 import { num } from "@/lib/sql";
 import { PAID_BEFORE } from "./tally";
 
@@ -19,7 +19,7 @@ export async function cashToCome(): Promise<CashToCome[]> {
       discountPaisa: true,
       customer: { select: { name: true } },
       items: { select: { qtyMilli: true, ratePaisa: true, isSample: true } },
-      payments: { select: { amountPaisa: true } },
+      payments: { select: { amountPaisa: true, cheque: { select: { status: true } } } },
     },
   });
   const [orders, later] = await Promise.all([
@@ -30,7 +30,7 @@ export async function cashToCome(): Promise<CashToCome[]> {
   return bills
     .flatMap((b) => {
       const o = byRef.get(b.websiteRef!);
-      const owingPaisa = docTotal(b) - b.payments.reduce((s, p) => s + p.amountPaisa, 0) - (later.get(b.id) ?? 0);
+      const owingPaisa = docTotal(b) - sumPaid(b.payments) - (later.get(b.id) ?? 0);
       return o && owingPaisa > 0 ? [{ ...o, bill: { id: b.id, number: b.number }, customer: b.customer.name, owingPaisa }] : [];
     })
     .sort((a, b) => a.placedAt.getTime() - b.placedAt.getTime());

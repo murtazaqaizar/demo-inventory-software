@@ -3,6 +3,7 @@
 import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button, Input, Label, Panel, Select } from "@/components/ui";
+import { formDataOf } from "@/lib/use-save-form";
 import {
   A4_HEIGHT_MM,
   A4_WIDTH_MM,
@@ -81,7 +82,12 @@ export function SettingsForms({ settings }: { settings: BusinessSettings }) {
           Used on documents when there is no letterhead, and in the WhatsApp message either way.
         </p>
         <form
-          action={(fd) => run(() => saveBusinessInfo(fd))}
+          // By hand, not `action=`: React would empty the form after every save.
+          onSubmit={(e) => {
+            e.preventDefault();
+            const fd = formDataOf(e);
+            run(() => saveBusinessInfo(fd));
+          }}
           className="grid grid-cols-1 gap-4 sm:grid-cols-2"
         >
           <div>
@@ -195,7 +201,11 @@ export function SettingsForms({ settings }: { settings: BusinessSettings }) {
         </p>
 
         <form
-          action={(fd) => run(() => saveLetterheadLayout(fd))}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const fd = formDataOf(e);
+            run(() => saveLetterheadLayout(fd));
+          }}
           className="grid grid-cols-1 gap-4 sm:grid-cols-2"
         >
           <div className="sm:col-span-2">

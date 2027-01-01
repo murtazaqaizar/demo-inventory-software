@@ -10,7 +10,6 @@ import { buildStatement } from "@/lib/statement";
 import { ReversePayment } from "../customer-forms";
 import { getBusinessSettings } from "@/lib/settings";
 import { drawsTextHeader } from "@/lib/letterhead";
-import { daysSince } from "@/lib/dates";
 import { PrintSheet } from "@/components/print-sheet";
 import {
   Badge,
@@ -25,7 +24,7 @@ import {
 } from "@/components/ui";
 import { PrintButton } from "@/components/print-button";
 import { WhatsAppButton } from "@/components/whatsapp-button";
-import { paymentCounts } from "@/lib/receivables";
+import { billAgeDays, paymentCounts } from "@/lib/receivables";
 import { AdvanceBillRow, LinkedBillRow, ReceivePayment } from "./payment-panel";
 import { billsOwingBeforeAdvance } from "@/lib/customer-payments";
 
@@ -76,13 +75,15 @@ export default async function CustomerStatementPage({
     .map((b) => ({ id: b.id, number: b.number, date: b.date.toLocaleDateString("en-PK"), owingPaisa: b.owing }));
   // Bills an advance can be put against: what each owes before any advance is
   // applied, so a bill the advance has quietly settled is still offered.
-  const linkableBills = (await billsOwingBeforeAdvance(prisma, id))
+  const activeBills = await billsOwingBeforeAdvance(prisma, id);
+  const activeIds = new Set(activeBills.map((b) => b.id));
+  const linkableBills = activeBills
     .filter((b) => b.owingPaisa > 0)
     .map((b) => ({ id: b.id, number: b.number, date: b.date.toLocaleDateString("en-PK"), owingPaisa: b.owingPaisa }));
   // Payments that still count (not reversed, cheque not bounced), newest first.
   const countedPayments = statement.payments.filter(paymentCounts).reverse();
   const oldestOwing = bills.filter((b) => b.owing > 0).at(-1);
-  const oldestOwingDays = oldestOwing ? daysSince(oldestOwing.date) : null;
+  const oldestOwingDays = oldestOwing ? billAgeDays(oldestOwing.date) : null;
 
   return (
     <div>
@@ -264,7 +265,10 @@ export default async function CustomerStatementPage({
                   </p>
                   <ul className="mt-3 divide-y divide-line">
                     {countedPayments.map((p) => {
-                      const linked = p.allocations.reduce((s, a) => s + a.amountPaisa, 0);
+                      // A voided bill, or one moved to another customer, lets go of the money.
+                      const onBills = p.allocations.filter((a) => activeIds.has(a.invoiceId));
+                      const released = p.allocations.filter((a) => !activeIds.has(a.invoiceId));
+                      const linked = onBills.reduce((s, a) => s + a.amountPaisa, 0);
                       const isCash = p.method === "CASH" || p.method === "ONLINE";
                       return (
                         <li key={p.id} className="py-3 text-[15px]">
@@ -278,7 +282,12 @@ export default async function CustomerStatementPage({
                             <span className="font-mono font-medium">{formatPKR(p.amountPaisa)}</span>
                           </div>
                           <ul className="mt-1 space-y-1 pl-3 text-[14px]">
-                            {p.allocations.map((a) => (
+                            {released.map((a) => (
+                              <li key={a.id} className="text-ink-muted">
+                                Bill #{a.invoice.number} no longer counts here (voided or moved). Its {formatPKR(a.amountPaisa)} is advance again.
+                              </li>
+                            ))}
+                            {onBills.map((a) => (
                               <li key={a.id}>
                                 <LinkedBillRow
                                   allocationId={a.id}

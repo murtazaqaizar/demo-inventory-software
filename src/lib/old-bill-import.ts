@@ -22,7 +22,8 @@
 //     uploaded again after fixing its problems.
 
 import { lineAmount, qtyError, toMilli, PIECE, type Unit } from "@/lib/qty";
-import { rupeesToPaisa } from "@/lib/money";
+import { formatPKR, rupeesToPaisa } from "@/lib/money";
+import { cashSaleError } from "@/lib/bill-rules";
 import { EXCEL_DATE_MARK, normalizeHeader, type RowResult, type RowStatus, type Sheet } from "@/lib/product-import";
 
 export type { RowResult, RowStatus, Sheet };
@@ -30,7 +31,7 @@ export type { RowResult, RowStatus, Sheet };
 /** What the shop already has — loaded by the server, passed in. */
 export type BillCatalog = {
   units: (Unit & { id: string })[];
-  customers: { id: string; name: string; phone: string | null }[];
+  customers: { id: string; name: string; phone: string | null; isCashCustomer?: boolean }[];
   products: {
     id: string;
     code: string;
@@ -488,6 +489,13 @@ export function planBillImport(sheet: Sheet, catalog: BillCatalog): BillImportPl
     }
     if (paidPaisa > totalPaisa && d.items.length === d.lines.length) {
       fail(first, `Old bill ${d.oldBillNo}: paid (Rs ${paidPaisa / 100}) is more than the bill total (Rs ${totalPaisa / 100}).`);
+    }
+
+    // The walk-in has no account to owe on, the same as on a bill typed by hand.
+    const foundId = customer && "id" in customer ? customer.id : null;
+    const walkIn = catalog.customers.some((c) => c.id === foundId && c.isCashCustomer);
+    if (!recordOnly && !anyError() && cashSaleError(walkIn, totalPaisa - paidPaisa)) {
+      fail(first, `Old bill ${d.oldBillNo} is a Cash Sale (walk-in), so it must be paid in full: ${formatPKR(totalPaisa - paidPaisa)} is unpaid. Fix paid_rs, write the customer's name, or set record_only to yes.`);
     }
 
     if (anyError() || !customer || !d.date) {

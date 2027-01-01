@@ -39,8 +39,8 @@ export type TallyBill = {
   returnedPaisa: number; // credit notes made against this bill
 };
 
-/** Website code → our product and what it has in stock (thousandths). */
-export type Matched = { productId: string; stockMilli: number };
+/** Website code → our product, what it has in stock (thousandths), and how our bills write its name (once per color). */
+export type Matched = { productId: string; stockMilli: number; labels?: string[] };
 
 export type Conflict = { kind: string; text: string };
 
@@ -67,26 +67,40 @@ export const pkPhone = (raw: string | null | undefined) => normalizePkPhone(raw)
 export const isDeliveryLine = (l: { productId: string | null; description: string | null }) =>
   !l.productId && /\b(deliver|shipping|courier|freight|cartage)/i.test(l.description ?? "");
 
-/** Free text on a bill that names this website item: its code, or its brand and model. */
-function describes(description: string, i: OrderItem): boolean {
-  const words = description.toLowerCase().split(/[^a-z0-9-]+/);
-  if (words.includes(i.code.toLowerCase())) return true;
+// Free text on a bill that names a website item, surest first.
+
+/** By its code: "Drill (PRD-12)". */
+function namesCode(description: string, i: OrderItem): boolean {
+  const text = description.toLowerCase();
+  const code = i.code.toLowerCase();
+  return !!code && (text.includes(`(${code})`) || text.split(/[^a-z0-9-]+/).includes(code));
+}
+
+/** The line the bill form adds for what is short: our own product's name, then "(from outside)". */
+const fromOutside = (description: string, labels: string[]) => {
+  const m = /^(.*?)\s*\(from outside\)$/i.exec(description.trim());
+  return !!m && labels.some((l) => norm(l) === norm(m[1]));
+};
+
+/** By its brand and model: how much of the name matched, 0 = none of it. */
+function namesModel(description: string, i: OrderItem): number {
   const label = norm(itemLabel(i));
-  return label.length >= 4 && norm(description).includes(label);
+  return label.length >= 4 && norm(description).includes(label) ? label.length : 0;
 }
 
 export const billTotalOf = (b: Pick<TallyBill, "items" | "discountPaisa">) =>
   b.items.reduce((s, l) => s + (l.isSample ? 0 : lineAmount(l.qtyMilli, l.ratePaisa)), 0) - b.discountPaisa;
 
-type Group = { label: string; codes: string[]; productId: string | null; orderedMilli: number; prices: Set<number>; items: OrderItem[] };
+type Group = { label: string; codes: string[]; productId: string | null; ourLabels: string[]; orderedMilli: number; prices: Set<number>; items: OrderItem[] };
 
 /** Order items by product: two website items can be one product of ours in two colors. */
 function groupItems(items: OrderItem[], matches: Map<string, Matched>): Group[] {
   const groups = new Map<string, Group>();
   for (const i of items) {
-    const productId = matches.get(i.code)?.productId ?? null;
+    const match = matches.get(i.code);
+    const productId = match?.productId ?? null;
     const key = productId ?? `code:${i.code}`;
-    const g = groups.get(key) ?? { label: itemLabel(i), codes: [], productId, orderedMilli: 0, prices: new Set<number>(), items: [] };
+    const g = groups.get(key) ?? { label: itemLabel(i), codes: [], productId, ourLabels: match?.labels ?? [], orderedMilli: 0, prices: new Set<number>(), items: [] };
     g.codes.push(i.code);
     g.orderedMilli += i.qty * MILLI;
     g.prices.add(i.unitPricePaisa);
@@ -99,15 +113,30 @@ function groupItems(items: OrderItem[], matches: Map<string, Matched>): Group[] 
 /** How much of each website item the bills already cover, in thousandths by code. */
 export function billedByGroup(items: OrderItem[], bills: TallyBill[], matches: Map<string, Matched>) {
   const lines = bills.filter((b) => b.status !== "VOIDED").flatMap((b) => b.items);
-  const used = new Set<(typeof lines)[number]>();
-  const groups = groupItems(items, matches).map((g) => {
-    const mine = lines.filter(
-      (l) => !used.has(l) && !isDeliveryLine(l) && (l.productId ? l.productId === g.productId : g.items.some((i) => describes(l.description ?? "", i)))
-    );
-    mine.forEach((l) => used.add(l));
+  const all = groupItems(items, matches);
+  // Each line goes to one item. A code beats a name, and a longer name beats a shorter one:
+  // "GBH 2-26 DRE" also contains "GBH 2-26". Only a line that names no item by its code can be
+  // the delivery charge, because "Delivery hose (PRD-12)" is goods.
+  const itemOf = (l: (typeof lines)[number]): Group | undefined => {
+    if (l.productId) return all.find((g) => g.productId === l.productId);
+    const text = l.description ?? "";
+    const sure = all.find((g) => g.items.some((i) => namesCode(text, i))) ?? all.find((g) => fromOutside(text, g.ourLabels));
+    if (sure || isDeliveryLine(l)) return sure;
+    let best: Group | undefined;
+    let most = 0;
+    for (const g of all) {
+      const matched = Math.max(...g.items.map((i) => namesModel(text, i)));
+      if (matched > most) [best, most] = [g, matched];
+    }
+    return best;
+  };
+  const owner = new Map(lines.map((l) => [l, itemOf(l)]));
+  const groups = all.map((g) => {
+    const mine = lines.filter((l) => owner.get(l) === g);
     return { ...g, lines: mine, billedMilli: mine.reduce((s, l) => s + l.qtyMilli, 0) };
   });
-  return { groups, extra: lines.filter((l) => !used.has(l) && !isDeliveryLine(l)), deliveryLines: lines.filter(isDeliveryLine) };
+  const rest = lines.filter((l) => !owner.get(l));
+  return { groups, extra: rest.filter((l) => !isDeliveryLine(l)), deliveryLines: rest.filter(isDeliveryLine) };
 }
 
 const billNames = (bills: TallyBill[]) => `bill${bills.length > 1 ? "s" : ""} ${bills.map((b) => `#${b.number}`).join(", ")}`;

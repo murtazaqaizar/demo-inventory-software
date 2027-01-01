@@ -1,9 +1,10 @@
 "use client";
 
-import { useActionState, useEffect } from "react";
+import { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { updateCustomer, type ActionResult } from "../../actions";
+import { updateCustomer } from "../../actions";
 import { Button, Panel, Input, Label, numInputClass } from "@/components/ui";
+import { useSaveForm } from "@/lib/use-save-form";
 
 export function CustomerEditForm({
   canSeeMoney,
@@ -13,10 +14,7 @@ export function CustomerEditForm({
   initial: { id: string; name: string; phone: string | null; openingBalanceRs: number; creditLimitRs: number };
 }) {
   const router = useRouter();
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => updateCustomer(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(updateCustomer, { keep: true });
 
   useEffect(() => {
     if (state.ok) router.push("/customers");
@@ -24,7 +22,7 @@ export function CustomerEditForm({
 
   return (
     <Panel className="max-w-2xl p-6">
-      <form action={formAction} className="space-y-5">
+      <form {...form} className="space-y-5">
         <input type="hidden" name="customerId" value={initial.id} />
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <div>

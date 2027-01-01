@@ -11,7 +11,7 @@ import { PRODUCT_BRAND, PRODUCT_UNIT } from "@/lib/products";
 import { unitOf, type Unit } from "@/lib/qty";
 import { locStockKey } from "@/lib/locations";
 import { lockProducts } from "@/lib/stock-lock";
-import { STOCK_ENTRY_KIND, STOCK_ENTRY_VALUE } from "@/lib/stock-entries";
+import { STOCK_ENTRY_KIND, STOCK_ENTRY_VALUE, tradedBefore } from "@/lib/stock-entries";
 import { TX_OPTIONS } from "@/lib/tx";
 
 /** Entered by hand on the Products page: no bill, purchase, return or transfer behind it. */
@@ -185,6 +185,25 @@ export async function removeStockEntries(
     }
     if ([...delta.values()].some((d) => d !== 0)) {
       return "These entries don't cancel each other out, so removing them would change your stock. Tick the entry and the one that undid it.";
+    }
+
+    // A later correction counts as a loss only because the product had moved before
+    // it. If these entries are that only movement, it would turn into opening stock.
+    const [changed] = await tx.$queryRaw<{ code: string; milli: number; at: Date }[]>`
+      SELECT p."code", m."qtyMilli" AS "milli", m."createdAt" AS "at"
+      FROM "StockMovement" m
+      JOIN "Product" p ON p."id" = m."productId"
+      WHERE m."productId" IN (${Prisma.join([...new Set(rows.map((r) => r.productId))])})
+        AND m."id" NOT IN (${Prisma.join(wanted)}) AND ${NO_DOCUMENT}
+        AND m."type" = 'ADJUST' AND (m."reason" IS NULL OR m."reason" NOT ILIKE 'opening%')
+        AND ${tradedBefore()} AND NOT ${tradedBefore(wanted)}
+      ORDER BY m."createdAt" LIMIT 1
+    `;
+    if (changed) {
+      return (
+        `These can't be removed: the later correction of ${changed.milli > 0 ? "+" : "−"}${Math.abs(changed.milli) / 1000} on ${changed.code} ` +
+        `(${changed.at.toLocaleDateString("en-PK", { dateStyle: "medium" })}) would then count as opening stock, and your profit would change. Leave them as they are.`
+      );
     }
 
     await tx.stockMovement.deleteMany({ where: { id: { in: wanted } } });

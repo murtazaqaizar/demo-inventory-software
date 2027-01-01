@@ -1,8 +1,9 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useState } from "react";
 import { voidInvoice } from "./actions";
 import { Button, Input } from "@/components/ui";
+import { useSaveForm } from "@/lib/use-save-form";
 import { formatPKR } from "@/lib/money";
 
 // `paidLaterPaisa`: account payments currently applied to this bill. Voiding does
@@ -20,10 +21,7 @@ export function VoidButton({
   outsidePaidPaisa?: number;
 }) {
   const [open, setOpen] = useState(false);
-  const [state, formAction, pending] = useActionState(
-    async (_p: { ok: boolean; error?: string }, fd: FormData) => voidInvoice(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(voidInvoice);
 
   if (!open) {
     return (
@@ -38,7 +36,7 @@ export function VoidButton({
   }
 
   return (
-    <form action={formAction} className="flex flex-wrap items-center gap-1">
+    <form {...form} className="flex flex-wrap items-center gap-1">
       <input type="hidden" name="invoiceId" value={invoiceId} />
       <Input name="reason" placeholder={`Reason for voiding #${number}`} className="w-44" required />
       <Button type="submit" variant="danger" disabled={pending} className="px-3 py-1.5">

@@ -1,10 +1,11 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { addExpenseHead, createExpense, removeExpenseHead, type ActionResult } from "./actions";
 import type { ExpenseHead } from "@/lib/expense-heads";
 import { Button, Panel, Input, Label, Select, numInputClass } from "@/components/ui";
+import { useSaveForm } from "@/lib/use-save-form";
 
 type Account = { id: string; name: string; kind: "CASH" | "BANK" };
 
@@ -21,7 +22,6 @@ export function ExpenseForm({
   canManageHeads: boolean;
 }) {
   const router = useRouter();
-  const formRef = useRef<HTMLFormElement>(null);
   // Business or personal, which account, and how (client request 2026-12-18:
   // "a cheque from this bank, or I transferred from this bank, or I withdrew
   // money via card from this bank to give to someone" — all in one place).
@@ -31,27 +31,16 @@ export function ExpenseForm({
   const [payMethod, setPayMethod] = useState<"CHEQUE" | "TRANSFER" | "CARD">("TRANSFER");
   const fromBank = accounts.find((a) => a.id === accountId)?.kind === "BANK";
 
-  // `n` counts saves, so two saves in a row each clear the form.
-  const [state, formAction, pending] = useActionState(
-    async (p: ActionResult & { n: number }, fd: FormData) => {
-      const res = await createExpense(fd);
-      if (res.ok) {
-        setPersonal(false);
-        setAccountId(cashId);
-        setPayMethod("TRANSFER");
-      }
-      return { ...res, n: p.n + 1 };
-    },
-    { ok: false, n: 0 }
-  );
-
   // After a save: clear the form and say so, so it is plain the expense went in.
-  useEffect(() => {
-    if (state.ok) {
-      formRef.current?.reset();
+  // A refused one keeps everything as it was typed.
+  const [state, form, pending] = useSaveForm(createExpense, {
+    onSaved: () => {
+      setPersonal(false);
+      setAccountId(cashId);
+      setPayMethod("TRANSFER");
       router.refresh();
-    }
-  }, [state, router]);
+    },
+  });
 
   // The head list is managed inline rather than on a separate screen: you notice
   // a head is missing at the moment you are trying to file an expense under it.
@@ -91,7 +80,7 @@ export function ExpenseForm({
       </div>
 
       {canAdd && (
-      <form ref={formRef} action={formAction} className="grid grid-cols-1 gap-3 sm:grid-cols-5 sm:items-end">
+      <form {...form} className="grid grid-cols-1 gap-3 sm:grid-cols-5 sm:items-end">
         <fieldset className="flex flex-wrap gap-x-5 gap-y-1 text-[15px] sm:col-span-5">
           <legend className="sr-only">What is this money for</legend>
           <label className="flex items-center gap-2">

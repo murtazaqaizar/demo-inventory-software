@@ -1,9 +1,10 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { startTransition, useActionState, useState } from "react";
 import { handleAuthorize, type AuthorizeState } from "./actions";
 import { PasswordInput } from "@/components/password-input";
 import { Button, inputClass } from "@/components/ui";
+import { formDataOf } from "@/lib/use-save-form";
 
 export function AuthorizeForm(props: {
   clientId: string;
@@ -18,11 +19,20 @@ export function AuthorizeForm(props: {
 }) {
   const [formState, formAction, pending] = useActionState<AuthorizeState, FormData>(handleAuthorize, {});
   const requestsWrite = props.requestedScope.split(/\s+/).includes("mcp:write");
-  // Controlled so React 19 form reset on invalid password never silently reverts a downgrade to mcp:read.
   const [grantedScope, setGrantedScope] = useState<string>(requestsWrite ? "mcp:read mcp:write" : "mcp:read");
 
   return (
-    <form action={formAction} className="space-y-4">
+    // Sent by hand: after a wrong password React would empty the form, and the
+    // access level went back from "Read-only" to data entry without a word.
+    <form
+      action={formAction}
+      onSubmit={(e) => {
+        e.preventDefault();
+        const fd = formDataOf(e);
+        startTransition(() => formAction(fd));
+      }}
+      className="space-y-4"
+    >
       <input type="hidden" name="client_id" value={props.clientId} />
       <input type="hidden" name="redirect_uri" value={props.redirectUri} />
       <input type="hidden" name="code_challenge" value={props.codeChallenge} />

@@ -12,6 +12,12 @@
 import { ForbiddenError } from "@/lib/guards";
 import { MissingMoneyAccountError } from "@/lib/money-accounts";
 
+/**
+ * Thrown inside a transaction to stop the save and roll it back, with the
+ * sentence the person should read.
+ */
+export class SaveRefused extends Error {}
+
 // Prisma's known error codes. Only the ones that can realistically happen here
 // get their own wording; anything else falls through to the generic message.
 const PRISMA_MESSAGES: Record<string, string> = {
@@ -21,6 +27,8 @@ const PRISMA_MESSAGES: Record<string, string> = {
   P2002: "That already exists. Check for a duplicate entry.",
   // Foreign key constraint.
   P2003: "Something this refers to is missing or still in use. Refresh the page and try again.",
+  // A number past what the database column holds (Rs 21,474,836.47, or 2,147,483 units).
+  P2020: "An amount or quantity here is too large to save in one entry (the most is Rs 21,474,836, or 2,147,483 units). Split it into two entries.",
   // Record required but not found.
   P2025: "That record no longer exists — someone may have deleted it. Refresh the page.",
   // Can't reach the database.
@@ -33,6 +41,8 @@ const PRISMA_MESSAGES: Record<string, string> = {
 function prismaCode(e: unknown): string | null {
   if (typeof e === "object" && e !== null && "code" in e) {
     const code = (e as { code: unknown }).code;
+    // The same "number too large" (Postgres 22003) from one of our own SQL statements.
+    if (code === "P2010" && e instanceof Error && e.message.includes("22003")) return "P2020";
     if (typeof code === "string" && /^P\d{4}$/.test(code)) return code;
   }
   return null;
@@ -42,7 +52,7 @@ export function describeActionError(e: unknown): string {
   if (e instanceof ForbiddenError) {
     return "You don't have permission to do that. Ask the owner.";
   }
-  if (e instanceof MissingMoneyAccountError) return e.message;
+  if (e instanceof MissingMoneyAccountError || e instanceof SaveRefused) return e.message;
 
   const code = prismaCode(e);
   if (code) {

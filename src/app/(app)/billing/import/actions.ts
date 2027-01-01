@@ -36,7 +36,7 @@ const sheetSchema = z.object({
 });
 
 export type BillPreviewResult = { ok: true; plan: BillImportPlan } | { ok: false; error: string };
-export type BillRunResult = { ok: true; result: BillImportResult } | { ok: false; error: string; plan?: BillImportPlan };
+export type BillRunResult = { ok: true; result: BillImportResult } | { ok: false; error: string; plan?: BillImportPlan; oldMoney?: string };
 
 async function requireImporter() {
   const user = await requirePermApi("billing");
@@ -60,7 +60,8 @@ export async function previewBillImport(input: unknown): Promise<BillPreviewResu
   }, (error) => ({ ok: false, error }));
 }
 
-export async function runBillImport(input: unknown, fileName: unknown): Promise<BillRunResult> {
+// `confirmOldMoney`: the person has seen the opening-balance question and said yes.
+export async function runBillImport(input: unknown, fileName: unknown, confirmOldMoney: unknown = false): Promise<BillRunResult> {
   return safeAction(async (): Promise<BillRunResult> => {
     const user = await requireImporter();
     const sheet = parseSheet(input);
@@ -83,7 +84,13 @@ export async function runBillImport(input: unknown, fileName: unknown): Promise<
     const closed = earliest ? await closedPeriodError(dateFromInput(earliest) ?? new Date(), "An old bill") : null;
     if (closed) return { ok: false, error: closed, plan };
 
-    const result = await applyBillImport(plan, { fileName: name, userId: user.id, username: user.username });
+    const result = await applyBillImport(plan, {
+      fileName: name,
+      userId: user.id,
+      username: user.username,
+      confirmOldMoney: confirmOldMoney === true,
+    });
+    if ("oldMoney" in result) return { ok: false, error: `${result.oldMoney} Nothing was saved.`, oldMoney: result.oldMoney, plan };
     const s = plan.summary;
     await audit(
       { id: user.id, username: user.username },
@@ -136,7 +143,10 @@ export async function checkBillUndoAction(importId: unknown): Promise<BillUndoAc
       message:
         `Undo will delete ${plural(c.check.bills, "bill")} and the payments on them` +
         (c.check.customers ? `, and the ${plural(c.check.customers, "customer")} this import added (if nothing else of theirs exists)` : "") +
-        ".",
+        "." +
+        (c.check.laterPaid
+          ? ` ${c.check.laterPaid} received later against these bills is not deleted: it stays on the customers' accounts as an advance.`
+          : ""),
     };
   }, (error) => ({ ok: false, error }));
 }

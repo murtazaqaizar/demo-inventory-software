@@ -274,7 +274,11 @@ export default async function AiActivityPage({
                           <UndoActionButton actionId={r.id} label={`${r.label}: ${r.headline}`} />
                         ) : !r.undoneAt && r.status === "COMPLETED" ? (
                           <span className="pt-1 text-[11px] text-ink-faint">
-                            {isWithinUndoWindow(r.createdAt) ? "Legacy entry" : "24h passed"}
+                            {!isWithinUndoWindow(r.createdAt)
+                              ? "24h passed"
+                              : r.entityType && !isUndoableEntityType(r.entityType)
+                                ? "Can't be undone here"
+                                : "Legacy entry"}
                           </span>
                         ) : null}
                       </div>

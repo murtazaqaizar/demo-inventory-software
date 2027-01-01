@@ -15,6 +15,8 @@ import { saveTransfer } from "./actions";
 
 type Line = { productId: string; colorId: string; qty: string };
 const emptyLine: Line = { productId: "", colorId: "", qty: "" };
+// Offered next to the real colors when some of the product's stock is in no color.
+const NO_COLOR = { id: "none", name: "No color", hex: "#ffffff" };
 
 export function TransferBuilder({
   products,
@@ -42,10 +44,11 @@ export function TransferBuilder({
       products.map((p) => {
         const colors = p.colors ?? [];
         const colorStock = Object.fromEntries(colors.map((c) => [c.id, locStock[locStockKey(p.id, c.id, from)] ?? 0]));
-        const stock = colors.length
-          ? Object.values(colorStock).reduce((s, q) => s + q, 0)
-          : (locStock[locStockKey(p.id, null, from)] ?? 0);
-        return { ...p, stock, colorStock };
+        const plain = locStock[locStockKey(p.id, null, from)] ?? 0;
+        const stock = Object.values(colorStock).reduce((s, q) => s + q, 0) + plain;
+        return colors.length && plain > 0
+          ? { ...p, stock, colors: [...colors, NO_COLOR], colorStock: { ...colorStock, [NO_COLOR.id]: plain } }
+          : { ...p, stock, colorStock };
       }),
     [products, locStock, from]
   );
@@ -64,7 +67,7 @@ export function TransferBuilder({
         fromLocationId: from,
         toLocationId: to,
         note: note.trim() || undefined,
-        items: items.map((l) => ({ productId: l.productId, colorId: l.colorId || undefined, qty: l.qty })),
+        items: items.map((l) => ({ productId: l.productId, colorId: l.colorId && l.colorId !== NO_COLOR.id ? l.colorId : undefined, qty: l.qty })),
       });
       if (res.ok) router.push(`/transfers/${res.id}`);
       else setError(res.error);
@@ -79,7 +82,11 @@ export function TransferBuilder({
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <div>
             <Label htmlFor="from">Move from</Label>
-            <Select id="from" value={from} onChange={(e) => setFrom(e.target.value)}>
+            <Select id="from" value={from} onChange={(e) => {
+                setFrom(e.target.value);
+                // "No color" was offered for the other location's stock.
+                setLines((prev) => prev.map((l) => (l.colorId === NO_COLOR.id ? { ...l, colorId: "" } : l)));
+              }}>
               {locations.map((l) => (
                 <option key={l.id} value={l.id}>
                   {l.name}

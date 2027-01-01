@@ -38,15 +38,23 @@ prisma.$on("query", () => {
 
 const {
   writeSaleStock: writeSaleStockAt,
-  writeLastPrices,
+  refreshLastPrices,
   writeInvoicePayments,
   reverseInvoiceMoney,
   writeVoidRestock: writeVoidRestockAt,
 } = await import("../src/lib/billing-effects.js");
+const { billItemRows } = await import("../src/lib/bill-lines.js");
 
 // Stock locations (client C) added a location to both helpers. The checks written
 // before locations run against Shop, exactly as before; section 1d tests locations.
 const SHOP = "loc_shop";
+
+// The last price is read back from the customer's saved bills, so these lines are
+// put on a bill first.
+async function writeLastPrices(tx: Parameters<typeof refreshLastPrices>[0], customerId: string, lines: Parameters<typeof billItemRows>[0]) {
+  await tx.invoice.create({ data: { customerId, items: { create: billItemRows(lines, SHOP) } } });
+  await refreshLastPrices(tx, customerId, lines.map((l) => l.productId));
+}
 type SaleLines = Parameters<typeof writeSaleStockAt>[2];
 type VoidItems = Parameters<typeof writeVoidRestockAt>[3];
 const writeSaleStock = (tx: Prisma.TransactionClient, invoiceId: string, lines: SaleLines) =>
@@ -329,7 +337,7 @@ try {
 
         const before = queryCount;
         await writeSaleStock(tx, inv.id, lines);
-        await writeLastPrices(tx, customer.id, lines);
+        await refreshLastPrices(tx, customer.id, lines.map((l) => l.productId));
         await writeInvoicePayments(
           tx,
           { invoiceId: inv.id, invoiceNumber: inv.number, customerName: customer.name, note: "n" },

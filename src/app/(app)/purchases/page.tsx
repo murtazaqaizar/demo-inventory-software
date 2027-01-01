@@ -123,7 +123,9 @@ export default async function PurchasesPage({
               </thead>
               <tbody>
                 {groups.map((g) => {
-                  const sum = g.items.reduce((s, r) => s + r.goods + r.extras, 0);
+                  // Voided ones stay listed but count for nothing.
+                  const active = g.items.filter((r) => r.p.status !== "VOIDED");
+                  const sum = active.reduce((s, r) => s + r.goods + r.extras, 0);
                   return (
                     <GroupRow
                       key={g.key}
@@ -132,7 +134,7 @@ export default async function PurchasesPage({
                       aggregateSpan={4}
                       aggregate={
                         <>
-                          {g.items.length} purchase{g.items.length > 1 ? "s" : ""}
+                          {active.length} purchase{active.length === 1 ? "" : "s"}
                           {total > PAGE_SIZE ? " on this page" : ""} ·{" "}
                           {formatPKR(sum)}
                         </>

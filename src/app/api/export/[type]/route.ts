@@ -9,20 +9,12 @@ import { colorsOf, stockKey } from "@/lib/variants";
 import { getIncomeStatement, resolvePeriod } from "@/lib/reports";
 import { getBalanceSheet } from "@/lib/balance-sheet";
 import { dateInputValue, todayInputValue } from "@/lib/dates";
+import { csvCell } from "@/lib/csv";
 
 const rs = (paisa: number) => (paisa / 100).toFixed(2);
 
 function csv(rows: (string | number)[][]): string {
-  return rows
-    .map((r) =>
-      r
-        .map((cell) => {
-          const s = String(cell ?? "");
-          return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-        })
-        .join(",")
-    )
-    .join("\r\n");
+  return rows.map((r) => r.map(csvCell).join(",")).join("\r\n");
 }
 
 // Owner-only CSV exports (improvement 9) — for the accountant, tax time, or a
@@ -46,12 +38,13 @@ export async function GET(
 
   switch (type) {
     case "stock-valuation": {
-      const products = await prisma.product.findMany({
-        where: { active: true },
+      // Hidden products too, when they still hold stock: it is still owned, and the
+      // balance sheet counts it.
+      const everyProduct = await prisma.product.findMany({
         include: { category: { select: { name: true, unit: true } }, ...PRODUCT_BRAND, colors: { select: { color: { select: COLOR_FIELDS } } } },
         orderBy: { code: "asc" },
       });
-      const ids = products.map((p) => p.id);
+      const ids = everyProduct.map((p) => p.id);
       // Several locations (client C): a quantity column per location, and a value
       // line per location under the total. One location = the sheet as before.
       const locations = await listLocations();
@@ -61,6 +54,14 @@ export async function GET(
         getColorStockMap(ids),
         multi ? getLocationStockMap(ids) : Promise.resolve(new Map<string, number>()),
       ]);
+      // Stock by product, then by color id ("" = no color), only where there is some.
+      const byColor = new Map<string, Map<string, number>>();
+      for (const [key, qty] of colorStock) {
+        if (qty === 0) continue;
+        const [productId, colorId] = key.split("|");
+        byColor.set(productId, (byColor.get(productId) ?? new Map()).set(colorId, qty));
+      }
+      const products = everyProduct.filter((p) => p.active || byColor.has(p.id));
       // Separate columns (not productLabel) so the owner can sort/filter in Excel.
       const header = [
         "Code", "Product", "Category", "Brand", "Model", "Color", "Size", "Variant", "Specification",
@@ -77,17 +78,24 @@ export async function GET(
         const colors = colorsOf(p);
         const parts = colors.length
           ? colors.map((c) => ({ color: c.name, colorId: c.id as string | null, qty: colorStock.get(stockKey(p.id, c.id)) ?? 0 }))
-          : [{ color: "", colorId: null as string | null, qty: stock.get(p.id) ?? 0 }];
+          : [{ color: "", colorId: null as string | null, qty: colorStock.get(stockKey(p.id, null)) ?? 0 }];
+        // Stock the rows above miss: counted before the product had colors, or in a color
+        // it no longer has.
+        for (const [id, qty] of byColor.get(p.id) ?? []) {
+          if (parts.some((x) => (x.colorId ?? "") === id)) continue;
+          parts.push({ color: id ? "(removed color)" : "(no color)", colorId: id || null, qty });
+        }
+        // Valued whole, as the balance sheet does, so the two totals are the same to the paisa.
+        totalValue += lineAmount(stock.get(p.id) ?? 0, p.latestCostPaisa);
         for (const part of parts) {
           const value = lineAmount(part.qty, p.latestCostPaisa);
-          totalValue += value;
           const perLoc = locations.map((l) => locStock.get(locStockKey(p.id, part.colorId, l.id)) ?? 0);
           if (multi) {
             locations.forEach((l, i) => valueAt.set(l.id, (valueAt.get(l.id) ?? 0) + lineAmount(perLoc[i], p.latestCostPaisa)));
           }
           rows.push([
             p.code,
-            p.name,
+            p.active ? p.name : `${p.name} (hidden)`,
             p.category?.name ?? "",
             p.brand?.name ?? "",
             p.model ?? "",

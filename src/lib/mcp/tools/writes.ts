@@ -7,8 +7,8 @@ import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { closedPeriodError } from "@/lib/period";
 import { isKnownHead, PERSONAL_HEAD } from "@/lib/expense-heads";
 import { MissingMoneyAccountError, pickMoneyAccountId } from "@/lib/money-accounts";
-import { docTotal, getCustomerBalance, paymentCounts, sumPaid } from "@/lib/receivables";
-import { overpaymentWarning } from "@/lib/customer-payments";
+import { getCustomerBalance } from "@/lib/receivables";
+import { billLinksError, customerNameError, overpaymentWarning, sameChequeError } from "@/lib/customer-payments";
 import { getSupplierBalance } from "@/lib/suppliers";
 import { dateInputValue } from "@/lib/dates";
 import { createExpense } from "@/app/(app)/expenses/actions";
@@ -179,7 +179,6 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
-              const beforeAt = new Date();
               const fd = new FormData();
               if (!personal) fd.set("category", category);
               fd.set("amountRs", String(args.amountRs));
@@ -195,19 +194,7 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
               if (!res.ok) {
                 throw new McpToolError(res.error ?? "Could not record expense.");
               }
-              markCommitted();
-              const createdExp = await prisma.expense
-                .findFirst({
-                  where: {
-                    amountPaisa,
-                    category: personal ? PERSONAL_HEAD : category,
-                    createdAt: { gte: new Date(beforeAt.getTime() - 2000) },
-                  },
-                  orderBy: { createdAt: "desc" },
-                  select: { id: true },
-                })
-                .catch(() => null);
-              if (createdExp) markCommitted({ entityType: "Expense", entityId: createdExp.id });
+              markCommitted(res.id ? { entityType: "Expense", entityId: res.id } : undefined);
 
               await audit(
                 { id: actor.id, username: actor.username },
@@ -292,6 +279,15 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
           if (args.method === "CHEQUE" && (!args.chequeNumber || !args.chequeBank)) {
             throw new McpToolError("chequeNumber and chequeBank are required when method is CHEQUE.");
           }
+          if (args.method === "CHEQUE") {
+            const twin = await sameChequeError({
+              number: args.chequeNumber,
+              bank: args.chequeBank,
+              amountPaisa,
+              direction: "RECEIVED",
+            });
+            if (twin) throw new McpToolError(twin);
+          }
           if (args.method === "CHEQUE" && args.accountId) {
             throw new McpToolError("Do not pass accountId for a CHEQUE payment; cheques enter an account when cleared.");
           }
@@ -320,46 +316,10 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
             );
           }
 
-          const resolvedAllocations: { invoiceId: string; billNumber: number; amount: ReturnType<typeof money> }[] = [];
-          if (allocations.length > 0) {
-            const bills = await prisma.invoice.findMany({
-              where: { id: { in: allocations.map((a) => a.invoiceId) } },
-              select: {
-                id: true,
-                number: true,
-                discountPaisa: true,
-                customerId: true,
-                status: true,
-                items: { select: { qtyMilli: true, ratePaisa: true, isSample: true } },
-                payments: { select: { amountPaisa: true, cheque: { select: { status: true } } } },
-                allocations: {
-                  select: {
-                    amountPaisa: true,
-                    payment: { select: { amountPaisa: true, reversedAt: true, cheque: { select: { status: true } } } },
-                  },
-                },
-              },
-            });
-            const byId = new Map(bills.map((b) => [b.id, b]));
-            for (const a of allocations) {
-              const b = byId.get(a.invoiceId);
-              if (!b || b.customerId !== customer.id) {
-                throw new McpToolError(`Invoice "${a.invoiceId}" does not belong to ${customer.name}.`);
-              }
-              if (b.status !== "ACTIVE") {
-                throw new McpToolError(`Bill #${b.number} is not an active bill.`);
-              }
-              const owing =
-                docTotal(b) -
-                sumPaid(b.payments) -
-                b.allocations.filter((x) => paymentCounts(x.payment)).reduce((s, x) => s + x.amountPaisa, 0);
-              const allocPaisa = rupeesToPaisa(a.amountRs);
-              if (allocPaisa > owing) {
-                throw new McpToolError(`Bill #${b.number} only owes ${formatPKR(Math.max(0, owing))}.`);
-              }
-              resolvedAllocations.push({ invoiceId: b.id, billNumber: b.number, amount: money(allocPaisa) });
-            }
-          }
+          const links = allocations.map((a) => ({ invoiceId: a.invoiceId, amountPaisa: rupeesToPaisa(a.amountRs) }));
+          const { error: linkError, billNos } = await billLinksError(prisma, customer.id, links);
+          if (linkError) throw new McpToolError(linkError);
+          const resolvedAllocations = links.map((l, i) => ({ invoiceId: l.invoiceId, billNumber: billNos[i], amount: money(l.amountPaisa) }));
 
           const balanceBefore = await getCustomerBalance(customer.id);
           const overpay = overpaymentWarning(customer.name, balanceBefore, amountPaisa);
@@ -428,7 +388,6 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
-              const beforeAt = new Date();
               const fd = new FormData();
               fd.set("customerId", customer.id);
               fd.set("amountRs", String(args.amountRs));
@@ -451,20 +410,7 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
                 }
                 throw new McpToolError(res.error ?? "Could not record customer payment.");
               }
-              markCommitted();
-              const createdPay = await prisma.payment
-                .findFirst({
-                  where: {
-                    customerId: customer.id,
-                    amountPaisa,
-                    method: args.method,
-                    date: { gte: new Date(beforeAt.getTime() - 2000) },
-                  },
-                  orderBy: { date: "desc" },
-                  select: { id: true },
-                })
-                .catch(() => null);
-              if (createdPay) markCommitted({ entityType: "Payment", entityId: createdPay.id });
+              markCommitted(res.id ? { entityType: "Payment", entityId: res.id } : undefined);
 
               let balanceAfter = balanceBefore - amountPaisa;
               try {
@@ -577,7 +523,8 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
                 supplierId: true,
                 status: true,
                 ledgerEntries: { where: { direction: "CHARGE" }, select: { amountPaisa: true } },
-                supplierPaid: { select: { amountPaisa: true } },
+                // Only what this supplier was paid, as the save counts it.
+                supplierPaid: { where: { entry: { supplierId: supplier.id } }, select: { amountPaisa: true } },
               },
             });
             const byId = new Map(purchases.map((p) => [p.id, p]));
@@ -662,7 +609,6 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
-              const beforeAt = new Date();
               const fd = new FormData();
               fd.set("supplierId", supplier.id);
               fd.set("amountRs", String(args.amountRs));
@@ -677,20 +623,7 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
               if (!res.ok) {
                 throw new McpToolError(res.error ?? "Could not record supplier payment.");
               }
-              markCommitted();
-              const createdEntry = await prisma.supplierLedgerEntry
-                .findFirst({
-                  where: {
-                    supplierId: supplier.id,
-                    direction: "PAYMENT",
-                    amountPaisa,
-                    date: { gte: new Date(beforeAt.getTime() - 2000) },
-                  },
-                  orderBy: { date: "desc" },
-                  select: { id: true },
-                })
-                .catch(() => null);
-              if (createdEntry) markCommitted({ entityType: "SupplierLedgerEntry", entityId: createdEntry.id });
+              markCommitted(res.id ? { entityType: "SupplierLedgerEntry", entityId: res.id } : undefined);
 
               let payableAfter = payableBefore - amountPaisa;
               try {
@@ -728,7 +661,7 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
       {
         title: "Record a pending cheque (received or issued)",
         description:
-          "Two-step guided entry: ALWAYS call with mode='preview' first, show the cheque number, bank, date, direction, amount, and party to the user, and only call with mode='commit' + a unique idempotencyKey after confirmation. Uses the app's own createCheque Server Action.",
+          "Two-step guided entry: ALWAYS call with mode='preview' first, show the cheque number, bank, date, direction, amount, and party to the user, and only call with mode='commit' + a unique idempotencyKey after confirmation. Uses the app's own createCheque Server Action. NOT for a cheque received from a customer: use record_customer_payment with method CHEQUE, so it comes off what they owe.",
         inputSchema: z.strictObject({
           mode: z.enum(["preview", "commit"]),
           idempotencyKey: idempotencyKeySchema.optional(),
@@ -758,6 +691,10 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
           }
 
           const amountPaisa = rupeesToPaisa(args.amountRs);
+          const refused =
+            (await sameChequeError({ number: args.number, bank: args.bank, amountPaisa, direction: args.direction })) ??
+            (args.direction === "RECEIVED" ? await customerNameError(args.partyName) : null);
+          if (refused) throw new McpToolError(`${refused}${args.direction === "RECEIVED" ? " (use record_customer_payment with method CHEQUE)" : ""}`);
           const chequeDateStr = args.chequeDate ?? dateInputValue(new Date());
           const summary = {
             number: args.number,
@@ -802,7 +739,6 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
-              const beforeAt = new Date();
               const fd = new FormData();
               fd.set("number", args.number);
               fd.set("bank", args.bank);
@@ -810,25 +746,15 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
               if (args.chequeDate) fd.set("chequeDate", args.chequeDate);
               fd.set("direction", args.direction);
               if (args.partyName) fd.set("partyName", args.partyName);
+              // A customer's cheque goes through record_customer_payment; the
+              // action refuses a party name that is one of the customers.
+              if (args.direction === "RECEIVED") fd.set("from", "OTHER");
 
               const res = await runWithMcpActor(actor, () => createCheque(fd));
               if (!res.ok) {
                 throw new McpToolError(res.error ?? "Could not record cheque.");
               }
-              markCommitted();
-              const createdChq = await prisma.cheque
-                .findFirst({
-                  where: {
-                    number: args.number,
-                    bank: args.bank,
-                    amountPaisa,
-                    createdAt: { gte: new Date(beforeAt.getTime() - 2000) },
-                  },
-                  orderBy: { createdAt: "desc" },
-                  select: { id: true },
-                })
-                .catch(() => null);
-              if (createdChq) markCommitted({ entityType: "Cheque", entityId: createdChq.id });
+              markCommitted(res.id ? { entityType: "Cheque", entityId: res.id } : undefined);
 
               await audit(
                 { id: actor.id, username: actor.username },

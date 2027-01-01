@@ -850,8 +850,9 @@ try {
       }
 
       // 5b. Stock summary total valuation parity
-      const activeProds = await prisma.product.findMany({ where: { active: true }, select: { id: true, latestCostPaisa: true } });
-      const uiVal = activeProds.reduce((s, p) => s + lineAmount(uiStock.get(p.id) ?? 0, p.latestCostPaisa), 0);
+      // Every product: a hidden one that still holds stock counts, as on the Reports page.
+      const everyProd = await prisma.product.findMany({ select: { id: true, latestCostPaisa: true } });
+      const uiVal = everyProd.reduce((s, p) => s + lineAmount(uiStock.get(p.id) ?? 0, p.latestCostPaisa), 0);
       const mcpStockSum = repliesByTool.get("get_stock_summary")!.parsed as { totalValuation: { paisa: number } };
       assert(mcpStockSum.totalValuation.paisa === uiVal, `Stock summary valuation parity (${mcpStockSum.totalValuation.paisa} === ${uiVal})`);
 
@@ -1323,7 +1324,7 @@ try {
         amountRs: 2500,
         chequeDate: "2026-12-25",
         direction: "RECEIVED",
-        partyName: sampleCustomer.name,
+        partyName: `Not a customer ${runId}`, // a customer's cheque is refused: it is their payment
       };
       const chq1 = await callTool(ownerWriteTok.accessToken, "record_cheque", chqArgs);
       assert(!chq1.isError && (chq1.parsed as { idempotentReplay?: boolean })?.idempotentReplay === false, "record_cheque commit succeeds", chq1.rawText);

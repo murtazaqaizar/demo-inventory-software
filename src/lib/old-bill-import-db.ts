@@ -2,8 +2,11 @@
 // The rules live in old-bill-import.ts; this loads what they compare against,
 // writes a plan all or nothing, and undoes an import.
 
-import type { Prisma } from "@/generated/prisma/client";
+import { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
+import { SaveRefused } from "@/lib/action-errors";
+import { formatPKR } from "@/lib/money";
+import { oldBillsMoneyWarning } from "@/lib/old-bill-money";
 import { TX_OPTIONS } from "@/lib/tx";
 import { PRODUCT_INCLUDE } from "@/lib/products";
 import { productLabel } from "@/lib/product-label";
@@ -19,7 +22,7 @@ type Db = Prisma.TransactionClient | typeof prisma;
 export async function loadBillCatalog(db: Db = prisma): Promise<BillCatalog> {
   const [units, customers, products, oldBills] = await Promise.all([
     db.unit.findMany({ select: { id: true, name: true, short: true, decimals: true } }),
-    db.customer.findMany({ select: { id: true, name: true, phone: true } }),
+    db.customer.findMany({ select: { id: true, name: true, phone: true, isCashCustomer: true } }),
     // Inactive products too: an old bill may well name something no longer sold.
     db.product.findMany({ include: PRODUCT_INCLUDE }),
     db.invoice.findMany({
@@ -68,15 +71,43 @@ export type BillImportResult = {
  * Write a plan that passed planBillImport, all or nothing. A fixed number of
  * statements whatever the size (bills, lines, payments each in 500-row chunks):
  * one INSERT per bill would take minutes on hosted Postgres.
+ *
+ * `oldMoney`: nothing was written, because an opening balance may already hold
+ * what these bills were paid. Ask, then call again with `confirmOldMoney`.
  */
 export async function applyBillImport(
   plan: BillImportPlan,
-  meta: { fileName: string; userId: string; username: string }
-): Promise<BillImportResult> {
+  meta: { fileName: string; userId: string; username: string; confirmOldMoney: boolean }
+): Promise<BillImportResult | { oldMoney: string }> {
   if (!plan.canImport) throw new Error("applyBillImport called with a plan that can't be imported");
   return prisma.$transaction(
     async (tx) => {
       const low = (s: string) => s.toLowerCase();
+
+      // 0. One import at a time. The plan was made before this transaction, so look
+      // again for what someone else may have entered since.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('old-bill-import'))`;
+      const names = plan.bills.flatMap((b) => ("create" in b.customer ? [low(b.customer.create)] : []));
+      const [since] = await tx.$queryRaw<{ found: boolean }[]>`
+        SELECT EXISTS (
+          SELECT 1 FROM "Invoice"
+          WHERE "isOld" AND "status" <> 'VOIDED' AND LOWER(TRIM("oldBillNo")) = ANY(${plan.bills.map((b) => low(b.oldBillNo))})
+        ) OR EXISTS (
+          SELECT 1 FROM "Customer" WHERE LOWER(REGEXP_REPLACE(TRIM("name"), '\\s+', ' ', 'g')) = ANY(${names})
+        ) AS "found"
+      `;
+      if (since.found) {
+        throw new SaveRefused("Someone else just entered some of these bills or customers. Nothing was saved. Upload the file again to see what is left.");
+      }
+
+      const paid = plan.bills.filter((b) => b.paidPaisa > 0 && b.method);
+      if (!meta.confirmOldMoney) {
+        const oldMoney = await oldBillsMoneyWarning(
+          paid.map((b) => ({ date: dateFromInput(b.date) ?? new Date(), payments: [{ method: b.method!, amountPaisa: b.paidPaisa }] })),
+          tx
+        );
+        if (oldMoney) return { oldMoney };
+      }
 
       // 1. New customers, one INSERT.
       const toCreate = new Map<string, { name: string; phone: string | null }>();
@@ -153,10 +184,15 @@ export async function applyBillImport(
       for (const part of chunks(items)) await tx.invoiceItem.createMany({ data: part });
 
       // 5. What was paid: a cash / bank row on the bill's date, and the payment row.
-      const paid = plan.bills.filter((b) => b.paidPaisa > 0 && b.method);
       const movementIds: string[] = [];
       if (paid.length) {
-        const accounts = await tx.moneyAccount.findMany({ where: { kind: { in: ["CASH", "BANK"] } }, select: { id: true, kind: true } });
+        // The main account of each kind is the oldest, as everywhere else. It is kept on
+        // the payment too, so a later edit or void takes the money out of the same one.
+        const accounts = await tx.moneyAccount.findMany({
+          where: { kind: { in: ["CASH", "BANK"] } },
+          orderBy: { createdAt: "asc" },
+          select: { id: true, kind: true },
+        });
         const accountFor = (method: "CASH" | "ONLINE") => {
           const a = accounts.find((x) => x.kind === (method === "CASH" ? "CASH" : "BANK"));
           if (!a) throw new Error(`No ${method === "CASH" ? "cash" : "bank"} account to record the payments in.`);
@@ -175,7 +211,7 @@ export async function applyBillImport(
           });
           movementIds.push(...rows.map((r) => r.id));
           await tx.invoicePayment.createMany({
-            data: part.map((b) => ({ invoiceId: inv(b).id, method: b.method!, amountPaisa: b.paidPaisa })),
+            data: part.map((b) => ({ invoiceId: inv(b).id, method: b.method!, amountPaisa: b.paidPaisa, accountId: accountFor(b.method!) })),
           });
         }
         await tx.billImport.update({ where: { id: record.id }, data: { movementIds } });
@@ -200,7 +236,8 @@ export async function applyBillImport(
 
 export type BillUndoBlocker = { code: string; reasons: string[] };
 export type BillUndoCheck =
-  | { ok: true; bills: number; customers: number; fileName: string; username: string }
+  // `laterPaid`: received against these bills since; it stays with the customers.
+  | { ok: true; bills: number; customers: number; laterPaid: string | null; fileName: string; username: string }
   | { ok: false; error: string; blockers?: BillUndoBlocker[] };
 
 /**
@@ -248,7 +285,15 @@ export async function checkBillUndo(importId: string, db: Db = prisma): Promise<
       blockers,
     };
   }
-  return { ok: true, bills: bills.length, customers: record.customerIds.length, fileName: record.fileName, username: record.username };
+  const later = await db.paymentAllocation.aggregate({
+    where: {
+      invoice: { importId },
+      payment: { reversedAt: null, OR: [{ chequeId: null }, { cheque: { status: { not: "BOUNCED" } } }] },
+    },
+    _sum: { amountPaisa: true },
+  });
+  const laterPaid = later._sum.amountPaisa ? formatPKR(later._sum.amountPaisa) : null;
+  return { ok: true, bills: bills.length, customers: record.customerIds.length, laterPaid, fileName: record.fileName, username: record.username };
 }
 
 export type BillUndoResult = { bills: number; customers: number; customersKept: number; fileName: string };

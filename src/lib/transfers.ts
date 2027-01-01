@@ -58,7 +58,9 @@ export async function createTransfer(input: TransferInput, username: string): Pr
   for (const l of lines) {
     const p = byId.get(l.productId);
     if (!p) return { ok: false, error: "One of the products no longer exists. Refresh the page." };
-    const ce = lineColorError(productLabel(p), colorsOf(p).map((c) => c.id), l.colorId);
+    // Stock can be in no color on a product that has colors (a bill from before it
+    // had them was voided). It may move: the stock check below finds it, or asks for a color.
+    const ce = l.colorId ? lineColorError(productLabel(p), colorsOf(p).map((c) => c.id), l.colorId) : null;
     if (ce) return { ok: false, error: ce };
     const qe = qtyError(l.milli, unitOf(p));
     if (qe) return { ok: false, error: `${productLabel(p)}: ${qe}` };
@@ -81,6 +83,7 @@ export async function createTransfer(input: TransferInput, username: string): Pr
     for (const l of lines) {
       const p = byId.get(l.productId)!;
       const there = haveMap.get(stockKey(l.productId, l.colorId)) ?? 0;
+      if (!l.colorId && there <= 0 && colorsOf(p).length) return { ok: false, error: `${productLabel(p)}: pick a color.` };
       if (there < l.milli) {
         const colorName = colorsOf(p).find((c) => c.id === l.colorId)?.name;
         return {

@@ -211,7 +211,8 @@ export async function getCustomerBalance(customerId: string): Promise<number> {
   return (await getCustomerBalances([customerId])).get(customerId) ?? 0;
 }
 
-// Total owed across every active credit customer, as one scalar from Postgres —
+// Total owed across every credit customer (a hidden one still owes, and "Who owes
+// me" lists them), as one scalar from Postgres —
 // so the customers list doesn't have to load every customer just to print a footer.
 //
 // Only customers who OWE count. A customer in advance (paid more than billed) is
@@ -252,7 +253,7 @@ export async function getTotalReceivable(): Promise<number> {
         ), 0)
     )) AS "total"
     FROM "Customer" c
-    WHERE c."isCashCustomer" = false AND c."active" = true
+    WHERE c."isCashCustomer" = false
   `;
   return num(rows[0]?.total);
 }
@@ -318,7 +319,8 @@ async function getLinkedByInvoice(customerIds?: string[]): Promise<Map<string, n
     SELECT a."invoiceId", SUM(a."amountPaisa") AS "linked"
     FROM "PaymentAllocation" a
     JOIN "Invoice" i ON i."id" = a."invoiceId"
-    JOIN "Payment" p ON p."id" = a."paymentId"
+    -- A bill moved to another customer is not settled by the old one's payment.
+    JOIN "Payment" p ON p."id" = a."paymentId" AND p."customerId" = i."customerId"
     LEFT JOIN "Cheque" chq ON chq."id" = p."chequeId"
     WHERE i."status" = 'ACTIVE' AND p."reversedAt" IS NULL
       AND chq."status" IS DISTINCT FROM 'BOUNCED' ${scope}
@@ -471,10 +473,32 @@ export type CustomerOutstanding = {
   totalPaisa: number;
 };
 
+/**
+ * Days since a bill, counted in the shop's calendar days: a bill from last night
+ * is 1 day old in the morning. The server runs on the shop's time (instrumentation.ts).
+ */
+export function billAgeDays(date: Date, asOf: Date = new Date()): number {
+  const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  return Math.max(0, Math.round((day(asOf) - day(date)) / 86_400_000));
+}
+
 export async function getOutstandingBills(asOf: Date = new Date()): Promise<CustomerOutstanding[]> {
+  return outstandingOf(false, asOf);
+}
+
+/**
+ * Walk-in bills that still owe, e.g. after the cheque paid on one bounced. They
+ * are on the balance sheet but belong to no named customer, so "Who owes me"
+ * shows them apart. Null when there are none.
+ */
+export async function getWalkInOutstanding(asOf: Date = new Date()): Promise<CustomerOutstanding | null> {
+  return (await outstandingOf(true, asOf))[0] ?? null;
+}
+
+async function outstandingOf(isCashCustomer: boolean, asOf: Date): Promise<CustomerOutstanding[]> {
   const [customers, openInvoices, payments, creditNotes, linked] = await Promise.all([
     prisma.customer.findMany({
-      where: { isCashCustomer: false },
+      where: { isCashCustomer },
       select: { id: true, name: true, phone: true, openingBalancePaisa: true, creditLimitPaisa: true },
     }),
     // One row per *still-unpaid* bill, already netted off in Postgres. Bills that
@@ -491,7 +515,7 @@ export async function getOutstandingBills(asOf: Date = new Date()): Promise<Cust
                COALESCE(t."total", 0) - i."discountPaisa" AS "total",
                COALESCE(t."total", 0) - i."discountPaisa" - COALESCE(p."paid", 0) AS "outstanding"
         FROM "Invoice" i
-        JOIN "Customer" c ON c."id" = i."customerId" AND c."isCashCustomer" = false
+        JOIN "Customer" c ON c."id" = i."customerId" AND c."isCashCustomer" = ${isCashCustomer}
         LEFT JOIN (
           SELECT it."invoiceId",
                  SUM(CASE WHEN it."isSample" THEN 0 ELSE ROUND(it."qtyMilli"::numeric * it."ratePaisa" / 1000) END) AS "total"
@@ -557,7 +581,7 @@ export async function getOutstandingBills(asOf: Date = new Date()): Promise<Cust
         date: inv.date,
         totalPaisa: num(inv.total),
         balancePaisa,
-        days: Math.max(0, Math.floor((asOf.getTime() - inv.date.getTime()) / 86_400_000)),
+        days: billAgeDays(inv.date, asOf),
       });
     }
 

@@ -45,15 +45,17 @@ const row = (o: WebsiteOrderData) => ({
 export async function saveOrders(orders: WebsiteOrderData[]): Promise<number> {
   if (!orders.length) return 0;
   const have = new Map(
-    (await prisma.websiteOrder.findMany({ where: { ref: { in: orders.map((o) => o.ref) } }, select: { ref: true, websiteUpdatedAt: true, customerPhone: true } })).map((o) => [o.ref, o])
+    (await prisma.websiteOrder.findMany({ where: { ref: { in: orders.map((o) => o.ref) } }, select: { ref: true, websiteUpdatedAt: true, customerPhone: true, discountPaisa: true, paidPaisa: true, refundedPaisa: true, courier: true, tracking: true } })).map((o) => [o.ref, o])
   );
   const added = await prisma.websiteOrder.createMany({ data: orders.filter((o) => !have.has(o.ref)).map(row), skipDuplicates: true });
   const changed = orders.filter((o) => {
     const mine = have.get(o.ref);
     if (!mine) return false;
     const age = Date.parse(o.updatedAt) - mine.websiteUpdatedAt.getTime();
-    // The same order with another phone: a new key now hides or shows customer details.
-    return age > 0 || (age === 0 && o.customerPhone !== mine.customerPhone);
+    // The same order, but telling us something else: a new key now hides or shows customer
+    // details, or the website was updated and now sends what it used to leave out.
+    const differs = (["customerPhone", "discountPaisa", "paidPaisa", "refundedPaisa", "courier", "tracking"] as const).some((k) => o[k] !== mine[k]);
+    return age > 0 || (age === 0 && differs);
   });
   // Staff decisions (closed, accepted, notes) are not in `row`, so they stay.
   await prisma.$transaction(changed.map((o) => prisma.websiteOrder.update({ where: { ref: o.ref }, data: row(o) })));

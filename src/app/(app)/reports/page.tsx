@@ -41,13 +41,16 @@ export default async function ReportsPage({
   const entriesHref = `/reports/stock-entries${period.mode === "year" ? `?year=${period.label}` : sp.month ? `?month=${encodeURIComponent(sp.month)}` : ""}`;
 
   // Stock reports (feature 29) + stock valuation (improvement 9)
-  const products = await prisma.product.findMany({
-    where: { active: true },
+  const everyProduct = await prisma.product.findMany({
     include: { ...PRODUCT_UNIT, ...PRODUCT_BRAND },
     orderBy: { code: "asc" },
   });
-  const stock = await getStockMap(products.map((p) => p.id));
-  const lowStock = products.filter((p) => (stock.get(p.id) ?? 0) <= p.minStockMilli);
+  const stock = await getStockMap(everyProduct.map((p) => p.id));
+  // Hidden products too, when they still hold stock: the shop owns it, and the
+  // balance sheet counts it.
+  const products = everyProduct.filter((p) => p.active || (stock.get(p.id) ?? 0) !== 0);
+  const hidden = products.filter((p) => !p.active);
+  const lowStock = products.filter((p) => p.active && (stock.get(p.id) ?? 0) <= p.minStockMilli);
   const stockValuePaisa = products.reduce(
     (s, p) => s + lineAmount(stock.get(p.id) ?? 0, p.latestCostPaisa),
     0
@@ -194,7 +197,7 @@ export default async function ReportsPage({
           <div className="mb-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-3">
             <div>
               <p className="text-ink-muted">Active products</p>
-              <p className="text-[22px] font-semibold text-ink">{products.length}</p>
+              <p className="text-[22px] font-semibold text-ink">{products.length - hidden.length}</p>
             </div>
             <div>
               <p className="text-ink-muted">Low-stock items</p>
@@ -204,6 +207,11 @@ export default async function ReportsPage({
               <p className="text-ink-muted">Stock value</p>
               <p className="text-[22px] font-semibold text-ink">{formatPKR(stockValuePaisa)}</p>
               <p className="text-xs text-ink-muted">{totalQty} at average cost</p>
+              {hidden.length > 0 && (
+                <p className="text-xs text-ink-muted">
+                  Includes stock left on {hidden.length} deleted {hidden.length === 1 ? "product" : "products"}: {hidden.map((p) => `${p.code} ${productLabel(p)}`).join(", ")}
+                </p>
+              )}
             </div>
           </div>
           {perLocation.length > 0 && (

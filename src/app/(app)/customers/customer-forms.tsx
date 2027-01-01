@@ -1,18 +1,16 @@
 "use client";
 
-import { useActionState, useState } from "react";
-import { createCustomer, recordCustomerPayment, restoreCustomer, reverseCustomerPayment, type ActionResult } from "./actions";
+import { useState } from "react";
+import { createCustomer, recordCustomerPayment, restoreCustomer, reverseCustomerPayment } from "./actions";
 import { Button, Panel, Input, Label, Select, numInputClass } from "@/components/ui";
+import { useSaveForm } from "@/lib/use-save-form";
 
 export function AddCustomer({ canSetOpening }: { canSetOpening: boolean }) {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => createCustomer(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(createCustomer);
   return (
     <Panel pad>
       <h2 className="mb-3 font-semibold text-ink">Add customer</h2>
-      <form action={formAction} className="grid grid-cols-1 gap-3 sm:grid-cols-5 sm:items-end">
+      <form {...form} className="grid grid-cols-1 gap-3 sm:grid-cols-5 sm:items-end">
         <div>
           <Label htmlFor="c-name">Name</Label>
           <Input id="c-name" name="name" required placeholder="Customer name" />
@@ -46,12 +44,10 @@ export function AddCustomer({ canSetOpening }: { canSetOpening: boolean }) {
 
 export function CustomerPayment({ customerId }: { customerId: string }) {
   const [method, setMethod] = useState("CASH");
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => recordCustomerPayment(fd),
-    { ok: false }
-  );
+  const [state, form, pending, setState] = useSaveForm(recordCustomerPayment, { onSaved: () => setMethod("CASH") });
   return (
-    <form action={formAction} className="flex flex-wrap items-center gap-1">
+    // The "more than they owe" answer is for the amount it was asked about.
+    <form {...form} onChange={() => state.overpay && setState({ ok: false })} className="flex flex-wrap items-center gap-1">
       <input type="hidden" name="customerId" value={customerId} />
       {/* The server warned that this is more than they owe; sending again confirms it. */}
       {state.overpay && <input type="hidden" name="confirmOverpay" value="1" />}
@@ -89,10 +85,7 @@ export function CustomerPayment({ customerId }: { customerId: string }) {
 // a second click before doing it, since the customer will owe the money again.
 export function ReversePayment({ paymentId, label }: { paymentId: string; label: string }) {
   const [sure, setSure] = useState(false);
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => reverseCustomerPayment(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(reverseCustomerPayment);
   if (!sure) {
     return (
       <button type="button" onClick={() => setSure(true)} className="no-print text-xs text-bad underline">
@@ -101,7 +94,7 @@ export function ReversePayment({ paymentId, label }: { paymentId: string; label:
     );
   }
   return (
-    <form action={formAction} className="no-print inline-flex flex-wrap items-center gap-1">
+    <form {...form} className="no-print inline-flex flex-wrap items-center gap-1">
       <input type="hidden" name="paymentId" value={paymentId} />
       <span className="text-xs text-ink-muted">Reverse {label}? The customer will owe it again.</span>
       <Input name="reason" placeholder="Reason (e.g. typed 900,000 for 90,000)" className="h-8 w-56 text-xs" required />
@@ -117,12 +110,9 @@ export function ReversePayment({ paymentId, label }: { paymentId: string; label:
 }
 
 export function RestoreCustomer({ customerId }: { customerId: string }) {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => restoreCustomer(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(restoreCustomer);
   return (
-    <form action={formAction}>
+    <form {...form}>
       <input type="hidden" name="customerId" value={customerId} />
       <Button type="submit" variant="secondary" disabled={pending} className="px-3 py-1.5">
         {pending ? "…" : "Restore"}

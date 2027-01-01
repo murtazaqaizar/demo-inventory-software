@@ -20,7 +20,8 @@ import { productLabel } from "@/lib/product-label";
 import { formatQtyUnit, lineAmount, PIECE, qtyError, toMilli, unitOf } from "@/lib/qty";
 import { allocateLandedCost } from "@/lib/purchasing";
 import { poLabel } from "@/lib/purchase-orders";
-import { returnBillError, returnQtyProblem } from "@/lib/returns";
+import { returnBillError, returnCreditError, returnQtyProblem, walkInCreditError } from "@/lib/returns";
+import { sameText } from "@/lib/same-text";
 import { getBusinessSettings } from "@/lib/settings";
 import { waLink } from "@/lib/whatsapp";
 import { createCustomer } from "@/app/(app)/customers/actions";
@@ -57,6 +58,10 @@ import {
   requireIdempotencyKey,
   WRITE_ANNOTATIONS,
 } from "@/lib/mcp/write-helpers";
+
+/** The name of a line's color, so two colors of one product don't look the same. */
+const colorNameOf = (p: Parameters<typeof colorsOf>[0], colorId?: string | null) =>
+  colorId ? colorsOf(p).find((c) => c.id === colorId)?.name : undefined;
 
 const saleLineInputSchema = z.strictObject({
   productId: idSchema.optional(),
@@ -129,7 +134,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           }
 
           const existing = await prisma.customer.findMany({
-            where: { name: { equals: args.name, mode: "insensitive" } },
+            where: { name: sameText(args.name) },
             select: { id: true, name: true, phone: true, active: true },
             take: 5,
           });
@@ -176,7 +181,6 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
-              const beforeAt = new Date();
               const fd = new FormData();
               fd.set("name", args.name);
               if (args.phone) fd.set("phone", args.phone);
@@ -185,15 +189,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
 
               const res = await runWithMcpActor(actor, () => createCustomer(fd));
               if (!res.ok) throw new McpToolError(res.error ?? "Could not create customer.");
-              markCommitted();
-              const createdCust = await prisma.customer
-                .findFirst({
-                  where: { name: args.name, createdAt: { gte: new Date(beforeAt.getTime() - 2000) } },
-                  orderBy: { createdAt: "desc" },
-                  select: { id: true },
-                })
-                .catch(() => null);
-              if (createdCust) markCommitted({ entityType: "Customer", entityId: createdCust.id });
+              markCommitted(res.id ? { entityType: "Customer", entityId: res.id } : undefined);
 
               await audit(
                 { id: actor.id, username: actor.username },
@@ -249,7 +245,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           }
 
           const existing = await prisma.supplier.findMany({
-            where: { name: { equals: args.name, mode: "insensitive" } },
+            where: { name: sameText(args.name) },
             select: { id: true, name: true },
             take: 5,
           });
@@ -294,7 +290,6 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
-              const beforeAt = new Date();
               const fd = new FormData();
               fd.set("name", args.name);
               if (args.phone) fd.set("phone", args.phone);
@@ -302,15 +297,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
 
               const res = await runWithMcpActor(actor, () => createSupplier(fd));
               if (!res.ok) throw new McpToolError(res.error ?? "Could not create supplier.");
-              markCommitted();
-              const createdSup = await prisma.supplier
-                .findFirst({
-                  where: { name: args.name, createdAt: { gte: new Date(beforeAt.getTime() - 2000) } },
-                  orderBy: { createdAt: "desc" },
-                  select: { id: true },
-                })
-                .catch(() => null);
-              if (createdSup) markCommitted({ entityType: "Supplier", entityId: createdSup.id });
+              markCommitted(res.id ? { entityType: "Supplier", entityId: res.id } : undefined);
 
               await audit(
                 { id: actor.id, username: actor.username },
@@ -399,15 +386,15 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           if (minErr) throw new McpToolError(`minStock: ${minErr}`);
 
           const cleanOpt = (v?: string) => (v && v.trim() ? v.trim() : null);
-          const sameText = (v: string | null) => (v ? { equals: v, mode: "insensitive" as const } : null);
+          const sameOrBlank = (v: string | null) => (v ? sameText(v) : null);
           const twin = await prisma.product.findFirst({
             where: {
               active: true,
               categoryId: category.id,
               brandId: brand?.id ?? null,
-              model: sameText(cleanOpt(args.model)),
-              size: sameText(cleanOpt(args.size)),
-              variant: sameText(cleanOpt(args.variant)),
+              model: sameOrBlank(cleanOpt(args.model)),
+              size: sameOrBlank(cleanOpt(args.size)),
+              variant: sameOrBlank(cleanOpt(args.variant)),
             },
             select: { code: true },
           });
@@ -472,7 +459,6 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
             key,
             payload: idempPayload,
             execute: async (markCommitted) => {
-              const beforeAt = new Date();
               const fd = new FormData();
               fd.set("categoryId", category.id);
               if (brand) fd.set("brandId", brand.id);
@@ -486,22 +472,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
 
               const res = await runWithMcpActor(actor, () => createProduct(fd));
               if (!res.ok) throw new McpToolError(res.error ?? "Could not create product.");
-              markCommitted();
-              const createdProd = await prisma.product
-                .findFirst({
-                  where: {
-                    categoryId: category.id,
-                    brandId: brand?.id ?? null,
-                    model: cleanOpt(args.model),
-                    size: cleanOpt(args.size),
-                    variant: cleanOpt(args.variant),
-                    createdAt: { gte: new Date(beforeAt.getTime() - 2000) },
-                  },
-                  orderBy: { createdAt: "desc" },
-                  select: { id: true },
-                })
-                .catch(() => null);
-              if (createdProd) markCommitted({ entityType: "Product", entityId: createdProd.id });
+              markCommitted(res.id ? { entityType: "Product", entityId: res.id } : undefined);
 
               await audit(
                 { id: actor.id, username: actor.username },
@@ -716,6 +687,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           confirmShortStock: z.boolean().default(false),
           shortStockReason: z.string().trim().max(200).optional(),
           confirmOverLimit: z.boolean().default(false),
+          confirmQuoteCustomer: z.boolean().default(false),
           items: z.array(saleLineInputSchema).min(1, "Add at least one line").max(100),
           payments: z.array(billPaymentInputSchema).max(10).default([]),
         }),
@@ -753,12 +725,16 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           });
           if (!location) throw new McpToolError("Stock location not found.");
 
+          let quoteWarning: string | null = null;
           if (args.quotationId) {
             const q = await prisma.quotation.findUnique({
               where: { id: args.quotationId },
-              select: { id: true, number: true, status: true },
+              select: { id: true, number: true, status: true, customerId: true, customer: { select: { name: true } } },
             });
             if (!q) throw new McpToolError("Quotation not found.");
+            if (q.customerId !== customer.id) {
+              quoteWarning = `Quotation Q-${q.number} was made for ${q.customer.name}, but this bill is for ${customer.name}.`;
+            }
             if (q.status !== "OPEN") throw new McpToolError(`Quotation Q-${q.number} is already ${q.status.toLowerCase()}.`);
           }
 
@@ -855,6 +831,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
 
           const below = belowCostNames(lines);
           const warnings: string[] = [];
+          if (quoteWarning) warnings.push(`${quoteWarning} Requires confirmQuoteCustomer: true on commit.`);
           if (shortWarnings.length > 0) {
             warnings.push(
               ...shortWarnings,
@@ -936,6 +913,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
               requiresConfirmBelowCost: below.length > 0,
               requiresConfirmShortStock: shortWarnings.length > 0,
               requiresConfirmOverLimit: Boolean(overLimitWarning),
+              requiresConfirmQuoteCustomer: Boolean(quoteWarning),
               warnings,
               summary,
               verificationUrl: buildPreviewUrl(origin, doc),
@@ -962,6 +940,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
                   confirmShortStock: args.confirmShortStock,
                   shortStockReason: args.shortStockReason,
                   confirmOverLimit: args.confirmOverLimit,
+                  confirmQuoteCustomer: args.confirmQuoteCustomer,
                   payments: args.payments,
                   items: args.items,
                   isOld: false,
@@ -981,6 +960,9 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
                 }
                 if (res.creditWarning) {
                   throw new McpToolError(`${res.creditWarning} Confirm with the user and retry with confirmOverLimit: true.`);
+                }
+                if (res.quoteWarning) {
+                  throw new McpToolError(`${res.quoteWarning} Confirm with the user and retry with confirmQuoteCustomer: true.`);
                 }
                 throw new McpToolError(res.error ?? "Could not create invoice.");
               }
@@ -1178,9 +1160,10 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
               const u = unitOf(p).short;
               return {
                 productId: c.productId,
-                label: productLabel(p),
+                label: productLabel(p, colorNameOf(p, c.colorId)),
                 qtyFormatted: formatQtyUnit(c.qtyMilli, u),
                 supplierUnitCost: money(c.supplierUnitCostPaisa),
+                lineTotal: money(c.lineValuePaisa),
                 landedUnitCost: money(c.landedUnitCostPaisa),
               };
             }),
@@ -1204,8 +1187,8 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
                 name: it.label,
                 qty: it.qtyFormatted,
                 rate: it.supplierUnitCost.formatted,
-                amount: it.landedUnitCost.formatted,
-                note: "Landed/unit",
+                amount: it.lineTotal.formatted,
+                note: extrasPaisa > 0 ? `landed ${it.landedUnitCost.formatted} each` : undefined,
               })),
               totals: [
                 { label: "Goods Value", value: summary.goodsValue.formatted },
@@ -1334,11 +1317,13 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           }
 
           const prodIds = [...new Set(args.lines.map((l) => l.productId).filter((x): x is string => Boolean(x)))];
+          const colorNames = new Map<string, string>();
           if (prodIds.length > 0) {
             const prods = await prisma.product.findMany({
               where: { id: { in: prodIds } },
-              select: { id: true, name: true, colors: { select: { colorId: true } } },
+              select: { id: true, name: true, colors: { select: { colorId: true, color: { select: { name: true } } } } },
             });
+            for (const p of prods) for (const c of p.colors) colorNames.set(c.colorId, c.color.name);
             const byId = new Map(prods.map((p) => [p.id, p]));
             for (const l of args.lines) {
               if (!l.productId) continue;
@@ -1359,6 +1344,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
             total: money(totalPaisa),
             lines: args.lines.map((l) => ({
               description: l.description,
+              color: (l.productId && l.colorId && colorNames.get(l.colorId)) || null,
               qtyFormatted: formatQtyUnit(toMilli(l.qty), l.unit),
               rate: money(rupeesToPaisa(l.rateRs)),
               lineTotal: money(lineAmount(toMilli(l.qty), rupeesToPaisa(l.rateRs))),
@@ -1382,6 +1368,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
                 qty: l.qtyFormatted,
                 rate: l.rate.formatted,
                 amount: l.lineTotal.formatted,
+                note: l.color ?? undefined,
               })),
               totals: [{ label: "Order Total", value: summary.total.formatted }],
               mode: "preview" as const,
@@ -1500,7 +1487,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
 
           const customer = await prisma.customer.findUnique({
             where: { id: args.customerId },
-            select: { id: true, name: true },
+            select: { id: true, name: true, isCashCustomer: true },
           });
           if (!customer) throw new McpToolError("Customer not found.");
 
@@ -1536,7 +1523,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
               const ce = lineColorError(productLabel(p), colorsOf(p).map((c) => c.id), it.colorId || null);
               if (ce) throw new McpToolError(ce);
               previewItems.push({
-                name: productLabel(p),
+                name: productLabel(p, colorNameOf(p, it.colorId)),
                 qtyFormatted: formatQtyUnit(qtyMilli, u.short),
                 rate: money(ratePaisa),
                 lineTotal: money(amt),
@@ -1555,6 +1542,8 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
             }
           }
 
+          const walkInError = walkInCreditError(customer.isCashCustomer, args.refundMethod, totalPaisa);
+          if (walkInError) throw new McpToolError(walkInError);
           if (args.refundMethod === "CASH_REFUND" && totalPaisa > 0) {
             assertInt4(totalPaisa, "Cash refund total");
           }
@@ -1567,6 +1556,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
               const p = it.productId ? byId.get(it.productId) : undefined;
               return {
                 productId: it.productId ?? null,
+                colorId: it.colorId ?? null,
                 description: it.description ?? null,
                 name: p ? productLabel(p) : (it.description ?? "Item"),
                 unit: p ? unitOf(p).short : ((it.unitId && customUnits.get(it.unitId)) || PIECE).short,
@@ -1575,6 +1565,8 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
             })
           );
           if (tooMany?.error) throw new McpToolError(tooMany.error);
+          const tooMuch = await returnCreditError(prisma, args.invoiceId, totalPaisa);
+          if (tooMuch) throw new McpToolError(tooMuch);
 
           let refundAccount: { id: string; name: string } | null = null;
           if (args.refundMethod === "CASH_REFUND" && totalPaisa > 0) {
@@ -1592,7 +1584,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           }
 
           const summary = {
-            customer,
+            customer: { id: customer.id, name: customer.name },
             invoiceId: args.invoiceId || null,
             location,
             refundMethod: args.refundMethod,
@@ -1758,11 +1750,12 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
             const qe = qtyError(qtyMilli, u);
             if (qe) throw new McpToolError(`${productLabel(p)}: ${qe}`);
             const colorId = it.colorId || null;
-            const ce = lineColorError(productLabel(p), colorsOf(p).map((c) => c.id), colorId);
-            if (ce) throw new McpToolError(ce);
-
             const lk = locStockKey(p.id, colorId, fromLoc.id);
             const avail = locStock.get(lk) ?? 0;
+            // Stock left in no color may be moved, as in createTransfer.
+            const ce = colorId || avail <= 0 ? lineColorError(productLabel(p), colorsOf(p).map((c) => c.id), colorId) : null;
+            if (ce) throw new McpToolError(ce);
+
             const cum = (reqByKey.get(lk) ?? 0) + qtyMilli;
             assertInt4(cum, `${productLabel(p)} transfer quantity`);
             reqByKey.set(lk, cum);
@@ -1772,7 +1765,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
               );
             }
             previewItems.push({
-              label: productLabel(p),
+              label: productLabel(p, colorNameOf(p, colorId)),
               qtyFormatted: formatQtyUnit(qtyMilli, u.short),
               availableAtSource: formatQtyUnit(avail, u.short),
             });

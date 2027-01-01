@@ -1,8 +1,9 @@
 "use client";
 
-import { useActionState, useState } from "react";
-import { recordMovement, type ActionResult } from "./actions";
+import { useState } from "react";
+import { recordMovement } from "./actions";
 import { Button, Input, Select } from "@/components/ui";
+import { useSaveForm } from "@/lib/use-save-form";
 import { qtyStep, unitShort, type Unit } from "@/lib/qty";
 import { SHOP_LOCATION_ID, type LocationRef } from "@/lib/locations";
 
@@ -23,6 +24,7 @@ export function StockAdjuster({
   unit,
   locations = [],
   defaultLocationId,
+  takeOutOnly = false,
 }: {
   productId: string;
   colorId?: string;
@@ -30,16 +32,15 @@ export function StockAdjuster({
   locations?: LocationRef[];
   /** Pre-picked location — the products page passes its location filter. */
   defaultLocationId?: string;
+  /** Stock left in no color, or in a removed color: it can only be brought to zero. */
+  takeOutOnly?: boolean;
 }) {
-  const [state, formAction, pending] = useActionState(
-    async (_prev: ActionResult, fd: FormData) => recordMovement(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(recordMovement);
   const [kind, setKind] = useState("");
 
   return (
     // The form empties itself after a save, so the hint has to go with it.
-    <form action={formAction} onReset={() => setKind("")}>
+    <form {...form} onReset={() => setKind("")}>
       <input type="hidden" name="productId" value={productId} />
       {colorId && <input type="hidden" name="colorId" value={colorId} />}
       <div className="flex items-center gap-1 max-sm:flex-wrap">
@@ -54,8 +55,8 @@ export function StockAdjuster({
           <option value="" disabled>
             Choose…
           </option>
-          <option value="ADD_STOCK">Add stock</option>
-          <option value="RETURN_IN">Return in</option>
+          {!takeOutOnly && <option value="ADD_STOCK">Add stock</option>}
+          {!takeOutOnly && <option value="RETURN_IN">Return in</option>}
           <option value="SAMPLE_OUT">Sample out</option>
           <option value="ADJUST">Adjust ±</option>
         </Select>

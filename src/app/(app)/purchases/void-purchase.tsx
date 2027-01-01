@@ -1,9 +1,10 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { voidPurchase, type ActionResult } from "./actions";
+import { voidPurchase } from "./actions";
 import { Input } from "@/components/ui";
+import { useSaveForm } from "@/lib/use-save-form";
 
 // Void with a reason (accounting P1: nothing is deleted — the purchase stays on
 // record as VOIDED and reversing entries cancel its stock and supplier charge).
@@ -20,10 +21,7 @@ export function VoidPurchase({
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => voidPurchase(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(voidPurchase);
 
   useEffect(() => {
     if (state.ok) router.refresh();
@@ -42,7 +40,7 @@ export function VoidPurchase({
   }
 
   return (
-    <form action={formAction} className="flex flex-wrap items-center gap-2">
+    <form {...form} className="flex flex-wrap items-center gap-2">
       <input type="hidden" name="purchaseId" value={purchaseId} />
       <Input name="reason" placeholder={`Reason for voiding #${number}`} className="w-56" required />
       <button

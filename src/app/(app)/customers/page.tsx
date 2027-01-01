@@ -49,7 +49,7 @@ export default async function CustomersPage({
   const [customers, total, hiddenCount, totalReceivable] = await Promise.all([
     prisma.customer.findMany({
       where,
-      orderBy: { name: "asc" },
+      orderBy: [{ name: "asc" }, { id: "asc" }], // two of the same name keep their place between pages
       skip: (page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
     }),
@@ -86,7 +86,7 @@ export default async function CustomersPage({
 
       {showHidden && (
         <p className="mb-4 max-w-[72ch] text-[15px] text-ink-muted">
-          These customers were hidden (they had bills). Their history is intact.
+          These customers were hidden (they had bills, payments or quotations). Their history is intact, and anything they owe is in the total.
           {canDelete && " Restore any of them below."}
         </p>
       )}

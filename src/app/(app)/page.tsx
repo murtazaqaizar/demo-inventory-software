@@ -36,6 +36,7 @@ export default async function DashboardPage() {
   // Each panel follows the page it comes from: staff see "Owed to you" only
   // if they may open Who owes me, Cash + Bank only with Cash & Bank, and so on.
   const seeBills = can(user.access, "billing");
+  const seeSales = seeBills || can(user.access, "reports"); // same rule as the AI summary
   const seeAging = can(user.access, "aging");
   const seeCash = can(user.access, "cashBank");
   const seeCheques = can(user.access, "cheques");
@@ -61,7 +62,7 @@ export default async function DashboardPage() {
   ] = await Promise.all([
     prisma.product.count({ where: { active: true } }),
     prisma.customer.count({ where: { isCashCustomer: false } }),
-    getSalesTotals({ startToday, startMonth, startLastMonth, endLastMonth }),
+    seeSales ? getSalesTotals({ startToday, startMonth, startLastMonth, endLastMonth }) : Promise.resolve({ today: 0, month: 0, lastMonth: 0 }),
     getLowStock(),
     prisma.cheque.findMany({
       where: { status: "PENDING", chequeDate: { lte: weekAhead } },
@@ -232,21 +233,25 @@ export default async function DashboardPage() {
 
         {/* ── Metrics live in the rail — context, not the primary path ──── */}
         <Rail>
-          <RailBlock title="This month">
-            <RailStat
-              label="Sales today"
-              value={formatPKR(sales.today)}
-            />
-            <RailStat
-              label="Sales this month"
-              value={formatPKR(monthSales)}
-              note={
-                delta === null
-                  ? "no sales last month to compare"
-                  : `${delta >= 0 ? "▲" : "▼"} ${Math.abs(delta)}% vs last month (${formatPKR(lastMonthSales)})`
-              }
-              tone={delta === null ? "ink" : delta >= 0 ? "good" : "warn"}
-            />
+          <RailBlock title={seeSales ? "This month" : "At a glance"}>
+            {seeSales && (
+              <>
+                <RailStat
+                  label="Sales today"
+                  value={formatPKR(sales.today)}
+                />
+                <RailStat
+                  label="Sales this month"
+                  value={formatPKR(monthSales)}
+                  note={
+                    delta === null
+                      ? "no sales last month to compare"
+                      : `${delta >= 0 ? "▲" : "▼"} ${Math.abs(delta)}% vs last month (${formatPKR(lastMonthSales)})`
+                  }
+                  tone={delta === null ? "ink" : delta >= 0 ? "good" : "warn"}
+                />
+              </>
+            )}
             {seeAging && (
               <RailStat
                 label="Owed to you"

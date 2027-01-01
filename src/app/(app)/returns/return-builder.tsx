@@ -40,13 +40,16 @@ export function ReturnBuilder({
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [customerId, setCustomerId] = useState(customers[0]?.id ?? "");
-  const [refundMethod, setRefundMethod] = useState<"CREDIT_TO_ACCOUNT" | "CASH_REFUND">("CREDIT_TO_ACCOUNT");
+  const [pickedRefund, setRefundMethod] = useState<"CREDIT_TO_ACCOUNT" | "CASH_REFUND">("CREDIT_TO_ACCOUNT");
+  // A walk-in has no account to credit, so their refund is always cash.
+  const walkIn = customers.find((c) => c.id === customerId)?.isCash ?? false;
+  const refundMethod = walkIn ? "CASH_REFUND" : pickedRefund;
   const [reason, setReason] = useState("");
   const [locationId, setLocationId] = useState(SHOP_LOCATION_ID);
   const [lines, setLines] = useState<Line[]>([{ ...emptyLine }]);
   // The bill the goods came from. Naming it lets the server refuse more than was
   // sold, and refuse voiding that bill later (the goods would come back twice).
-  const [bills, setBills] = useState<{ customerId: string; list: { id: string; label: string }[] } | null>(null);
+  const [bills, setBills] = useState<{ customerId: string; list: { id: string; label: string; rates: Record<string, number> }[] } | null>(null);
   const [invoiceId, setInvoiceId] = useState("");
   const [moreThanSold, setMoreThanSold] = useState<string | null>(null);
   useEffect(() => {
@@ -69,6 +72,11 @@ export function ReturnBuilder({
       ),
     [lines]
   );
+
+  // What the chosen bill charged for a product, as text for the rate box ("" = unknown).
+  const soldRate = (billId: string, productId: string) => String(billChoices?.find((b) => b.id === billId)?.rates[productId] ?? "");
+  // Put it in the box, unless a rate was typed by hand.
+  const fillRate = (l: Line, before: string, after: string) => (after && (!l.rateRs || l.rateRs === before) ? after : l.rateRs);
 
   function updateLine(i: number, patch: Partial<Line>) {
     setMoreThanSold(null);
@@ -133,7 +141,7 @@ export function ReturnBuilder({
               value={refundMethod}
               onChange={(e) => setRefundMethod(e.target.value as typeof refundMethod)}
             >
-              <option value="CREDIT_TO_ACCOUNT">Credit to their account (reduces udhaar)</option>
+              {!walkIn && <option value="CREDIT_TO_ACCOUNT">Credit to their account (reduces udhaar)</option>}
               <option value="CASH_REFUND">Cash refund (money paid back)</option>
             </Select>
           </div>
@@ -145,7 +153,11 @@ export function ReturnBuilder({
             value={invoiceId}
             disabled={!billChoices}
             onChange={(e) => {
-              setInvoiceId(e.target.value);
+              const next = e.target.value;
+              setLines((prev) =>
+                prev.map((l) => (l.productId ? { ...l, rateRs: fillRate(l, soldRate(invoiceId, l.productId), soldRate(next, l.productId)) } : l))
+              );
+              setInvoiceId(next);
               setMoreThanSold(null);
             }}
           >
@@ -210,7 +222,11 @@ export function ReturnBuilder({
                   value={l.productId}
                   onChange={(id) => {
                     const colors = products.find((p) => p.id === id)?.colors ?? [];
-                    updateLine(i, { productId: id, colorId: colors.length === 1 ? colors[0].id : "" });
+                    updateLine(i, {
+                      productId: id,
+                      colorId: colors.length === 1 ? colors[0].id : "",
+                      rateRs: fillRate(l, soldRate(invoiceId, l.productId), soldRate(invoiceId, id)),
+                    });
                   }}
                 />
               ) : (

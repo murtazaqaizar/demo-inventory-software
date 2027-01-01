@@ -6,8 +6,10 @@ import { audit } from "@/lib/audit";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { PRODUCT_INCLUDE } from "@/lib/products";
 import { colorsOf, lineColorError } from "@/lib/variants";
-import { qtyError, toMilli, unitOf } from "@/lib/qty";
+import { formatQtyUnit, qtyError, toMilli, unitOf } from "@/lib/qty";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
+import { MissingMoneyAccountError, requireMoneyAccountId } from "@/lib/money-accounts";
+import { getCustomerBalance } from "@/lib/receivables";
 import { closedPeriodError } from "@/lib/period";
 import { purchaseVoidBlocker } from "@/lib/purchasing";
 import { setChequeStatus } from "@/app/(app)/cheques/actions";
@@ -77,11 +79,19 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
           const chq = await prisma.cheque.findUnique({ where: { id: args.chequeId } });
           if (!chq) throw new McpToolError("Cheque not found.");
           if (chq.status !== "PENDING") throw new McpToolError(`Cheque #${chq.number} is already ${chq.status.toLowerCase()}.`);
-          let accountName: string | null = null;
+          let account: { id: string; name: string } | null = null;
           if (args.status === "CLEARED" && args.accountId) {
-            const acct = await prisma.moneyAccount.findFirst({ where: { id: args.accountId, active: true }, select: { name: true } });
-            if (!acct) throw new McpToolError("Selected money account not found or hidden.");
-            accountName = acct.name;
+            account = await prisma.moneyAccount.findFirst({ where: { id: args.accountId, active: true }, select: { id: true, name: true } });
+            if (!account) throw new McpToolError("Selected money account not found or hidden.");
+          } else if (args.status === "CLEARED") {
+            // Nothing picked: name the account the save will use.
+            try {
+              const id = await requireMoneyAccountId(prisma, args.destination);
+              account = await prisma.moneyAccount.findUnique({ where: { id }, select: { id: true, name: true } });
+            } catch (e) {
+              if (e instanceof MissingMoneyAccountError) throw new McpToolError(e.message);
+              throw e;
+            }
           }
           const summary = {
             chequeId: chq.id,
@@ -90,7 +100,7 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
             direction: chq.direction,
             amount: money(chq.amountPaisa),
             newStatus: args.status,
-            account: accountName ?? (args.status === "CLEARED" ? `Default ${args.destination}` : null),
+            account: account?.name ?? null,
           };
           if (args.mode === "preview") {
             const doc = {
@@ -165,11 +175,36 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
           const product = await prisma.product.findUnique({ where: { id: args.productId }, include: PRODUCT_INCLUDE });
           if (!product) throw new McpToolError("Product not found.");
           const unit = unitOf(product);
-          const colorErr = lineColorError(product.name, colorsOf(product).map((c) => c.id), args.colorId ?? null);
-          if (colorErr) throw new McpToolError(colorErr);
           const qe = qtyError(Math.abs(toMilli(args.qty)), unit);
           if (qe) throw new McpToolError(`${product.name}: ${qe}`);
-          const summary = { product: { id: product.id, name: product.name, code: product.code }, kind: args.kind, qty: args.qty, colorId: args.colorId ?? null, locationId: args.locationId ?? SHOP_LOCATION_ID, reason: args.reason };
+          const location = await prisma.location.findUnique({ where: { id: args.locationId ?? SHOP_LOCATION_ID }, select: { id: true, name: true } });
+          if (!location) throw new McpToolError("That stock location no longer exists.");
+          const color = args.colorId
+            ? ((await prisma.color.findUnique({ where: { id: args.colorId }, select: { name: true } }))?.name ?? null)
+            : null;
+          // The way the save counts it: a return always adds, a sample always takes out.
+          const milli = toMilli(args.qty);
+          const change = args.kind === "RETURN_IN" ? Math.abs(milli) : args.kind === "SAMPLE_OUT" ? -Math.abs(milli) : milli;
+          // The same refusals as recordMovement, which checks again as it saves.
+          if (args.kind === "RETURN_IN" && milli < 0) {
+            throw new McpToolError("Return in only adds goods back. To take them out again use ADJUST with a minus.");
+          }
+          const shelf = await prisma.stockMovement.aggregate({
+            where: { productId: product.id, colorId: args.colorId ?? null, locationId: location.id },
+            _sum: { qtyMilli: true },
+          });
+          const inHand = shelf._sum.qtyMilli ?? 0;
+          // Stock left in no color, or in a color since removed, can only be brought back to zero.
+          const colorErr = lineColorError(product.name, colorsOf(product).map((c) => c.id), args.colorId ?? null);
+          if (colorErr && (inHand === 0 || Math.sign(change) !== -Math.sign(inHand) || (change > 0 && inHand + change > 0))) {
+            throw new McpToolError(colorErr);
+          }
+          if (change < 0 && inHand + change < 0) {
+            throw new McpToolError(
+              `Only ${formatQtyUnit(Math.max(0, inHand), unit.short)} is in stock in ${location.name}, so you can't take out ${formatQtyUnit(-change, unit.short)}.`
+            );
+          }
+          const summary = { product: { id: product.id, name: product.name, code: product.code }, kind: args.kind, qty: change / 1000, color, colorId: args.colorId ?? null, location: location.name, locationId: location.id, reason: args.reason };
           if (args.mode === "preview") {
             const doc = {
               kind: "TRANSFER" as const,
@@ -178,7 +213,9 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
               partyName: `${product.name} (${product.code})`,
               fields: [
                 { label: "Type", value: args.kind },
-                { label: "Quantity", value: `${args.qty > 0 ? "+" : ""}${args.qty}` },
+                { label: "Quantity", value: `${change > 0 ? "+" : "-"}${formatQtyUnit(Math.abs(change), unit.short)}` },
+                ...(color ? [{ label: "Color", value: color }] : []),
+                { label: "Location", value: location.name },
                 { label: "Reason", value: args.reason },
               ],
               mode: "preview" as const,
@@ -236,9 +273,12 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
             const replayed = await checkIdempotentReplay({ userId: actor.id, toolName: "cash_bank_transfer", key, payload: idempPayload });
             if (replayed) return replayed;
           }
-          const accts = await prisma.moneyAccount.findMany({ where: { id: { in: [args.fromAccountId, args.toAccountId] } }, select: { id: true, name: true } });
-          const from = accts.find((a) => a.id === args.fromAccountId);
-          const to = accts.find((a) => a.id === args.toAccountId);
+          const accts = await prisma.moneyAccount.findMany({ where: { id: { in: [args.fromAccountId, args.toAccountId] } }, select: { id: true, name: true, active: true } });
+          const hidden = accts.find((a) => !a.active);
+          if (hidden) throw new McpToolError(`${hidden.name} is hidden on the Cash & Bank page. Pick another account.`);
+          const pick = (id: string) => accts.filter((a) => a.id === id).map((a) => ({ id: a.id, name: a.name }))[0];
+          const from = pick(args.fromAccountId);
+          const to = pick(args.toAccountId);
           if (!from || !to) throw new McpToolError("One of those accounts does not exist.");
           const amt = money(rupeesToPaisa(args.amountRs));
           const summary = { from, to, amount: amt };
@@ -651,8 +691,11 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
       "edit_customer",
       {
         title: "Edit an existing customer",
-        description: "Updates customer name, phone, and (Owner only) opening balance or credit limit.",
+        description:
+          "Updates customer name, phone, and (Owner only) opening balance or credit limit. A change to openingBalanceRs or creditLimitRs changes money: ALWAYS call with mode='preview' first, show the old and new amounts to the user, then call with mode='commit' and a unique idempotencyKey. Name and phone alone save straight away unless mode='preview'.",
         inputSchema: z.strictObject({
+          mode: z.enum(["preview", "commit"]).optional(),
+          idempotencyKey: idempotencyKeySchema.optional(),
           customerId: idSchema,
           name: z.string().trim().min(1).max(120),
           phone: z.string().trim().max(40).optional(),
@@ -668,8 +711,21 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
           if (actor.role !== "OWNER" && (args.openingBalanceRs !== undefined || args.creditLimitRs !== undefined)) {
             throw new McpToolError("Only the Owner can change opening balance or credit limit.");
           }
-          const existing = await prisma.customer.findUnique({ where: { id: args.customerId }, select: { phone: true } });
+          // What the customer owes: shown before it is saved, and saved once.
+          const changesMoney = args.openingBalanceRs !== undefined || args.creditLimitRs !== undefined;
+          const mode = args.mode ?? (changesMoney ? "preview" : "commit");
+          const idempPayload = { ...args, mode: "commit", idempotencyKey: undefined };
+          const key = changesMoney ? requireIdempotencyKey(mode, args.idempotencyKey) : "";
+          if (changesMoney && mode === "commit") {
+            const replayed = await checkIdempotentReplay({ userId: actor.id, toolName: "edit_customer", key, payload: idempPayload });
+            if (replayed) return replayed;
+          }
+          const existing = await prisma.customer.findUnique({
+            where: { id: args.customerId },
+            select: { name: true, phone: true, openingBalancePaisa: true, creditLimitPaisa: true, isCashCustomer: true },
+          });
           if (!existing) throw new McpToolError("Customer not found.");
+          if (existing.isCashCustomer) throw new McpToolError("The Cash Sale customer cannot be edited.");
           const fd = new FormData();
           fd.set("customerId", args.customerId);
           fd.set("name", args.name);
@@ -677,9 +733,74 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
           if (phone) fd.set("phone", phone);
           if (args.openingBalanceRs !== undefined) fd.set("openingBalanceRs", String(args.openingBalanceRs));
           if (args.creditLimitRs !== undefined) fd.set("creditLimitRs", String(args.creditLimitRs));
-          const res = await runWithMcpActor(actor, () => updateCustomer(fd));
-          if (!res.ok) throw new McpToolError(res.error ?? "Could not update customer.");
-          return { ok: true, customerId: args.customerId, name: args.name };
+          const save = async () => {
+            const res = await runWithMcpActor(actor, () => updateCustomer(fd));
+            if (!res.ok) throw new McpToolError(res.error ?? "Could not update customer.");
+          };
+          if (mode === "commit" && !changesMoney) {
+            await save();
+            return { ok: true, customerId: args.customerId, name: args.name };
+          }
+
+          const openingAfter = args.openingBalanceRs !== undefined ? rupeesToPaisa(args.openingBalanceRs) : existing.openingBalancePaisa;
+          const limitAfter = args.creditLimitRs !== undefined ? rupeesToPaisa(args.creditLimitRs) : existing.creditLimitPaisa;
+          const balanceBefore = await getCustomerBalance(args.customerId);
+          const summary = {
+            name: args.name,
+            previousName: existing.name,
+            phone: phone || null,
+            openingBalanceBefore: money(existing.openingBalancePaisa),
+            openingBalance: money(openingAfter),
+            creditLimitBefore: money(existing.creditLimitPaisa),
+            creditLimit: money(limitAfter),
+            owesBefore: money(balanceBefore),
+            owesAfter: money(balanceBefore + openingAfter - existing.openingBalancePaisa),
+          };
+          if (mode === "preview") {
+            const change = (label: string, before: string, after: string) => (before === after ? [] : [{ label, value: `${before} → ${after}` }]);
+            const doc = {
+              kind: "CUSTOMER" as const,
+              title: "Edit Customer",
+              partyLabel: "Customer",
+              partyName: existing.name,
+              fields: [
+                ...change("Name", existing.name, args.name),
+                ...change("Phone", existing.phone || "none", phone || "none"),
+                ...change("Opening Balance", summary.openingBalanceBefore.formatted, summary.openingBalance.formatted),
+                ...change("Credit Limit", summary.creditLimitBefore.formatted, summary.creditLimit.formatted),
+                ...change("Customer Owes", summary.owesBefore.formatted, summary.owesAfter.formatted),
+              ],
+              mode: "preview" as const,
+              actorName: actor.name,
+            };
+            return {
+              mode: "preview",
+              readyToCommit: true,
+              summary,
+              verificationUrl: buildPreviewUrl(origin, doc),
+              visualCard: formatVisualCard(doc),
+              nextStep: "Nothing is saved yet. Show the visualCard to the user for confirmation, then call edit_customer with mode='commit' and a unique idempotencyKey.",
+            };
+          }
+          return runIdempotentWrite({
+            userId: actor.id,
+            toolName: "edit_customer",
+            key,
+            payload: idempPayload,
+            execute: async (markCommitted) => {
+              await save();
+              markCommitted({ entityType: "CustomerEdit", entityId: args.customerId });
+              return {
+                mode: "commit",
+                committed: true,
+                ok: true,
+                customerId: args.customerId,
+                name: args.name,
+                summary,
+                links: { customerStatementUrl: `${origin}/customers/${args.customerId}` },
+              };
+            },
+          });
         })
     );
   }

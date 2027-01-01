@@ -1,19 +1,17 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { voidExpense, type ActionResult } from "./actions";
+import { voidExpense } from "./actions";
 import { Input } from "@/components/ui";
+import { useSaveForm } from "@/lib/use-save-form";
 
 // Void with a reason (accounting rule: nothing is deleted — the expense stays on
 // the list as voided and a reversing entry puts the money back).
 export function VoidExpense({ expenseId }: { expenseId: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => voidExpense(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(voidExpense);
 
   useEffect(() => {
     if (state.ok) router.refresh();
@@ -32,7 +30,7 @@ export function VoidExpense({ expenseId }: { expenseId: string }) {
   }
 
   return (
-    <form action={formAction} className="flex flex-wrap items-center justify-end gap-2">
+    <form {...form} className="flex flex-wrap items-center justify-end gap-2">
       <input type="hidden" name="expenseId" value={expenseId} />
       <Input name="reason" placeholder="Reason for voiding" className="w-48" required autoFocus />
       <button

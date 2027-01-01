@@ -430,7 +430,7 @@ export async function renderCustomerLedgerPng(opts: {
   from?: string;
   to?: string;
   showVoided?: boolean;
-}): Promise<{ buffer: Buffer; customerId: string; customerName: string; outstandingFormatted: string } | null> {
+}): Promise<{ buffer: Buffer; customerId: string; customerName: string; outstandingFormatted: string; cut: string | null } | null> {
   const [settings, stmt] = await Promise.all([
     getBusinessSettings(),
     buildStatement(opts.customerId, {
@@ -443,6 +443,10 @@ export async function renderCustomerLedgerPng(opts: {
 
   const bills = stmt.bills.slice(0, 12);
   const rows = stmt.rows.slice(-22);
+  const cutBills = stmt.bills.length - bills.length;
+  const cutRows = stmt.rows.length - rows.length;
+  // The image starts where the last row left out ended, so the balances add up.
+  const startBalance = cutRows > 0 ? stmt.rows[cutRows - 1].balance : stmt.opening;
   const width = 820;
   const estHeight = Math.max(
     680,
@@ -523,7 +527,7 @@ export async function renderCustomerLedgerPng(opts: {
 
         {/* Bills section */}
         <div style={{ fontSize: "13px", fontWeight: 700, marginTop: "18px", marginBottom: "6px", display: "flex" }}>
-          Bills
+          {cutBills > 0 ? `Bills (latest ${bills.length} of ${stmt.bills.length})` : "Bills"}
         </div>
         <div style={{ display: "flex", flexDirection: "column", borderTop: "1px solid #e5e7eb" }}>
           <div
@@ -585,7 +589,11 @@ export async function renderCustomerLedgerPng(opts: {
         >
           <span style={{ fontSize: "13px", fontWeight: 700 }}>Running statement</span>
           <span style={{ fontSize: "11px", color: "#6b7280" }}>
-            {stmt.fromDate || stmt.toDate ? "Filtered period" : "All transactions"}
+            {cutRows > 0
+              ? `Latest ${rows.length} of ${stmt.rows.length} entries${stmt.fromDate || stmt.toDate ? " in this period" : ""}. Open the ledger link for all.`
+              : stmt.fromDate || stmt.toDate
+                ? "Filtered period"
+                : "All transactions"}
           </span>
         </div>
         <div style={{ display: "flex", flexDirection: "column", borderTop: "1px solid #e5e7eb" }}>
@@ -614,11 +622,13 @@ export async function renderCustomerLedgerPng(opts: {
             }}
           >
             <div style={{ width: "92px", display: "flex", color: "#6b7280" }}>—</div>
-            <div style={{ flex: 1, display: "flex", fontWeight: 600 }}>Opening balance</div>
+            <div style={{ flex: 1, display: "flex", fontWeight: 600 }}>
+              {cutRows > 0 ? "Balance brought forward" : "Opening balance"}
+            </div>
             <div style={{ width: "120px", display: "flex", justifyContent: "flex-end" }}>—</div>
             <div style={{ width: "120px", display: "flex", justifyContent: "flex-end" }}>—</div>
             <div style={{ width: "130px", display: "flex", justifyContent: "flex-end", fontWeight: 600 }}>
-              {formatPKR(stmt.opening)}
+              {formatPKR(startBalance)}
             </div>
           </div>
 
@@ -672,5 +682,9 @@ export async function renderCustomerLedgerPng(opts: {
     customerId: stmt.customer.id,
     customerName: stmt.customer.name,
     outstandingFormatted: formatPKR(stmt.totals.outstanding),
+    cut:
+      cutBills > 0 || cutRows > 0
+        ? `The image shows the latest ${bills.length} of ${stmt.bills.length} bills and ${rows.length} of ${stmt.rows.length} entries. The ledger link has all of them.`
+        : null,
   };
 }

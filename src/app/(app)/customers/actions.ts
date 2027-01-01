@@ -8,18 +8,21 @@ import { TX_OPTIONS } from "@/lib/tx";
 import { requireOwnerApi, requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
-import { docTotal, getCustomerBalance, paymentCounts, sumPaid } from "@/lib/receivables";
+import { getCustomerBalance } from "@/lib/receivables";
 import {
   addBillToPaymentTx,
+  billLinksError,
   overpaymentWarning,
   recordCustomerPaymentTx,
   removeBillFromPaymentTx,
   reverseCustomerPaymentTx,
+  sameChequeError,
 } from "@/lib/customer-payments";
 
 // `overpay`: the payment is more than the customer owes; the form shows this and
 // asks the user to confirm before sending it again.
-export type ActionResult = { ok: boolean; error?: string; message?: string; overpay?: string };
+// `id`: the new record, when one was made.
+export type ActionResult = { ok: boolean; error?: string; message?: string; overpay?: string; id?: string };
 
 const customerSchema = z.object({
   name: z.string().min(1, "Name is required"),
@@ -37,7 +40,7 @@ export async function createCustomer(formData: FormData): Promise<ActionResult> 
     // Only the owner may seed an opening udhaar balance or set a credit limit (money side).
     const owner = user.role === "OWNER";
 
-    await prisma.customer.create({
+    const created = await prisma.customer.create({
       data: {
         name: parsed.data.name,
         phone: parsed.data.phone || null,
@@ -45,8 +48,15 @@ export async function createCustomer(formData: FormData): Promise<ActionResult> 
         creditLimitPaisa: owner ? rupeesToPaisa(parsed.data.creditLimitRs) : 0,
       },
     });
+    await audit(
+      user,
+      "CUSTOMER_ADD",
+      "Customer",
+      created.id,
+      `Added customer ${created.name}${created.openingBalancePaisa ? ` with opening udhaar ${formatPKR(created.openingBalancePaisa)}` : ""}`
+    );
     revalidatePath("/customers");
-    return { ok: true };
+    return { ok: true, id: created.id };
 }, (error) => ({ ok: false, error }));
 }
 
@@ -71,7 +81,7 @@ export async function updateCustomer(formData: FormData): Promise<ActionResult> 
     if (existing.isCashCustomer) return { ok: false, error: "The Cash Sale customer cannot be edited" };
 
     const owner = user.role === "OWNER";
-    await prisma.customer.update({
+    const saved = await prisma.customer.update({
       where: { id: d.customerId },
       data: {
         name: d.name,
@@ -81,6 +91,18 @@ export async function updateCustomer(formData: FormData): Promise<ActionResult> 
         ...(owner && d.creditLimitRs !== undefined ? { creditLimitPaisa: rupeesToPaisa(d.creditLimitRs) } : {}),
       },
     });
+    // The opening balance changes what they owe, so the log keeps both figures.
+    const changes = [
+      existing.name !== saved.name ? `name to ${saved.name}` : null,
+      existing.phone !== saved.phone ? `phone ${existing.phone ?? "(none)"} to ${saved.phone ?? "(none)"}` : null,
+      existing.openingBalancePaisa !== saved.openingBalancePaisa
+        ? `opening udhaar ${formatPKR(existing.openingBalancePaisa)} to ${formatPKR(saved.openingBalancePaisa)}`
+        : null,
+      existing.creditLimitPaisa !== saved.creditLimitPaisa
+        ? `credit limit ${formatPKR(existing.creditLimitPaisa)} to ${formatPKR(saved.creditLimitPaisa)}`
+        : null,
+    ].filter(Boolean);
+    if (changes.length) await audit(user, "CUSTOMER_EDIT", "Customer", saved.id, `Edited customer ${existing.name}: ${changes.join(", ")}`);
     revalidatePath("/customers");
     revalidatePath("/aging");
     return { ok: true };
@@ -88,11 +110,12 @@ export async function updateCustomer(formData: FormData): Promise<ActionResult> 
 }
 
 // --- Delete a customer ----------------------------------------------------
-// Only allowed if they have no bills, payments or returns — otherwise their
-// history (and your ledger) would be broken.
+// Only allowed if they have no bills, payments, returns or quotations — otherwise
+// their history (and your ledger) would be broken, so they are hidden instead.
+// Never while they owe or hold money: it would drop off the list unnoticed.
 export async function deleteCustomer(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requirePermApi("customerDelete");
+    const user = await requirePermApi("customerDelete");
     const customerId = String(formData.get("customerId") ?? "");
     if (!customerId) return { ok: false, error: "Missing customer" };
 
@@ -100,22 +123,42 @@ export async function deleteCustomer(formData: FormData): Promise<ActionResult> 
     if (!customer) return { ok: false, error: "Customer not found" };
     if (customer.isCashCustomer) return { ok: false, error: "The Cash Sale customer cannot be deleted" };
 
-    const [invoices, payments, creditNotes] = await Promise.all([
+    const [invoices, payments, creditNotes, quotations] = await Promise.all([
       prisma.invoice.count({ where: { customerId } }),
       prisma.payment.count({ where: { customerId } }),
       prisma.creditNote.count({ where: { customerId } }),
+      prisma.quotation.count({ where: { customerId } }),
     ]);
 
+    const balance = await getCustomerBalance(customerId);
+    if (balance !== 0) {
+      if (invoices + payments + creditNotes === 0) {
+        return {
+          ok: false,
+          error: `${customer.name} has an opening udhaar of ${formatPKR(balance)}. If that is wrong, edit the customer and set it to 0 first, then delete them.`,
+        };
+      }
+      return {
+        ok: false,
+        error:
+          balance > 0
+            ? `${customer.name} still owes you ${formatPKR(balance)}. Settle it first, then hide them.`
+            : `You still hold ${formatPKR(-balance)} of ${customer.name}'s money as an advance. Settle it first, then hide them.`,
+      };
+    }
+
     // Has history → hide it (keeps their bills for your records). No history → delete fully.
-    if (invoices + payments + creditNotes > 0) {
+    if (invoices + payments + creditNotes + quotations > 0) {
       await prisma.customer.update({ where: { id: customerId }, data: { active: false } });
+      await audit(user, "CUSTOMER_HIDE", "Customer", customerId, `Hid customer ${customer.name} (has bills, payments or quotations)`);
       revalidatePath("/customers");
       revalidatePath("/aging");
-      return { ok: true, message: `${customer.name} had bills, so it was hidden instead of deleted.` };
+      return { ok: true, message: `${customer.name} had bills, payments or quotations, so it was hidden instead of deleted.` };
     }
 
     await prisma.customerProductPrice.deleteMany({ where: { customerId } });
     await prisma.customer.delete({ where: { id: customerId } });
+    await audit(user, "CUSTOMER_DELETE", "Customer", customerId, `Deleted customer ${customer.name} (never used)`);
     revalidatePath("/customers");
     return { ok: true, message: `${customer.name} deleted.` };
 }, (error) => ({ ok: false, error }));
@@ -124,10 +167,11 @@ export async function deleteCustomer(formData: FormData): Promise<ActionResult> 
 // Bring a hidden customer back.
 export async function restoreCustomer(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requirePermApi("customerDelete");
+    const user = await requirePermApi("customerDelete");
     const customerId = String(formData.get("customerId") ?? "");
     if (!customerId) return { ok: false, error: "Missing customer" };
-    await prisma.customer.update({ where: { id: customerId }, data: { active: true } });
+    const customer = await prisma.customer.update({ where: { id: customerId }, data: { active: true } });
+    await audit(user, "CUSTOMER_RESTORE", "Customer", customerId, `Brought back customer ${customer.name}`);
     revalidatePath("/customers");
     return { ok: true };
 }, (error) => ({ ok: false, error }));
@@ -156,7 +200,7 @@ export async function setCreditLimit(formData: FormData): Promise<ActionResult> 
 
 const paymentSchema = z.object({
   customerId: z.string().min(1),
-  amountRs: z.coerce.number().positive("Enter an amount"),
+  amountRs: z.coerce.number().min(0.01, "Enter an amount"),
   method: z.enum(["CASH", "CHEQUE", "ONLINE"]).default("CASH"),
   // Which Cash / Bank / wallet account (client request 2026-12-18). Blank = main.
   accountId: z.string().optional(),
@@ -183,6 +227,11 @@ export async function recordCustomerPayment(formData: FormData): Promise<ActionR
     const customer = await prisma.customer.findUnique({ where: { id: customerId }, select: { name: true } });
     if (!customer) return { ok: false, error: "Customer not found." };
 
+    if (method === "CHEQUE") {
+      const twin = await sameChequeError({ number: chequeNumber, bank: chequeBank, amountPaisa, direction: "RECEIVED" });
+      if (twin) return { ok: false, error: twin };
+    }
+
     const links: { invoiceId: string; amountPaisa: number }[] = [];
     for (const [key, value] of formData.entries()) {
       if (!key.startsWith("bill_")) continue;
@@ -195,41 +244,9 @@ export async function recordCustomerPayment(formData: FormData): Promise<ActionR
     if (linkedTotal > amountPaisa) {
       return { ok: false, error: `The bills add up to ${formatPKR(linkedTotal)}, more than the ${formatPKR(amountPaisa)} received.` };
     }
-    let billNos: number[] = [];
-    if (links.length > 0) {
-      const bills = await prisma.invoice.findMany({
-        where: { id: { in: links.map((l) => l.invoiceId) } },
-        select: {
-          id: true,
-          number: true,
-          discountPaisa: true,
-          customerId: true,
-          status: true,
-          items: { select: { qtyMilli: true, ratePaisa: true, isSample: true } },
-          payments: { select: { amountPaisa: true, cheque: { select: { status: true } } } },
-          allocations: {
-            select: { amountPaisa: true, payment: { select: { amountPaisa: true, reversedAt: true, cheque: { select: { status: true } } } } },
-          },
-        },
-      });
-      const byId = new Map(bills.map((b) => [b.id, b]));
-      for (const l of links) {
-        const b = byId.get(l.invoiceId);
-        if (!b || b.customerId !== customerId) return { ok: false, error: "One of the bills is not this customer's. Refresh the page." };
-        if (b.status !== "ACTIVE") return { ok: false, error: `Bill #${b.number} is not an active bill.` };
-        // What the bill still owes before any unlinked advance is applied: money
-        // taken at billing (bounced cheques excluded) and links from payments
-        // that still count.
-        const owing =
-          docTotal(b) -
-          sumPaid(b.payments) -
-          b.allocations.filter((a) => paymentCounts(a.payment)).reduce((s, a) => s + a.amountPaisa, 0);
-        if (l.amountPaisa > owing) {
-          return { ok: false, error: `Bill #${b.number} only owes ${formatPKR(Math.max(0, owing))}.` };
-        }
-      }
-      billNos = links.map((l) => byId.get(l.invoiceId)!.number);
-    }
+    // Bills this customer has, still owing that much. Checked again inside the save.
+    const { error: linkError, billNos } = await billLinksError(prisma, customerId, links);
+    if (linkError) return { ok: false, error: linkError };
     if (!confirmOverpay) {
       const overpay = overpaymentWarning(customer.name, await getCustomerBalance(customerId), amountPaisa);
       if (overpay) return { ok: false, overpay };
@@ -267,7 +284,7 @@ export async function recordCustomerPayment(formData: FormData): Promise<ActionR
     revalidatePath("/billing");
     revalidatePath("/cheques");
     revalidatePath("/cash-bank");
-    return { ok: true };
+    return { ok: true, id: payment.id };
 }, (error) => ({ ok: false, error }));
 }
 

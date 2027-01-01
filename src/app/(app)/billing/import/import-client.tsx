@@ -68,6 +68,7 @@ export function BillImportClient({
 }) {
   const [stage, setStage] = useState<Stage>({ kind: "pick" });
   const [error, setError] = useState<string | null>(null);
+  const [oldMoney, setOldMoney] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const [reading, setReading] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -76,6 +77,7 @@ export function BillImportClient({
   function reset() {
     setStage({ kind: "pick" });
     setError(null);
+    setOldMoney(null);
     setFilter("all");
     if (fileInput.current) fileInput.current.value = "";
   }
@@ -97,16 +99,17 @@ export function BillImportClient({
     }
   }
 
-  function onImport() {
+  function onImport(confirmOldMoney = false) {
     if (stage.kind !== "preview") return;
     const { sheet, fileName } = stage;
     setError(null);
     startTransition(async () => {
-      const res = await runBillImport(sheet, fileName);
+      const res = await runBillImport(sheet, fileName, confirmOldMoney);
+      setOldMoney(res.ok ? null : (res.oldMoney ?? null));
       if (res.ok) {
         setStage({ kind: "done", fileName, sheet, plan: stage.plan, result: res.result });
       } else {
-        setError(res.error);
+        if (!res.oldMoney) setError(res.error);
         if (res.plan) {
           setStage({ kind: "preview", fileName, sheet, plan: res.plan });
           setFilter(res.plan.summary.errorRows ? "error" : "all");
@@ -267,7 +270,7 @@ export function BillImportClient({
             )}
           </div>
           <div className="flex flex-wrap gap-2.5">
-            <Button type="button" onClick={onImport} disabled={!plan.canImport || pending}>
+            <Button type="button" onClick={() => onImport()} disabled={!plan.canImport || pending || oldMoney !== null}>
               {pending ? "Importing… keep this page open" : `Import ${s.bills} bill${s.bills === 1 ? "" : "s"}`}
             </Button>
             <Button type="button" variant="secondary" onClick={reset} disabled={pending}>
@@ -301,6 +304,21 @@ export function BillImportClient({
         )}
         {error && <p className="mt-4 text-sm text-bad">{error}</p>}
       </Panel>
+
+      {oldMoney && (
+        <Panel className="border-warn/30 bg-warn-soft p-4">
+          <p className="text-[15px] font-semibold text-warn">This money may already be counted</p>
+          <p className="mt-1 text-[15px] text-ink">{oldMoney}</p>
+          <div className="mt-3 flex gap-2">
+            <Button type="button" variant="danger" onClick={() => onImport(true)} disabled={pending}>
+              It was not counted, save
+            </Button>
+            <Button type="button" variant="secondary" onClick={() => setOldMoney(null)} disabled={pending}>
+              Go back
+            </Button>
+          </div>
+        </Panel>
+      )}
 
       {plan.rows.length > 0 && (
         <Panel>

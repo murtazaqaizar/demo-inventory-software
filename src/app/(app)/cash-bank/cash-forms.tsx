@@ -1,8 +1,8 @@
 "use client";
 
-import { useActionState } from "react";
-import { recordDrawing, recordTransfer, adjustAccount, type ActionResult } from "./actions";
+import { recordDrawing, recordTransfer, adjustAccount } from "./actions";
 import { Button, Panel, Input, Label, Select, numInputClass } from "@/components/ui";
+import { useSaveForm } from "@/lib/use-save-form";
 
 type Acct = { id: string; name: string; kind: string };
 
@@ -16,18 +16,9 @@ export function CashForms({
   canMove: boolean;
   canAdjust: boolean;
 }) {
-  const [drawState, drawAction, drawPending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => recordDrawing(fd),
-    { ok: false }
-  );
-  const [xferState, xferAction, xferPending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => recordTransfer(fd),
-    { ok: false }
-  );
-  const [adjState, adjAction, adjPending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => adjustAccount(fd),
-    { ok: false }
-  );
+  const [drawState, drawForm, drawPending] = useSaveForm(recordDrawing);
+  const [xferState, xferForm, xferPending] = useSaveForm(recordTransfer);
+  const [adjState, adjForm, adjPending] = useSaveForm(adjustAccount);
 
   const opts = accounts.map((a) => (
     <option key={a.id} value={a.id}>
@@ -41,7 +32,7 @@ export function CashForms({
       <>
       <Panel pad>
         <h2 className="mb-3 font-semibold text-ink">Owner withdrawal (drawing)</h2>
-        <form action={drawAction} className="space-y-3">
+        <form {...drawForm} className="space-y-3">
           <div>
             <Label htmlFor="d-acct">From</Label>
             <Select id="d-acct" name="accountId">{opts}</Select>
@@ -60,7 +51,7 @@ export function CashForms({
 
       <Panel pad>
         <h2 className="mb-3 font-semibold text-ink">Transfer</h2>
-        <form action={xferAction} className="space-y-3">
+        <form {...xferForm} className="space-y-3">
           <div>
             <Label htmlFor="t-from">From</Label>
             <Select id="t-from" name="fromAccountId">{opts}</Select>
@@ -85,7 +76,7 @@ export function CashForms({
       {canAdjust && (
       <Panel pad>
         <h2 className="mb-3 font-semibold text-ink">Opening / adjust</h2>
-        <form action={adjAction} className="space-y-3">
+        <form {...adjForm} className="space-y-3">
           <div>
             <Label htmlFor="a-acct">Account</Label>
             <Select id="a-acct" name="accountId">{opts}</Select>

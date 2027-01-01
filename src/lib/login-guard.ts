@@ -69,7 +69,9 @@ export async function checkPassword(rawUsername: string, password: string) {
 
   await prisma.auditLog.update({
     where: { id: attempt.id },
-    data: { action: "LOGIN", summary: isExpired(user)
+    data: { action: "LOGIN", summary: !user.active
+        ? `${user.username} tried to sign in, but the login is switched off`
+        : isExpired(user)
         ? `${user.username} tried to sign in after the login ended`
         : `${user.username} signed in`, createdAt: new Date() },
   });

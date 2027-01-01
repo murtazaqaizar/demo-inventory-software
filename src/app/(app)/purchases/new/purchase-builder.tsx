@@ -83,6 +83,8 @@ export function PurchaseBuilder({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  // "The supplier was already paid for this": shown once, saved again on purpose.
+  const [alreadyPaid, setAlreadyPaid] = useState<string | null>(null);
   const isEdit = Boolean(initial?.id);
   // No local draft when editing or receiving an order: the form shows the database.
   const noDraft = Boolean(initial);
@@ -137,6 +139,9 @@ export function PurchaseBuilder({
       setClearingRs(d.clearingRs ?? "0");
       setTransportRs(d.transportRs ?? "0");
       setNotes(d.notes ?? "");
+      if (d.noStock) setLocationId(NO_STOCK);
+      else if (d.locationId && locations.some((l) => l.id === d.locationId)) setLocationId(d.locationId);
+      setPaidFromAccountId(d.paidFromAccountId ?? "");
       // Drafts saved before decimal units used `pieces` for the quantity.
       if (d.lines?.length)
         setLines(d.lines.map((l) => ({ ...l, colorId: l.colorId ?? "", qty: l.qty ?? (l as { pieces?: string }).pieces ?? "" })));
@@ -145,7 +150,7 @@ export function PurchaseBuilder({
     } catch {
       // A corrupt or unreadable draft must never block entering a purchase.
     }
-  }, [noDraft]);
+  }, [noDraft, locations]);
 
   // Persist on every change, once the restore pass has run — otherwise the
   // empty initial state would overwrite the draft before it is read back.
@@ -160,6 +165,9 @@ export function PurchaseBuilder({
       clearingRs,
       transportRs,
       notes,
+      locationId: noStock ? undefined : locationId,
+      noStock,
+      paidFromAccountId,
       lines,
     };
     try {
@@ -167,7 +175,7 @@ export function PurchaseBuilder({
     } catch {
       // Private mode / full quota — saving still works, you just lose the draft.
     }
-  }, [noDraft, supplierId, isImport, paidBy, freightRs, dutyRs, clearingRs, transportRs, notes, lines]);
+  }, [noDraft, supplierId, isImport, paidBy, freightRs, dutyRs, clearingRs, transportRs, notes, locationId, noStock, paidFromAccountId, lines]);
 
   function clearDraft() {
     try {
@@ -187,6 +195,8 @@ export function PurchaseBuilder({
     setClearingRs("0");
     setTransportRs("0");
     setNotes("");
+    setLocationId(SHOP_LOCATION_ID);
+    setPaidFromAccountId("");
     setLines([{ productId: "", colorId: "", qty: "", unitCostRs: "" }]);
     setRestored(false);
   }
@@ -219,8 +229,16 @@ export function PurchaseBuilder({
     setLines((prev) => prev.filter((_, idx) => idx !== i));
   }
 
-  function submit() {
+  function submit(confirmPaid = false) {
     setError(null);
+    setAlreadyPaid(null);
+    // Only an empty row may be left out. Dropping a half-filled one would lose
+    // goods (and money) the total on screen still shows.
+    const half = lines.findIndex((l) => (l.productId || Number(l.qty) > 0 || Number(l.unitCostRs) > 0) && !(l.productId && Number(l.qty) > 0));
+    if (half >= 0) {
+      setError(`Line ${half + 1}: ${lines[half].productId ? "enter the quantity" : "pick the product"}, or remove the line.`);
+      return;
+    }
     const items = lines
       .filter((l) => l.productId && Number(l.qty) > 0)
       .map((l) => ({
@@ -259,14 +277,15 @@ export function PurchaseBuilder({
     };
     startTransition(async () => {
       const res = isEdit && initial
-        ? await updatePurchase({ ...payload, purchaseId: initial.id })
+        ? await updatePurchase({ ...payload, purchaseId: initial.id, confirmPaid })
         : await createPurchase(payload);
       if (res.ok) {
         clearDraft(); // it's in the database now
         // Land on the saved purchase so you can check what you just entered.
         router.push(res.purchaseId ? `/purchases/${res.purchaseId}` : "/purchases");
         router.refresh();
-      } else setError(res.error ?? "Could not save purchase.");
+      } else if (res.alreadyPaid) setAlreadyPaid(res.alreadyPaid);
+      else setError(res.error ?? "Could not save purchase.");
     });
   }
 
@@ -483,6 +502,14 @@ export function PurchaseBuilder({
       </Panel>
 
       {error && <p className="text-[13px] text-bad">{error}</p>}
+      {alreadyPaid && (paidBy === "CASH" || paidBy === "BANK") && (
+        <Panel className="border-warn/30 bg-warn-soft p-4">
+          <p className="text-[15px] text-ink">{alreadyPaid}</p>
+          <Button type="button" variant="danger" className="mt-3" disabled={pending} onClick={() => submit(true)}>
+            {pending ? "Saving…" : "Save anyway"}
+          </Button>
+        </Panel>
+      )}
 
       <StickyActionBar>
         <div className="flex flex-wrap items-baseline gap-x-8 gap-y-2">
@@ -502,7 +529,7 @@ export function PurchaseBuilder({
           >
             Cancel
           </Button>
-          <Button type="button" onClick={submit} disabled={pending}>
+          <Button type="button" onClick={() => submit()} disabled={pending}>
             {pending ? "Saving…" : isEdit ? "Save changes" : purchaseOrder ? (noStock ? `Save ${purchaseOrder.label} as received (not into stock)` : `Receive ${purchaseOrder.label} into stock`) : "Save purchase"}
           </Button>
         </div>

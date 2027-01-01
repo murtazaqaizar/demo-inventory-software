@@ -32,7 +32,7 @@ type Db = Prisma.TransactionClient | typeof prisma;
 
 /**
  * Can this import be undone? Its products must not have been used since: not on a
- * bill, quotation, purchase or return, no saved customer price, and no stock change
+ * bill, quotation, purchase, purchase order or return, no saved customer price, and no stock change
  * except the import's own opening stock — deleting them would break those records.
  */
 export async function checkUndo(importId: string, db: Db = prisma): Promise<UndoCheck> {
@@ -45,7 +45,7 @@ export async function checkUndo(importId: string, db: Db = prisma): Promise<Undo
     orderBy: { code: "asc" },
     select: {
       code: true,
-      _count: { select: { invoiceItems: true, quotationItems: true, purchaseItems: true, creditNoteItems: true, lastPrices: true } },
+      _count: { select: { invoiceItems: true, quotationItems: true, purchaseItems: true, creditNoteItems: true, poItems: true, lastPrices: true } },
       movements: { where: { NOT: { type: "ADJUST", reason: IMPORT_OPENING_REASON } }, select: { id: true }, take: 1 },
     },
   });
@@ -56,6 +56,7 @@ export async function checkUndo(importId: string, db: Db = prisma): Promise<Undo
       c.invoiceItems && "on a bill",
       c.quotationItems && "on a quotation",
       c.purchaseItems && "on a purchase",
+      c.poItems && "on a purchase order",
       c.creditNoteItems && "on a return",
       c.lastPrices && "has a saved customer price",
       p.movements.length && "stock changed since the import",
@@ -106,6 +107,7 @@ export async function undoImport(
         invoiceItems: { none: {} },
         creditNoteItems: { none: {} },
         quotationItems: { none: {} },
+        poItems: { none: {} },
       },
     });
     await tx.productImport.update({ where: { id: importId }, data: { undoneAt: new Date(), undoneBy: username } });

@@ -1,18 +1,15 @@
 "use client";
 
-import { useActionState } from "react";
-import { createSupplier, recordSupplierPayment, restoreSupplier, type ActionResult } from "./actions";
+import { createSupplier, recordSupplierPayment, restoreSupplier } from "./actions";
 import { Button, Panel, Input, Label, Select } from "@/components/ui";
+import { useSaveForm } from "@/lib/use-save-form";
 
 export function AddSupplier() {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => createSupplier(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(createSupplier);
   return (
     <Panel pad>
       <h2 className="mb-3 font-semibold text-ink">Add supplier</h2>
-      <form action={formAction} className="grid grid-cols-1 gap-3 sm:grid-cols-4 sm:items-end">
+      <form {...form} className="grid grid-cols-1 gap-3 sm:grid-cols-4 sm:items-end">
         <div>
           <Label htmlFor="s-name">Name</Label>
           <Input id="s-name" name="name" required placeholder="Local Supplier Co." />
@@ -37,12 +34,9 @@ export function AddSupplier() {
 }
 
 export function SupplierPayment({ supplierId }: { supplierId: string }) {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => recordSupplierPayment(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(recordSupplierPayment);
   return (
-    <form action={formAction} className="flex items-center gap-1">
+    <form {...form} className="flex items-center gap-1">
       <input type="hidden" name="supplierId" value={supplierId} />
       <Input
         name="amountRs"
@@ -67,12 +61,9 @@ export function SupplierPayment({ supplierId }: { supplierId: string }) {
 }
 
 export function RestoreSupplier({ supplierId }: { supplierId: string }) {
-  const [state, formAction, pending] = useActionState(
-    async (_p: ActionResult, fd: FormData) => restoreSupplier(fd),
-    { ok: false }
-  );
+  const [state, form, pending] = useSaveForm(restoreSupplier);
   return (
-    <form action={formAction}>
+    <form {...form}>
       <input type="hidden" name="supplierId" value={supplierId} />
       <Button type="submit" variant="secondary" disabled={pending} className="px-3 py-1.5">
         {pending ? "…" : "Restore"}

@@ -1,14 +1,9 @@
 import { ForbiddenError, requirePermApi } from "@/lib/guards";
 import { LIST_TABS, listOrders } from "@/lib/website/list";
+import { csvCell } from "@/lib/csv";
 
 const STATE = { OPEN: "Not entered", MATCH: "Entered, matching", DIFF: "Entered, different", CLOSED: "Not needed" } as const;
 
-// Names, notes and addresses are typed by customers on a public website. Excel runs a
-// cell that starts with one of these as a formula, so such a cell gets a quote mark first.
-const cell = (v: string | number) => {
-  const s = typeof v === "string" && /^[=+\-@\t\r]/.test(v) && !/^-?\d+(\.\d+)?$/.test(v) ? `'${v}` : String(v);
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
 const rs = (paisa: number) => (paisa / 100).toFixed(2);
 
 export async function GET(req: Request) {
@@ -43,7 +38,7 @@ export async function GET(req: Request) {
     ]),
   ];
   const day = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Karachi" });
-  return new Response("\uFEFF" + table.map((r) => r.map(cell).join(",")).join("\r\n"), {
+  return new Response("\uFEFF" + table.map((r) => r.map(csvCell).join(",")).join("\r\n"), {
     headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="online-orders-${tab.key}-${day}.csv"`, "cache-control": "no-store" },
   });
 }
