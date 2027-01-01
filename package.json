@@ -44,6 +44,7 @@
     "verify:safety": "tsx scripts/verify-safety.mts",
     "verify:outside-cost": "tsx scripts/verify-outside-cost.mts",
     "verify:stock-entries": "tsx scripts/verify-stock-entries.mts",
+    "verify:add-stock": "tsx scripts/verify-add-stock.mts",
     "verify:accounting": "tsx scripts/verify-accounting.mts",
     "verify:money-links": "tsx scripts/verify-money-links.mts",
     "verify:money-account-required": "tsx scripts/verify-money-account-required.mts",

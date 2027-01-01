@@ -12,10 +12,13 @@ import { Prisma } from "@/generated/prisma/client";
 //   adjust   a count correction, breakage, loss, or goods put back with no
 //            return recorded: a loss when stock goes down, a gain when it goes up
 //
-// A hand count is "opening" when its reason says so (the New product form and
-// the Excel import both write "Opening stock…"), or when the product had not yet
+// A hand count is "opening" when its reason says so (the New product form, the
+// Excel import and "Add stock" all write "Opening stock…"), or when the product had not yet
 // been bought, sold, returned or sampled. After that, a correction is a real
 // change in what the shop owns.
+/** What "Add stock" on the Products page writes. Must start with "Opening" (see below). */
+export const ADD_STOCK_REASON = "Opening stock added by hand";
+
 export const STOCK_ENTRY_KIND = Prisma.sql`(
   CASE
     WHEN m."purchaseId" IS NOT NULL THEN 'purchase'

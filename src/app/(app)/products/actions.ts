@@ -15,6 +15,9 @@ import { PIECE, formatQtyUnit, qtyError, toMilli, unitOf, type Unit } from "@/li
 import { colorsOf, lineColorError, stockKey } from "@/lib/variants";
 import { getColorStockMap } from "@/lib/stock";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
+import { ADD_STOCK_REASON } from "@/lib/stock-entries";
+import { lockProducts } from "@/lib/stock-lock";
+import { TX_OPTIONS } from "@/lib/tx";
 
 // Quantities arrive as typed text ("16000", "2.5") in the category's unit and are
 // stored as thousandths (src/lib/qty.ts). Blank = 0.
@@ -185,21 +188,25 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
 const movementSchema = z.object({
   productId: z.string().min(1),
   colorId: z.string().optional(), // required when the product has colors
-  kind: z.enum(["ADJUST", "RETURN_IN", "SAMPLE_OUT"]),
+  kind: z.enum(["ADJUST", "RETURN_IN", "SAMPLE_OUT", "ADD_STOCK"], "Choose what you want to do first"),
   qty: z.string().min(1, "Enter a quantity"),
   locationId: z.string().optional(), // where (client C); blank = Shop
   reason: z.string().optional(),
 });
 
-// One control for the three hand-entered movements:
+// One control for the four hand-entered movements:
 //  - RETURN_IN: customer return back into stock (feature 6) → +qty
 //  - SAMPLE_OUT: free sample / bonus (feature 18) → −qty, cost still captured
 //  - ADJUST: manual correction → signed qty
+//  - ADD_STOCK: stock without a purchase (client request 2027-01-01) → saved
+//    as opening stock, so money and profit don't change. A minus quantity takes
+//    back a wrong entry, never more than was added this way: otherwise it could
+//    hide a real loss.
 export async function recordMovement(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
     const user = await requirePermApi("productStock");
     const parsed = movementSchema.safeParse(Object.fromEntries(formData));
-    if (!parsed.success) return { ok: false, error: "Invalid input" };
+    if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid input" };
     const { productId, colorId: rawColorId, kind, qty, reason, locationId } = parsed.data;
     const colorId = rawColorId || null;
     const location = await prisma.location.findUnique({
@@ -227,20 +234,45 @@ export async function recordMovement(formData: FormData): Promise<ActionResult> 
       kind === "RETURN_IN" ? Math.abs(milli) : kind === "SAMPLE_OUT" ? -Math.abs(milli) : milli;
 
     const defaultReason =
-      kind === "RETURN_IN" ? "Customer return" : kind === "SAMPLE_OUT" ? "Free sample / bonus" : "Manual adjustment";
+      kind === "RETURN_IN"
+        ? "Customer return"
+        : kind === "SAMPLE_OUT"
+          ? "Free sample / bonus"
+          : kind === "ADD_STOCK"
+            ? delta > 0
+              ? "Stock added"
+              : "Added stock taken back"
+            : "Manual adjustment";
 
-    await prisma.stockMovement.create({
-      data: {
-        productId,
-        type: kind,
-        qtyMilli: delta,
-        colorId,
-        locationId: location.id,
-        // cost captured so profit stays honest even on samples/returns (feature 18)
-        unitCostPaisa: product.latestCostPaisa,
-        reason: reason || defaultReason,
-      },
-    });
+    const refused = await prisma.$transaction(async (tx) => {
+      if (kind === "ADD_STOCK" && delta < 0) {
+        await lockProducts(tx, [productId]);
+        const added = await tx.stockMovement.aggregate({
+          where: { productId, colorId, locationId: location.id, type: "ADJUST", reason: ADD_STOCK_REASON },
+          _sum: { qtyMilli: true },
+        });
+        const left = added._sum.qtyMilli ?? 0;
+        if (left + delta < 0) {
+          return left > 0
+            ? `Only ${formatQtyUnit(left, unit)} was added here with Add stock, so you can't take back more than that. For broken or lost goods use Adjust ±.`
+            : "No stock was added here with Add stock, so there is nothing to take back. For broken or lost goods use Adjust ±.";
+        }
+      }
+      await tx.stockMovement.create({
+        data: {
+          productId,
+          type: kind === "ADD_STOCK" ? "ADJUST" : kind,
+          qtyMilli: delta,
+          colorId,
+          locationId: location.id,
+          // cost captured so profit stays honest even on samples/returns (feature 18)
+          unitCostPaisa: product.latestCostPaisa,
+          reason: kind === "ADD_STOCK" ? ADD_STOCK_REASON : reason || defaultReason,
+        },
+      });
+      return null;
+    }, TX_OPTIONS);
+    if (refused) return { ok: false, error: refused };
 
     await audit(
       { id: user.id, username: user.username },

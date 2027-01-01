@@ -3,6 +3,13 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Add stock without a purchase (2027-01-01)
+
+- **Products**: the stock box has a new choice, **Add stock**. Stock goes up, nothing is added to
+  Purchases, and cash, bank, supplier dues and profit stay the same.
+- The box now starts on **Choose…** instead of **Return in**, so new stock isn't entered as a return
+  by mistake.
+
 ## The full sales report on paper (2027-01-01)
 
 - **Sales report**, bill by bill: the **Margin** column was cut off when printed. Every column now

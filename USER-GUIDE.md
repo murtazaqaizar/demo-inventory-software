@@ -285,11 +285,16 @@ Each product row has a small control with a dropdown and a quantity box:
 
 | Choose | Use it when | Effect on stock |
 |---|---|---|
+| **Add stock** | You want more stock without recording a purchase | Adds pieces; **not shown in Purchases, and money and profit don't change** |
 | **Return in** | Goods come back and no money or credit is given. For a normal customer return use the **Returns** page | Adds pieces back |
 | **Sample out** | You give a free sample/bonus outside a bill | Removes pieces; the cost comes off profit as a free sample |
 | **Adjust ±** | Correcting a count, or goods broken or lost | Adds or removes (type `-5` to remove 5); the cost changes profit |
 
 The first count of a new product (opening stock) never changes profit.
+
+**Add stock** does not record what you paid or what you owe a supplier. To record that, use the
+**Purchases** page instead (not both, or the stock is counted twice). Typed the wrong number? Choose
+**Add stock** again with a minus (e.g. `-5`).
 
 Type the quantity **in the product's unit** (pieces, meters, feet…), pick the color if the
 product has colors, then tap **Apply**. With more than one location, also pick **where** — it

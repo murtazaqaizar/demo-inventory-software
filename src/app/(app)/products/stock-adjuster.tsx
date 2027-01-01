@@ -1,12 +1,20 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { recordMovement, type ActionResult } from "./actions";
 import { Button, Input, Select } from "@/components/ui";
 import { qtyStep, unitShort, type Unit } from "@/lib/qty";
 import { SHOP_LOCATION_ID, type LocationRef } from "@/lib/locations";
 
-// One control for the three hand-entered stock movements (feature 6, 18 + adjust).
+// One control for the hand-entered stock movements (feature 6, 18, adjust, add stock).
+// It starts on "Choose…": starting on "Return in" got new stock entered as returns,
+// which the income statement then showed as a gain.
+const HINT: Record<string, string> = {
+  ADD_STOCK: "Adds stock only. Not shown in Purchases, and money and profit don't change.",
+  RETURN_IN: "Only for goods a customer brings back.",
+  ADJUST: "To fix a count. This changes your profit.",
+};
+
 // colorId: which color variant the movement is for (products with colors only).
 // locations: with two or more, a small "where" choice appears (client C).
 export function StockAdjuster({
@@ -27,38 +35,54 @@ export function StockAdjuster({
     async (_prev: ActionResult, fd: FormData) => recordMovement(fd),
     { ok: false }
   );
+  const [kind, setKind] = useState("");
 
   return (
-    <form action={formAction} className="flex items-center gap-1">
+    // The form empties itself after a save, so the hint has to go with it.
+    <form action={formAction} onReset={() => setKind("")}>
       <input type="hidden" name="productId" value={productId} />
       {colorId && <input type="hidden" name="colorId" value={colorId} />}
-      <Select name="kind" defaultValue="RETURN_IN" className="w-28" aria-label="Movement type">
-        <option value="RETURN_IN">Return in</option>
-        <option value="SAMPLE_OUT">Sample out</option>
-        <option value="ADJUST">Adjust ±</option>
-      </Select>
-      {locations.length > 1 && (
-        <Select name="locationId" defaultValue={defaultLocationId ?? SHOP_LOCATION_ID} className="w-28" aria-label="Location">
-          {locations.map((l) => (
-            <option key={l.id} value={l.id}>
-              {l.name}
-            </option>
-          ))}
+      <div className="flex items-center gap-1 max-sm:flex-wrap">
+        <Select
+          name="kind"
+          defaultValue=""
+          onChange={(e) => setKind(e.target.value)}
+          className="min-w-32"
+          aria-label="Movement type"
+          required
+        >
+          <option value="" disabled>
+            Choose…
+          </option>
+          <option value="ADD_STOCK">Add stock</option>
+          <option value="RETURN_IN">Return in</option>
+          <option value="SAMPLE_OUT">Sample out</option>
+          <option value="ADJUST">Adjust ±</option>
         </Select>
-      )}
-      <Input
-        name="qty"
-        type="number"
-        step={qtyStep(unit)}
-        placeholder={unitShort(unit)}
-        className="w-20"
-        aria-label={`Quantity in ${unitShort(unit)}`}
-        required
-      />
-      <Button type="submit" variant="secondary" disabled={pending} className="px-3 py-2">
-        {pending ? "…" : "Apply"}
-      </Button>
-      {state.error && <span className="text-[13px] text-bad">{state.error}</span>}
+        {locations.length > 1 && (
+          <Select name="locationId" defaultValue={defaultLocationId ?? SHOP_LOCATION_ID} className="w-28" aria-label="Location">
+            {locations.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.name}
+              </option>
+            ))}
+          </Select>
+        )}
+        <Input
+          name="qty"
+          type="number"
+          step={qtyStep(unit)}
+          placeholder={unitShort(unit)}
+          className="w-20"
+          aria-label={`Quantity in ${unitShort(unit)}`}
+          required
+        />
+        <Button type="submit" variant="secondary" disabled={pending} className="px-3 py-2">
+          {pending ? "…" : "Apply"}
+        </Button>
+      </div>
+      {HINT[kind] && <p className="mt-1 max-w-md whitespace-normal text-[13px] text-ink-muted">{HINT[kind]}</p>}
+      {state.error && <p className="mt-1 max-w-md whitespace-normal text-[13px] text-bad">{state.error}</p>}
     </form>
   );
 }
