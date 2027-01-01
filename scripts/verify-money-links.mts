@@ -13,6 +13,7 @@
  *   bills (cash/online payments)      vs SALE_RECEIPT + bill VOID_REVERSAL
  *   cleared cheques                   vs CHEQUE_CLEAR (and refunds of cleared cheques on voided bills)
  *   customer lump-sum payments        vs CUSTOMER_PAYMENT
+ *   outside items paid on a bill      vs movements linked to that bill
  *   purchases paid on the spot        vs movements linked to the purchase
  *   supplier payments                 vs movements linked to the payment
  *   expenses                          vs EXPENSE
@@ -46,8 +47,8 @@ function check(name: string, expected: number, actual: number, detail: string[] 
   if (detail.length > 15) report.push(`        … and ${detail.length - 15} more`);
 }
 
-type Mv = { type: string; amountPaisa: number; note: string | null; purchaseId: string | null; supplierEntryId: string | null; expenseId: string | null };
-const mv = (await rows<Mv>(`select type, "amountPaisa", note, "purchaseId", "supplierEntryId", "expenseId" from "MoneyMovement"`)).map((m) => ({ ...m, amountPaisa: n(m.amountPaisa) }));
+type Mv = { type: string; amountPaisa: number; note: string | null; purchaseId: string | null; supplierEntryId: string | null; expenseId: string | null; invoiceId: string | null };
+const mv = (await rows<Mv>(`select type, "amountPaisa", note, "purchaseId", "supplierEntryId", "expenseId", "invoiceId" from "MoneyMovement"`)).map((m) => ({ ...m, amountPaisa: n(m.amountPaisa) }));
 const sum = (xs: Mv[]) => xs.reduce((s, m) => s + m.amountPaisa, 0);
 const isChequeRefund = (m: Mv) => m.type === "VOID_REVERSAL" && !m.purchaseId && (m.note ?? "").includes("refund of cleared cheque");
 
@@ -57,8 +58,25 @@ const isChequeRefund = (m: Mv) => m.type === "VOID_REVERSAL" && !m.purchaseId &&
 const billPaid = await rows<{ s: string }>(`
   select coalesce(sum(p."amountPaisa"),0) s from "InvoicePayment" p join "Invoice" i on i.id = p."invoiceId"
   where p.method in ('CASH','ONLINE') and i.status <> 'VOIDED'`);
-const billMv = mv.filter((m) => !m.purchaseId && (m.type === "SALE_RECEIPT" || (m.type === "VOID_REVERSAL" && !isChequeRefund(m))));
+const billMv = mv.filter((m) => !m.purchaseId && !m.invoiceId && (m.type === "SALE_RECEIPT" || (m.type === "VOID_REVERSAL" && !isChequeRefund(m))));
 check("Bills — cash and online payments", n(billPaid[0].s), sum(billMv));
+
+// --- 1b. Outside items paid for on the bill (2027-01-01) ----------------------
+// Checked bill by bill: qty × cost of every ticked custom line, nothing if voided.
+const outside = await rows<{ id: string; number: number; status: string; qtyMilli: number; unitCostPaisa: number }>(`
+  select i.id, i.number, i.status, it."qtyMilli", it."unitCostPaisa" from "InvoiceItem" it join "Invoice" i on i.id = it."invoiceId"
+  where it."costPaidFromId" is not null and it."productId" is null`);
+const outsideBills = new Map<string, { number: number | null; expected: number }>();
+for (const m of mv) if (m.invoiceId) outsideBills.set(m.invoiceId, { number: null, expected: 0 });
+for (const o of outside) {
+  const b = outsideBills.get(o.id) ?? { number: null, expected: 0 };
+  outsideBills.set(o.id, { number: o.number, expected: b.expected - (o.status === "ACTIVE" ? lineAmount(n(o.qtyMilli), n(o.unitCostPaisa)) : 0) });
+}
+const oBad = [...outsideBills].flatMap(([id, b]) => {
+  const found = sum(mv.filter((m) => m.invoiceId === id));
+  return found === b.expected ? [] : [`Bill #${b.number ?? id}: expected ${rs(b.expected)}, found ${rs(found)}`];
+});
+check("Outside items paid for on bills", [...outsideBills.values()].reduce((s, b) => s + b.expected, 0), sum(mv.filter((m) => m.invoiceId)), oBad);
 
 // --- 2. Cheques -------------------------------------------------------------
 const cleared = await rows<{ s: string }>(`
@@ -105,7 +123,7 @@ for (const p of purchases) {
   pExp += expected; pAct += actual;
   if (expected !== actual) pBad.push(`Purchase #${p.number} (${p.status}, ${p.onCredit ? "on credit" : `paid from ${p.paidFrom}`}): expected ${rs(expected)}, found ${rs(actual)}`);
 }
-const strayPurchase = mv.filter((m) => m.type === "PURCHASE_PAYMENT" && !m.purchaseId);
+const strayPurchase = mv.filter((m) => m.type === "PURCHASE_PAYMENT" && !m.purchaseId && !m.invoiceId);
 if (strayPurchase.length) pBad.push(`${strayPurchase.length} purchase payment(s) not linked to any purchase: ${rs(sum(strayPurchase))}`);
 check("Purchases paid in cash or bank", pExp, pAct + sum(strayPurchase), pBad);
 if (legacy.length) {

@@ -37,12 +37,14 @@ type Line = {
   qty: string;
   rateRs: string;
   costRs: string; // custom lines only
+  paidNow: boolean; // custom lines only: take the cost out of Cash or Bank with this bill
+  paidFromId: string; // the account it comes out of; "" = the first one
   isSample: boolean;
   lastHint?: string | null;
 };
 type Pay = { method: "CASH" | "CHEQUE" | "ONLINE"; amountRs: string; accountId: string; chequeNumber: string; chequeBank: string; chequeDate: string };
 
-const emptyLine: Line = { kind: "stock", productId: "", colorId: "", description: "", unitId: PIECE_UNIT_ID, qty: "", rateRs: "", costRs: "", isSample: false };
+const emptyLine: Line = { kind: "stock", productId: "", colorId: "", description: "", unitId: PIECE_UNIT_ID, qty: "", rateRs: "", costRs: "", paidNow: false, paidFromId: "", isSample: false };
 const emptyCustom: Line = { ...emptyLine, kind: "custom" };
 const emptyPay: Pay = { method: "CASH", amountRs: "", accountId: "", chequeNumber: "", chequeBank: "", chequeDate: "" };
 
@@ -60,6 +62,7 @@ export type BillSeed = {
     qty: number; // in the unit (not thousandths)
     rateRs: number;
     costRs: number;
+    costPaidFromId?: string | null; // account that paid for an outside item
     isSample: boolean;
   }[];
   payments: {
@@ -185,6 +188,8 @@ export function BillingBuilder({
           qty: String(l.qty),
           rateRs: l.isSample ? "" : String(l.rateRs),
           costRs: !l.productId && l.costRs ? String(l.costRs) : "",
+          paidNow: !l.productId && !!l.costPaidFromId,
+          paidFromId: l.costPaidFromId ?? "",
           isSample: l.isSample,
         }))
       : [{ ...emptyLine }]
@@ -208,6 +213,10 @@ export function BillingBuilder({
   // One line's amount as typed (qty × rate), shown beside the rate.
   const amountOf = (l: Line) =>
     l.isSample ? 0 : lineAmount(toMilli(l.qty || 0) || 0, Math.round((Number(l.rateRs) || 0) * 100));
+  // An outside item's whole cost (qty × cost), for "I paid for this item now".
+  const costOf = (l: Line) => lineAmount(toMilli(l.qty || 0) || 0, Math.round((Number(l.costRs) || 0) * 100));
+  // Quotations and record-only bills move no money, so they don't offer it.
+  const offerPaidNow = !isQuote && !(isOld && recordOnly) && accounts.length > 0;
   const linesPaisa = useMemo(() => lines.reduce((s, l) => s + amountOf(l), 0), [lines]);
   // Whole-bill discount in rupees (client request 2026-12-18: Rs 5,100 less a
   // Rs 100 discount = Rs 5,000). The server checks it again against the lines.
@@ -312,6 +321,7 @@ export function BillingBuilder({
               qty: Number(l.qty),
               rateRs: Number(l.rateRs) || 0,
               costRs: Number(l.costRs) || undefined,
+              costPaidFromId: offerPaidNow && l.paidNow ? l.paidFromId || accounts[0].id : undefined,
               isSample: false,
             }
       );
@@ -321,6 +331,11 @@ export function BillingBuilder({
     }
     if (Number(discountRs) < 0 || discountTooBig) {
       setError("The discount can't be more than the bill.");
+      return;
+    }
+    const noCost = offerPaidNow && lines.find((l) => l.kind === "custom" && l.paidNow && l.description.trim() && !(Number(l.costRs) > 0));
+    if (noCost) {
+      setError(`Enter your cost for ${noCost.description.trim()}, or untick "I paid for this item now".`);
       return;
     }
     const noColor = lines.find(
@@ -649,9 +664,45 @@ export function BillingBuilder({
                     {amountCell}
                     {removeBtn}
                   </div>
+                  {offerPaidNow && (
+                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px]">
+                      <label className="flex min-h-9 cursor-pointer items-center gap-2 font-medium text-ink">
+                        <input
+                          type="checkbox"
+                          checked={l.paidNow}
+                          onChange={(e) => updateLine(i, { paidNow: e.target.checked })}
+                          className="h-4 w-4 accent-[var(--color-accent)]"
+                        />
+                        I paid for this item now
+                      </label>
+                      {l.paidNow && (
+                        <div className="flex items-center gap-2">
+                          <label htmlFor={`cost-from-${i}`} className="shrink-0 text-ink-muted">
+                            Take it out of
+                          </label>
+                          <Select
+                            id={`cost-from-${i}`}
+                            value={l.paidFromId || accounts[0].id}
+                            onChange={(e) => updateLine(i, { paidFromId: e.target.value })}
+                            className="max-w-[260px]"
+                          >
+                            {accounts.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                            {l.paidFromId && !accounts.some((a) => a.id === l.paidFromId) && (
+                              <option value={l.paidFromId}>The account used before (now hidden)</option>
+                            )}
+                          </Select>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
                     <label htmlFor={`cost-${i}`} className="text-ink-muted">
-                      Your cost per {(unit ?? PIECE).name.toLowerCase()} (optional, for profit)
+                      Your cost per {(unit ?? PIECE).name.toLowerCase()}{" "}
+                      {offerPaidNow && l.paidNow ? "(what you paid)" : "(optional, for profit)"}
                     </label>
                     <div className="w-36">
                       <Input
@@ -665,6 +716,19 @@ export function BillingBuilder({
                       />
                     </div>
                   </div>
+                  {offerPaidNow && l.paidNow && (
+                    <p className="mt-2 text-[13px] text-ink-muted">
+                      {costOf(l) > 0 ? (
+                        <>
+                          <span className="font-mono text-ink">{formatPKR(costOf(l))}</span> comes out of{" "}
+                          {accounts.find((a) => a.id === (l.paidFromId || accounts[0].id))?.name ?? "that account"} when you save.
+                        </>
+                      ) : (
+                        "Enter the quantity and your cost: that amount comes out when you save."
+                      )}{" "}
+                      Don&apos;t tick this if you also enter it on the Purchases page, or it is taken twice.
+                    </p>
+                  )}
                 </div>
               );
             }

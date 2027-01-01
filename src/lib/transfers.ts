@@ -11,6 +11,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { TX_OPTIONS } from "@/lib/tx";
+import { lockProducts } from "@/lib/stock-lock";
 import { PRODUCT_INCLUDE } from "@/lib/products";
 import { productLabel } from "@/lib/product-label";
 import { formatQtyUnit, qtyError, toMilli, unitOf } from "@/lib/qty";
@@ -64,6 +65,7 @@ export async function createTransfer(input: TransferInput, username: string): Pr
   }
 
   return prisma.$transaction(async (tx): Promise<TransferOutcome> => {
+    await lockProducts(tx, ids);
     const locs = await tx.location.findMany({ where: { id: { in: [from, to] } }, select: { id: true, name: true } });
     const fromName = locs.find((l) => l.id === from)?.name;
     const toName = locs.find((l) => l.id === to)?.name;

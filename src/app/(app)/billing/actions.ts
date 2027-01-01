@@ -9,13 +9,16 @@ import { requireUserApi, requirePermApi } from "@/lib/guards";
 import { rupeesToPaisa, formatPKR } from "@/lib/money";
 import { dateFromInput } from "@/lib/dates";
 import { getLocationStockMap, getStockAtLocation } from "@/lib/stock";
+import { lockProducts } from "@/lib/stock-lock";
+import type { Prisma } from "@/generated/prisma/client";
 import { stockKey } from "@/lib/variants";
 import { SHOP_LOCATION_ID, locStockKey } from "@/lib/locations";
-import { belowCostNames, billTotal, buildLines, discountFor, discountRsSchema, itemRows, itemSchema, type BuiltLine } from "@/lib/bill-lines";
+import { belowCostNames, billTotal, billItemRows, buildLines, discountFor, discountRsSchema, itemSchema, type BuiltLine } from "@/lib/bill-lines";
 import { getCustomerBalance } from "@/lib/receivables";
 import { audit } from "@/lib/audit";
 import { can } from "@/lib/permissions";
 import { closedPeriodError } from "@/lib/period";
+import { changeOutsideCosts, outsideCostTotal, writeOutsideCosts } from "@/lib/outside-cost";
 import { cashSaleError, editLockError, sameMoney, shortStockError } from "@/lib/bill-rules";
 import { checkWebsiteRef } from "@/lib/website/bill-ref";
 import {
@@ -124,6 +127,9 @@ function oldBillProblem(d: InvoiceInput, mayEnterOld: boolean): string | null {
   if (d.recordOnly && d.payments.length > 0) {
     return "A record-only bill takes no payment. Remove the payment, or let the bill count in accounts.";
   }
+  if (d.recordOnly && d.items.some((i) => !i.productId && i.costPaidFromId)) {
+    return 'A record-only bill moves no money. Untick "I paid for this item now", or let the bill count in accounts.';
+  }
   return null;
 }
 
@@ -152,7 +158,8 @@ async function resolveLocation(locationId: string | undefined) {
 async function findShortStock(
   lines: BuiltLine[],
   location: { id: string; name: string },
-  returning = new Map<string, number>()
+  returning = new Map<string, number>(),
+  db: Prisma.TransactionClient = prisma
 ): Promise<ShortStock[]> {
   const needed = new Map<string, { productId: string; colorId: string | null; name: string; unit: string; total: number }>();
   const productIds = new Set<string>();
@@ -163,7 +170,7 @@ async function findShortStock(
     const prev = needed.get(k);
     needed.set(k, { productId: l.productId, colorId: l.colorId, name: l.name, unit: l.unit, total: (prev?.total ?? 0) + l.qtyMilli });
   }
-  const here = await getStockAtLocation(location.id, [...productIds]);
+  const here = await getStockAtLocation(location.id, [...productIds], db);
   const short: ShortStock[] = [];
   for (const [key, l] of needed) {
     const available = (here.byColor.get(key) ?? 0) + (returning.get(key) ?? 0);
@@ -172,10 +179,9 @@ async function findShortStock(
   }
   if (short.length) {
     // Only worked out when something is short — the normal save path stays one query.
-    const [everywhere, locations] = await Promise.all([
-      getLocationStockMap(short.map((s) => s.productId)),
-      prisma.location.findMany({ where: { id: { not: location.id } }, select: { id: true, name: true } }),
-    ]);
+    // One after the other: a transaction has a single connection.
+    const everywhere = await getLocationStockMap(short.map((s) => s.productId), db);
+    const locations = await db.location.findMany({ where: { id: { not: location.id } }, select: { id: true, name: true } });
     for (const s of short) {
       s.elsewhere = locations
         .map((loc) => ({ location: loc.name, available: everywhere.get(locStockKey(s.productId, s.colorId, loc.id)) ?? 0 }))
@@ -183,6 +189,22 @@ async function findShortStock(
     }
   }
   return short;
+}
+
+// What an edited bill is about to put back into `locationId` — only what it sold
+// from there, and nothing for an old paper bill, which never took any stock.
+function returningStock(
+  items: { productId: string | null; colorId: string | null; locationId: string; qtyMilli: number }[],
+  isOld: boolean,
+  locationId: string
+): Map<string, number> {
+  const returning = new Map<string, number>();
+  for (const it of items) {
+    if (isOld || !it.productId || it.locationId !== locationId) continue;
+    const k = stockKey(it.productId, it.colorId);
+    returning.set(k, (returning.get(k) ?? 0) + it.qtyMilli);
+  }
+  return returning;
 }
 
 export async function createInvoice(input: unknown): Promise<InvoiceResult> {
@@ -227,7 +249,7 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
     // Re-issue: the bill being replaced must be voidable — checked up front so the
     // user gets a clear message instead of a failed transaction.
     const replaced = d.replacesInvoiceId
-      ? await prisma.invoice.findUnique({ where: { id: d.replacesInvoiceId }, include: { quotation: { select: { id: true } } } })
+      ? await prisma.invoice.findUnique({ where: { id: d.replacesInvoiceId }, include: { quotation: { select: { id: true } }, items: { select: { productId: true } } } })
       : null;
     if (d.replacesInvoiceId) {
       // A record-only old bill (RECORD) can be re-issued too; only a voided one cannot.
@@ -295,6 +317,14 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
         : d.payments[0]?.method ?? (udhaarPaisa > 0 ? "UDHAAR" : "CASH");
 
     const result = await prisma.$transaction(async (tx) => {
+      // The check above gives the quick answer. This one decides: with the products
+      // held, nobody else can take the same stock between the check and the save.
+      if (!d.isOld) await lockProducts(tx, [...lines, ...(replaced?.items ?? [])].map((l) => l.productId));
+      if (!d.isOld && !d.confirmShortStock) {
+        const shortStock = await findShortStock(lines, location, undefined, tx);
+        if (shortStock.length > 0) return { shortStock };
+      }
+
       const invoice = await tx.invoice.create({
         data: {
           customerId: d.customerId,
@@ -308,7 +338,7 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
           status: d.recordOnly ? "RECORD" : "ACTIVE",
           discountBps,
           discountPaisa,
-          items: { create: itemRows(lines).map((r) => ({ ...r, locationId: location.id })) },
+          items: { create: billItemRows(lines, location.id) },
         },
       });
 
@@ -331,6 +361,7 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
         },
         toPaymentInputs(d.payments)
       );
+      await writeOutsideCosts(tx, { id: invoice.id, number: invoice.number, date: billDate }, lines);
 
       // Close the quotation in the same transaction, so a bill can never exist
       // without its quotation being marked accepted (or the other way round).
@@ -357,6 +388,7 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
 
       return { id: invoice.id, number: invoice.number };
     }, TX_OPTIONS);
+    if ("shortStock" in result) return { ok: false, shortStock: result.shortStock };
 
     await audit(
       { id: user.id, username: user.username },
@@ -367,7 +399,7 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
         discountPaisa ? ` after ${formatPKR(discountPaisa)} discount` : ""
       }${
         d.recordOnly ? " (record only)" : udhaarPaisa > 0 ? ` (${formatPKR(udhaarPaisa)} on udhaar)` : ""
-      }${d.isOld && d.oldBillNo ? ` — paper bill ${d.oldBillNo}` : ""}${quotation ? ` — from quotation Q-${quotation.number}` : ""}${
+      }${d.isOld && d.oldBillNo ? ` — paper bill ${d.oldBillNo}` : ""}${outsideCostTotal(lines) ? ` — ${formatPKR(outsideCostTotal(lines))} paid out for outside items` : ""}${quotation ? ` — from quotation Q-${quotation.number}` : ""}${
         location.id !== SHOP_LOCATION_ID ? ` — sold from ${location.name}` : ""
       }${replaced ? ` — re-issue of bill #${replaced.number}` : ""}${
         d.confirmShortStock ? ` — sold past stock: ${d.shortStockReason}` : ""
@@ -435,13 +467,7 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     // count them if they were sold from the location this bill now uses (and
     // took stock at all: an old paper bill never did).
     if (!d.isOld && !d.confirmShortStock) {
-      const returning = new Map<string, number>();
-      for (const it of old.items) {
-        if (old.isOld || !it.productId || it.locationId !== location.id) continue;
-        const k = stockKey(it.productId, it.colorId);
-        returning.set(k, (returning.get(k) ?? 0) + it.qtyMilli);
-      }
-      const shortStock = await findShortStock(lines, location, returning);
+      const shortStock = await findShortStock(lines, location, returningStock(old.items, old.isOld, location.id));
       if (shortStock.length > 0) return { ok: false, shortStock };
     }
     const shortErr = shortStockError(d, user.role);
@@ -500,7 +526,19 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     const newPayments = toPaymentInputs(d.payments);
     const moneyUnchanged = newDate.getTime() === old.date.getTime() && sameMoney(old.payments, newPayments);
 
-    await prisma.$transaction(async (tx) => {
+    const shortNow = await prisma.$transaction(async (tx) => {
+      // Checked again with the products held, as in createInvoice. The bill's own
+      // lines are read again too: someone else may have just edited it.
+      await lockProducts(tx, [...lines, ...old.items].map((l) => l.productId));
+      if (!d.isOld && !d.confirmShortStock) {
+        const itemsNow = await tx.invoiceItem.findMany({
+          where: { invoiceId: old.id },
+          select: { productId: true, colorId: true, locationId: true, qtyMilli: true },
+        });
+        const shortStock = await findShortStock(lines, location, returningStock(itemsNow, old.isOld, location.id), tx);
+        if (shortStock.length > 0) return shortStock;
+      }
+
       // 1) reverse old money — the cheque this bill created never really existed,
       //    so it is removed rather than bounced.
       if (!moneyUnchanged) {
@@ -530,7 +568,7 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
           status: d.recordOnly ? "RECORD" : "ACTIVE",
           discountBps,
           discountPaisa,
-          items: { create: itemRows(lines).map((r) => ({ ...r, locationId: location.id })) },
+          items: { create: billItemRows(lines, location.id) },
         },
       });
 
@@ -552,7 +590,10 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
           newPayments
         );
       }
+      await changeOutsideCosts(tx, { id: old.id, number: old.number, oldDate: old.date, date: newDate }, lines);
+      return null;
     }, TX_OPTIONS);
+    if (shortNow) return { ok: false, shortStock: shortNow };
 
     await audit(
       { id: user.id, username: user.username },
@@ -563,7 +604,7 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
         discountPaisa ? ` after ${formatPKR(discountPaisa)} discount` : ""
       }${
         d.recordOnly ? " (record only)" : ""
-      }${d.confirmShortStock ? ` — sold past stock: ${d.shortStockReason}` : ""}`
+      }${outsideCostTotal(lines) ? ` — ${formatPKR(outsideCostTotal(lines))} paid out for outside items` : ""}${d.confirmShortStock ? ` — sold past stock: ${d.shortStockReason}` : ""}`
     );
     // The website order's own history: its bill changed, or was linked or unlinked.
     const actor = { id: user.id, username: user.username };

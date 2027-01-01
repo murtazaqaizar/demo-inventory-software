@@ -22,6 +22,9 @@ export const itemSchema = z.object({
   qty: z.coerce.number().positive("Quantity must be more than zero"),
   rateRs: z.coerce.number().min(0).default(0),
   costRs: z.coerce.number().min(0).optional(), // custom lines only: what it cost you
+  // Custom lines on a bill only: the Cash or Bank account that paid for it, when
+  // "I paid for this item now" is ticked. Quotations never move money.
+  costPaidFromId: z.string().optional(),
   isSample: z.boolean().default(false),
 });
 
@@ -71,6 +74,10 @@ export async function buildLines(
       const unit = (it.unitId && customUnits.get(it.unitId)) || PIECE;
       const e = qtyError(qtyMilli, unit);
       if (e) return { error: `${it.description}: ${e}` };
+      const unitCostPaisa = it.costRs ? rupeesToPaisa(it.costRs) : 0;
+      if (it.costPaidFromId && unitCostPaisa <= 0) {
+        return { error: `${it.description}: enter your cost, or untick "I paid for this item now".` };
+      }
       lines.push({
         productId: null,
         description: it.description,
@@ -78,7 +85,8 @@ export async function buildLines(
         qtyMilli,
         colorId: null,
         ratePaisa,
-        unitCostPaisa: it.costRs ? rupeesToPaisa(it.costRs) : 0,
+        unitCostPaisa,
+        costPaidFromId: it.costPaidFromId || null,
         isSample: it.isSample,
         name: it.description,
       });
@@ -117,3 +125,8 @@ export const itemRows = (lines: BuiltLine[]) =>
     unitCostPaisa: l.unitCostPaisa,
     isSample: l.isSample,
   }));
+
+// A bill's rows also keep where the stock came from and which account paid for an
+// outside item. Quotation rows (itemRows alone) have neither.
+export const billItemRows = (lines: BuiltLine[], locationId: string) =>
+  itemRows(lines).map((r, i) => ({ ...r, locationId, costPaidFromId: lines[i].costPaidFromId ?? null }));

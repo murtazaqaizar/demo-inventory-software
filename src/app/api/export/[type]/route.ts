@@ -1,12 +1,14 @@
 import { prisma } from "@/lib/prisma";
 import { fromMilli, lineAmount, unitOf, unitShort } from "@/lib/qty";
-import { requirePermApi, ForbiddenError } from "@/lib/guards";
+import { requireOwnerApi, requirePermApi, ForbiddenError } from "@/lib/guards";
 import { docTotal, getAging, getCustomerLedgers, getLaterPaidByInvoice, sumPaid, PAYMENTS_WITH_CHEQUE } from "@/lib/receivables";
 import { getColorStockMap, getLocationStockMap, getStockMap } from "@/lib/stock";
 import { locStockKey } from "@/lib/locations";
 import { COLOR_FIELDS, PRODUCT_BRAND, listLocations } from "@/lib/products";
 import { colorsOf, stockKey } from "@/lib/variants";
 import { getIncomeStatement, resolvePeriod } from "@/lib/reports";
+import { getBalanceSheet } from "@/lib/balance-sheet";
+import { dateInputValue } from "@/lib/dates";
 
 const rs = (paisa: number) => (paisa / 100).toFixed(2);
 
@@ -29,14 +31,15 @@ export async function GET(
   req: Request,
   ctx: { params: Promise<{ type: string }> }
 ) {
+  const { type } = await ctx.params;
   try {
-    await requirePermApi("reports");
+    // The balance sheet shows every bank balance, so it is the owner's alone.
+    await (type === "balance-sheet" ? requireOwnerApi() : requirePermApi("reports"));
   } catch (e) {
     if (e instanceof ForbiddenError) return Response.json({ error: e.message }, { status: 403 });
     throw e;
   }
 
-  const { type } = await ctx.params;
   const url = new URL(req.url);
   let rows: (string | number)[][] = [];
   let name = type;
@@ -181,6 +184,7 @@ export async function GET(
         ["Gross profit", rs(statement.grossPaisa)],
         ["Operating expenses", rs(-statement.expensesPaisa)],
         ["Free samples (marketing)", rs(-statement.samplesCostPaisa)],
+        ["Stock losses and corrections", rs(-statement.stockLossPaisa || 0)],
         ["Net profit", rs(statement.netPaisa)],
         [],
         ["Profit per product"],
@@ -199,6 +203,26 @@ export async function GET(
         ]);
       }
       name = `income-statement-${period.label.replace(/\s+/g, "-")}`;
+      break;
+    }
+
+    case "balance-sheet": {
+      const b = await getBalanceSheet();
+      const section = (title: string, lines: { label: string; amountPaisa: number }[], totalLabel: string, total: number) => [
+        [title],
+        ...lines.map((l) => [l.label, rs(l.amountPaisa)]),
+        [totalLabel, rs(total)],
+        [],
+      ];
+      rows = [
+        [`Balance sheet as at ${dateInputValue(b.asAt)}`],
+        ["", "Amount (Rs)"],
+        [],
+        ...section("ASSETS", b.assets, "Total assets", b.totalAssetsPaisa),
+        ...section("LIABILITIES", b.liabilities, "Total liabilities", b.totalLiabilitiesPaisa),
+        ...section("OWNER'S EQUITY", [...b.equity, ...b.oneSided], "Total owner's equity", b.totalEquityPaisa),
+        ["Liabilities + owner's equity", rs(b.totalLiabilitiesPaisa + b.totalEquityPaisa)],
+      ];
       break;
     }
 

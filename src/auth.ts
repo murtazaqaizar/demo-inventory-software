@@ -1,14 +1,18 @@
-import NextAuth from "next-auth";
+import NextAuth, { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
-import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { prisma } from "@/lib/prisma";
+import { checkPassword, isExpired, passwordStamp } from "@/lib/login-guard";
 import type { Role } from "@/generated/prisma/enums";
 
 const credentialsSchema = z.object({
   username: z.string().min(1),
   password: z.string().min(1),
 });
+
+// Told apart from a wrong password only after the right password was typed.
+export class ExpiredLogin extends CredentialsSignin {
+  code = "expired";
+}
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   session: { strategy: "jwt" },
@@ -20,16 +24,18 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const parsed = credentialsSchema.safeParse(creds);
         if (!parsed.success) return null;
 
-        const user = await prisma.user.findUnique({
-          where: { username: parsed.data.username.toLowerCase() },
-        });
+        const user = await checkPassword(parsed.data.username, parsed.data.password);
         if (!user) return null;
         if (!user.active) return null; // deactivated logins can't sign in
+        if (isExpired(user)) throw new ExpiredLogin();
 
-        const valid = await bcrypt.compare(parsed.data.password, user.passwordHash);
-        if (!valid) return null;
-
-        return { id: user.id, name: user.name, username: user.username, role: user.role };
+        return {
+          id: user.id,
+          name: user.name,
+          username: user.username,
+          role: user.role,
+          passwordStamp: passwordStamp(user.passwordHash),
+        };
       },
     }),
   ],
@@ -38,6 +44,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       if (user) {
         token.role = user.role;
         token.username = user.username;
+        token.passwordStamp = user.passwordStamp;
       }
       return token;
     },
@@ -46,6 +53,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         session.user.id = token.sub as string;
         session.user.role = token.role as Role;
         session.user.username = (token.username as string) ?? "";
+        session.user.passwordStamp = (token.passwordStamp as string) ?? "";
       }
       return session;
     },

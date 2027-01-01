@@ -1,8 +1,9 @@
-import { signIn } from "@/auth";
+import { ExpiredLogin, signIn } from "@/auth";
 import { AuthError } from "next-auth";
 import { redirect } from "next/navigation";
 import { PasswordInput } from "@/components/password-input";
 import { inputClass } from "@/components/ui";
+import { EXPIRED_ERROR, SIGN_IN_ERROR } from "@/lib/login-guard";
 
 export default async function LoginPage({
   searchParams,
@@ -20,6 +21,7 @@ export default async function LoginPage({
         redirectTo: "/",
       });
     } catch (err) {
+      if (err instanceof ExpiredLogin) redirect("/login?error=expired");
       if (err instanceof AuthError) redirect("/login?error=1");
       throw err; // re-throw the internal redirect signIn uses on success
     }
@@ -44,7 +46,11 @@ export default async function LoginPage({
           <p className="rounded-control border border-bad/30 bg-bad-soft px-3.5 py-2.5 text-[15px] text-bad">
             {error === "inactive"
               ? "This login has been switched off. Ask the owner, or sign in with another login."
-              : "Invalid username or password."}
+              : error === "stale"
+                ? "Please sign in again. This happens after a password change."
+                : error === "expired"
+                  ? EXPIRED_ERROR
+                  : SIGN_IN_ERROR}
           </p>
         )}
 

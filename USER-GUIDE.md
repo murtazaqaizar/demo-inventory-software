@@ -24,7 +24,7 @@ No technical knowledge needed. Keep it handy for the first few weeks.
 14. [Cash & Bank](#14-cash--bank)
 15. [Expenses](#15-expenses)
 16. [Reports & Profit](#16-reports--profit)
-17. [Changing passwords](#17-changing-passwords)
+17. [Changing passwords and demo logins](#17-changing-passwords-and-demo-logins)
 18. [Daily / weekly / monthly routine](#18-daily--weekly--monthly-routine)
 19. [What the system does NOT do](#19-what-the-system-does-not-do)
 20. [Common questions & problems](#20-common-questions--problems)
@@ -55,7 +55,7 @@ It works on the office computer **and** on your phone, and your data is stored s
 > **Tip:** If you're unsure what you typed, tap **Show** next to the password box to reveal it.
 
 **Your login details are provided separately by your developer.** The very first thing you
-should do is change both passwords — see [section 17](#17-changing-passwords).
+should do is change both passwords — see [section 17](#17-changing-passwords-and-demo-logins).
 
 To log out, tap **Sign out** at the bottom of the menu.
 
@@ -144,7 +144,7 @@ The system fits phone screens automatically.
 Do these steps **in this order** — later steps depend on earlier ones.
 
 ### Step 1 — Change both passwords
-Go to **Users** → set a new password for Owner and for Staff. (See [section 17](#17-changing-passwords).)
+Go to **Users** → set a new password for Owner and for Staff. (See [section 17](#17-changing-passwords-and-demo-logins).)
 
 ### Step 2 — Check your units (and stock locations)
 Go to **Categories** → **Units**. Make sure every unit you sell in is there — Piece, Meter,
@@ -285,9 +285,16 @@ Each product row has a small control with a dropdown and a quantity box:
 
 | Choose | Use it when | Effect on stock |
 |---|---|---|
-| **Return in** | A customer brings goods back | Adds pieces back |
-| **Sample out** | You give a free sample/bonus outside a bill | Removes pieces (cost still recorded) |
-| **Adjust ±** | Correcting a counting mistake | Adds or removes (type `-5` to remove 5) |
+| **Add stock** | You want more stock without recording a purchase | Adds pieces; **not shown in Purchases, and money and profit don't change** |
+| **Return in** | Goods come back and no money or credit is given. For a normal customer return use the **Returns** page | Adds pieces back |
+| **Sample out** | You give a free sample/bonus outside a bill | Removes pieces; the cost comes off profit as a free sample |
+| **Adjust ±** | Correcting a count, or goods broken or lost | Adds or removes (type `-5` to remove 5); the cost changes profit |
+
+The first count of a new product (opening stock) never changes profit.
+
+**Add stock** does not record what you paid or what you owe a supplier. To record that, use the
+**Purchases** page instead (not both, or the stock is counted twice). Typed the wrong number? Choose
+**Add stock** again with a minus (e.g. `-5`).
 
 Type the quantity **in the product's unit** (pieces, meters, feet…), pick the color if the
 product has colors, then tap **Apply**. With more than one location, also pick **where** — it
@@ -372,6 +379,17 @@ line before saving. A free sample line shows **Free**.
   appears listing the products before saving. You can tap **Save anyway** if the deal is
   intentional, or **Go back** to fix the price.
   *(Staff see the warning but never see the actual cost figure.)*
+
+### Paying for an outside item from the bill
+On a **+ Custom item** line, tick **I paid for this item now**, choose **Cash** or the **bank account** you
+paid from, and type **your cost**. When you save the bill, quantity × cost comes out of that account. It
+shows in Cash & Bank as "Bill #… bought … from outside".
+
+- Not ticked: no money moves. The cost is only used to work out your profit, as before.
+- Editing the bill corrects the money. Voiding the bill puts it back. If you really did spend it, enter it
+  again on Purchases or Expenses.
+- Don't also enter the same item on the **Purchases** page, or the money is taken out twice.
+- Profit doesn't change with the tick: the cost is counted once either way.
 
 ### d) Free samples / bonus items
 Tick **Free sample / bonus** on a line (e.g. "buy 10 get 1 free"). The rate becomes blank,
@@ -646,10 +664,37 @@ Sales                        (everything you billed)
  − Cost of goods sold        (what those goods cost you)
 = Gross profit
  − Operating expenses        (electricity, salaries, transport …)
- − Free samples (marketing)  (cost of giveaways)
+ − Free samples (marketing)  (cost of giveaways, on bills and from the Products page)
+ − Stock losses & corrections (goods broken, lost or counted short; a gain adds back)
 = Net profit                 ← the real number
 ```
 Owner drawings are **excluded** — taking money out is not a business loss.
+
+When goods are returned, profit takes back the cost they were **sold at**, not today's cost.
+
+### Balance sheet
+*Owner login only.* **Reports → Print → Balance sheet**. It shows how the shop stands right now:
+
+- **Assets**: cash and bank, cheques not cleared yet, what customers owe you, and stock at average cost.
+- **Liabilities**: what you owe suppliers, and advances customers have paid.
+- **Owner's equity**: your share. It lists where it came from: opening amounts, profit, less drawings.
+
+The line at the bottom should say **Balanced**. If it says an amount is not explained by the
+records, something is missing or was changed outside the app: ask for it to be checked.
+
+Some amounts have only one side recorded, for example when you edit a product's cost by hand.
+They are listed on their own lines, with the reason under the sheet.
+
+The sheet is always **as of now**. It can't show a past date, because old average costs are not
+kept. To keep a record, print it or download it for Excel at each month end.
+
+### See or remove the entries behind samples and corrections
+Tap **See entries** next to **Free samples** or **Stock losses & corrections**. You see each entry
+made on the Products page (they have no bill or voucher) and each sample given on a bill.
+
+If an entry was a mistake and a second entry was made to undo it, the **owner** can tick **both**,
+type a reason and tap **Remove for good**. Only entries that cancel each other out have a tick box,
+so your stock never changes. To take out a sample that is on a bill, edit or void the bill.
 
 ### Profit per product
 A table showing, for every product sold in that period: pieces sold, revenue, cost, and
@@ -684,20 +729,36 @@ How many active products you have, how many are low, and the list of low-stock i
 than one stock location, a small table shows the stock and its value **in each location**; the
 Excel stock export also gets a quantity column per location.
 
-> **One thing to know about profit:** the system values sales at the **most recent cost** you
-> paid. While you still have older, cheaper stock on the shelf, profit may read slightly high
-> for a short period. This is normal and fine for internal tracking.
+> **One thing to know about profit:** the system values sales at the product's **average cost**
+> on the day of the sale. A purchase at a new price moves the average for later sales only.
 
 ---
 
-## 17. Changing passwords
+## 17. Changing passwords and demo logins
+
+### Giving a client a demo login
+*Owner only.* Go to **Users** → **New demo login**.
+1. Type the **Client name**. The username is made from it.
+2. Type a **Password** or tap **Generate**.
+3. Choose how long it works: 24 hours, 48 hours, 7 days, or up to the end of a date.
+4. Tap **Create demo login**, then **Copy message**, and paste it to the client. The password can't be
+   shown again.
+
+It opens Billing (and making bills), Products and Customer Credit only. To show more, tick more pages
+under that login. When the time ends, the client's next click takes them to the sign-in page. Under
+**Logins**, **Add 24 hours** gives more time and **Deactivate** ends it early.
+
+### Changing a password
 
 *Owner only.* Go to **Users**. You'll see both accounts (Owner and Staff).
 
 For the account you want to change:
-1. Type the **New password** (at least 6 characters).
+1. Type the **New password** (at least 8 characters).
 2. Type it again in **Confirm**.
 3. Tap **Update owner** / **Update staff**.
+
+Every phone and computer signed in with the old password is signed out, including yours if you
+changed your own. Sign in again with the new one.
 
 A green confirmation appears. Tap **Show** if you want to check what you typed.
 
@@ -761,18 +822,26 @@ Use **Adjust ±** on the product to correct it — enter the difference (e.g. `-
 recorded as an adjustment so the history stays traceable.
 
 **A customer returned goods.**
-Use **Return in** on that product for the number of pieces. If they should also get money or
-credit back, record it on their account. If the bill had a discount, enter the **rate after the
+Go to **Returns → New return**. It puts the goods back and settles the money together. For a
+custom item you can type what it cost you; left blank, the cost on their bill is used when the
+name matches. If the bill had a discount, enter the **rate after the
 discount** on the return (for example a Rs 1,000 item on a 10% discount bill returns at Rs 900),
 so the customer gets back what they actually paid.
 
 **The profit looks too high.**
-See the note in [section 16](#16-reports--profit) — the latest-cost method can read slightly
-high while cheaper old stock remains. It evens out.
+Check that each product's cost is right (Products page) and that custom items on bills have a
+cost: an item with no cost counts as pure profit. See [section 16](#16-reports--profit).
 
 **Do I need to save or back up?**
-No. Everything saves the moment you tap the button, and the data lives online with automatic
-backups. If your phone or computer breaks, your records are safe — just log in from another device.
+Saving: no. Everything saves the moment you tap the button, and the data lives online. If your phone
+or computer breaks, your records are safe — just log in from another device.
+
+Backups: ask whoever looks after your system how often a backup is taken and when the last one was.
+Automatic daily backups depend on the hosting plan, so don't assume you have them.
+
+**It says my login is paused, or my right password is refused.**
+After 5 wrong tries a login is paused for 15 minutes. Wait, then try again. The Owner can also end
+the pause at once by setting a new password in **Users**. Wrong tries show in the **Activity log**.
 
 **Can two people use it at once?**
 Yes. The Owner and Staff can both be logged in on different devices at the same time.

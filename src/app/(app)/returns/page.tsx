@@ -18,29 +18,35 @@ import {
   thClass,
   thNumClass,
 } from "@/components/ui";
+import { Pagination } from "@/components/list-controls";
+
+const PAGE_SIZE = 50;
 
 export default async function ReturnsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ group?: string }>;
+  searchParams: Promise<{ group?: string; page?: string }>;
 }) {
   await requirePage("returns");
 
   const sp = await searchParams;
   const group = sp.group === "cust" ? "cust" : "date";
 
+  const total = await prisma.creditNote.count();
+  const page = Math.min(Math.max(1, parseInt(sp.page ?? "1", 10) || 1), Math.max(1, Math.ceil(total / PAGE_SIZE)));
   const notes = await prisma.creditNote.findMany({
     orderBy:
       group === "cust"
-        ? [{ customer: { name: "asc" } }, { date: "desc" }]
-        : { date: "desc" },
-    take: 50,
+        ? [{ customer: { name: "asc" } }, { date: "desc" }, { number: "desc" }]
+        : [{ date: "desc" }, { number: "desc" }],
+    skip: (page - 1) * PAGE_SIZE,
+    take: PAGE_SIZE,
     include: { customer: true, items: true },
   });
 
   const rows = notes.map((n) => ({
     n,
-    total: sumLines(n.items),
+    credit: sumLines(n.items),
     key: group === "cust" ? n.customer.name : n.date.toLocaleDateString("en-PK"),
   }));
 
@@ -93,7 +99,7 @@ export default async function ReturnsPage({
               </thead>
               <tbody>
                 {groups.map((g) => {
-                  const sum = g.items.reduce((s, r) => s + r.total, 0);
+                  const sum = g.items.reduce((s, r) => s + r.credit, 0);
                   return (
                     <GroupRow
                       key={g.key}
@@ -102,12 +108,13 @@ export default async function ReturnsPage({
                       aggregateSpan={3}
                       aggregate={
                         <>
-                          {g.items.length} return{g.items.length > 1 ? "s" : ""} ·{" "}
+                          {g.items.length} return{g.items.length > 1 ? "s" : ""}
+                          {total > PAGE_SIZE ? " on this page" : ""} ·{" "}
                           {formatPKR(sum)}
                         </>
                       }
                     >
-                      {g.items.map(({ n, total }) => (
+                      {g.items.map(({ n, credit }) => (
                         <tr key={n.id} className={rowClass}>
                           <td className={`${tdClass} font-mono`} data-label="Return">
                             #{n.number}
@@ -137,7 +144,7 @@ export default async function ReturnsPage({
                             {n.reason ?? "—"}
                           </td>
                           <td className={`${tdNumClass} font-medium`} data-label="Credit">
-                            {formatPKR(total)}
+                            {formatPKR(credit)}
                           </td>
                         </tr>
                       ))}
@@ -149,6 +156,14 @@ export default async function ReturnsPage({
           </div>
         </Panel>
       )}
+
+      <Pagination
+        basePath="/returns"
+        page={page}
+        pageSize={PAGE_SIZE}
+        total={total}
+        params={{ group: group === "cust" ? group : undefined }}
+      />
     </div>
   );
 }

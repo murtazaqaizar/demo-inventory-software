@@ -11,6 +11,7 @@
 import { closedPeriodError } from "@/lib/period";
 import { accountIdOrThrow, MissingMoneyAccountError } from "@/lib/money-accounts";
 import { isToday } from "@/lib/dates";
+import { reverseOutsideCosts } from "@/lib/outside-cost";
 import type { Prisma } from "@/generated/prisma/client";
 import type { PaymentMethod } from "@/generated/prisma/enums";
 
@@ -28,6 +29,8 @@ export type SaleLine = {
   ratePaisa: number; // per one unit
   unitCostPaisa: number; // per one unit
   isSample: boolean;
+  // Custom lines only: the account that paid for the goods (see outside-cost.ts).
+  costPaidFromId?: string | null;
 };
 
 type StockLine = SaleLine & { productId: string };
@@ -332,6 +335,8 @@ export async function voidInvoiceTx(
   invoiceId: string,
   by: { userId: string | null; reason: string }
 ): Promise<{ ok: true; number: number; customerName: string; websiteRef: string | null } | { ok: false; error: string }> {
+  // Held first, so two people voiding the same bill can't both put its stock back.
+  await tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "id" = ${invoiceId} FOR NO KEY UPDATE`;
   const invoice = await tx.invoice.findUnique({
     where: { id: invoiceId },
     include: { items: true, payments: true, customer: true, quotation: { select: { id: true } } },
@@ -353,6 +358,11 @@ export async function voidInvoiceTx(
   await reverseInvoiceMoney(tx, invoice.payments, {
     note: `Bill #${invoice.number} voided`,
     chequeAction: "bounce",
+    date: isToday(invoice.createdAt) ? invoice.date : undefined,
+  });
+  // Money the bill paid out for outside items comes back, on the same day rule.
+  await reverseOutsideCosts(tx, invoiceId, {
+    note: `Bill #${invoice.number} voided: outside item money put back`,
     date: isToday(invoice.createdAt) ? invoice.date : undefined,
   });
   await tx.invoice.update({

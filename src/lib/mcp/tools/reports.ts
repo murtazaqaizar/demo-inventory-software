@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/permissions";
 import { getIncomeStatement, getSalesTotals, resolvePeriod } from "@/lib/reports";
+import { getBalanceSheet } from "@/lib/balance-sheet";
 import { CUSTOM_ITEMS, getSalesReport, NO_BRAND } from "@/lib/sales-report";
 import { docTotal, getAging, getOutstandingBills, lineTotal } from "@/lib/receivables";
 import { buildStatement } from "@/lib/statement";
@@ -209,7 +210,7 @@ export function registerReportTools(server: McpServer, actor: McpActor, origin: 
       {
         title: "Get income statement & product profit",
         description:
-          "Returns the income statement (sales, COGS, gross profit, expenses, free-sample cost, net profit) and per-product profit breakdown for a month (YYYY-MM) or year (YYYY). Requires reports and cost permissions.",
+          "Returns the income statement (sales, COGS, gross profit, expenses, free-sample cost, stock losses and corrections, net profit) and per-product profit breakdown for a month (YYYY-MM) or year (YYYY). Requires reports and cost permissions.",
         inputSchema: z.strictObject({
           month: monthSchema.optional(),
           year: yearSchema.optional(),
@@ -244,6 +245,7 @@ export function registerReportTools(server: McpServer, actor: McpActor, origin: 
               grossMarginPct,
               expenses: money(statement.expensesPaisa),
               samplesCost: money(statement.samplesCostPaisa),
+              stockLosses: money(statement.stockLossPaisa), // negative = a gain
               netProfit: money(statement.netPaisa),
               netMarginPct,
             },
@@ -260,6 +262,39 @@ export function registerReportTools(server: McpServer, actor: McpActor, origin: 
               profit: money(p.profitPaisa),
             })),
             reportUrl: `${origin}/reports`,
+          };
+        })
+    );
+  }
+
+  // 10b. get_balance_sheet: every bank balance is on it, so owner only, as on the web
+  if (actor.role === "OWNER") {
+    server.registerTool(
+      "get_balance_sheet",
+      {
+        title: "Get balance sheet (as of now)",
+        description:
+          "Returns the balance sheet as it stands now: assets (cash and bank, uncleared cheques, customer dues, stock), liabilities (supplier dues, customer advances) and owner's equity. 'oneSided' lists amounts where only one side was ever recorded; 'unexplained' should be zero. Owner only. Past dates are not available.",
+        inputSchema: z.strictObject({}),
+        annotations: READ_ONLY_ANNOTATIONS,
+      },
+      () =>
+        runTool(async () => {
+          if (actor.role !== "OWNER") throw new McpToolError("Permission denied: owner only.");
+          const b = await getBalanceSheet();
+          const lines = (rows: { label: string; amountPaisa: number }[]) =>
+            rows.map((r) => ({ label: r.label, amount: money(r.amountPaisa) }));
+          return {
+            asAt: dateInputValue(b.asAt),
+            assets: lines(b.assets),
+            totalAssets: money(b.totalAssetsPaisa),
+            liabilities: lines(b.liabilities),
+            totalLiabilities: money(b.totalLiabilitiesPaisa),
+            equity: lines(b.equity),
+            oneSided: b.oneSided.map((r) => ({ label: r.label, amount: money(r.amountPaisa), why: r.why })),
+            totalEquity: money(b.totalEquityPaisa),
+            unexplained: money(b.unexplainedPaisa),
+            reportUrl: `${origin}/reports/balance-sheet`,
           };
         })
     );

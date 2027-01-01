@@ -12,13 +12,14 @@ import {
   applyAverageCost,
   applyPurchaseEffects,
   costLines,
-  findShortProducts,
-
+  purchaseVoidBlocker,
   reversePurchaseEffects,
+  soldAlreadyError,
   stockDelta,
   voidPurchaseEffects,
 } from "@/lib/purchasing";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
+import { lockProducts } from "@/lib/stock-lock";
 import { closedPeriodError } from "@/lib/period";
 import { isToday } from "@/lib/dates";
 import { audit } from "@/lib/audit";
@@ -252,15 +253,19 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
     // Old lines come out of where they were received; new lines go into `location`.
     // A no-stock purchase (before or after) has no stock on that side.
     const delta = stockDelta(existing.noStock ? [] : existing.items, d.noStock ? [] : computed, location.id);
-    const short = await findShortProducts(prisma, delta);
-    if (short.length > 0) {
-      return {
-        ok: false,
-        error: `Those pieces are already sold, so stock would go negative for: ${short.join(", ")}. Void the bills or adjust stock first.`,
-      };
-    }
 
-    await prisma.$transaction(async (tx) => {
+    const refused = await prisma.$transaction(async (tx) => {
+      // Checked with the products held, so a sale can't slip in before the save.
+      await lockProducts(tx, [...existing.items, ...computed].map((l) => l.productId));
+      // Every edit writes new lines, so different ids mean someone else just saved it.
+      const now = await tx.purchase.findUnique({ where: { id: existing.id }, select: { status: true, items: { select: { id: true } } } });
+      const ids = (items: { id: string }[]) => items.map((it) => it.id).sort().join();
+      if (now?.status !== "ACTIVE" || ids(now.items) !== ids(existing.items)) {
+        return "Someone else just changed this purchase. Refresh the page and try again.";
+      }
+      const sold = await soldAlreadyError(tx, delta);
+      if (sold) return sold;
+
       // Take the old lines out of the average and put the new ones in, before the
       // stock rows change (applyAverageCost reads units on hand).
       await applyAverageCost(
@@ -286,7 +291,9 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
       });
 
       await applyPurchaseEffects(tx, purchase, computed, totalValue, location.id);
+      return null;
     }, TX_OPTIONS);
+    if (refused) return { ok: false, error: refused };
 
     await audit(
       { id: user.id, username: user.username },
@@ -324,24 +331,23 @@ export async function voidPurchase(formData: FormData): Promise<ActionResult> {
     });
     if (!purchase) return { ok: false, error: "Purchase not found" };
     if (purchase.status === "VOIDED") return { ok: false, error: "Already voided" };
-    const closed = await closedPeriodError(purchase.date, `Purchase #${purchase.number}`);
-    if (closed) return { ok: false, error: closed };
 
-    const delta = stockDelta(purchase.noStock ? [] : purchase.items);
-    const short = await findShortProducts(prisma, delta);
-    if (short.length > 0) {
-      return {
-        ok: false,
-        error: `Those pieces are already sold, so stock would go negative for: ${short.join(", ")}. Void the bills or adjust stock first.`,
-      };
-    }
+    const blocked = await prisma.$transaction(async (tx) => {
+      // Checked with the products held, so neither a sale nor a second void of the
+      // same purchase can slip in before the save.
+      await lockProducts(tx, purchase.items.map((it) => it.productId));
+      const now = await tx.purchase.findUnique({ where: { id: purchaseId }, select: { status: true } });
+      if (now?.status !== "ACTIVE") return "Already voided";
+      const refused = await purchaseVoidBlocker(tx, purchase);
+      if (refused) return refused;
 
-    await prisma.$transaction(async (tx) => {
       if (!purchase.noStock) await applyAverageCost(tx, costLines(purchase.items), []);
       // Stock back out of where it was received, the supplier charge and any
       // cash/bank payment reversed, and a purchase order it came from re-opened.
       await voidPurchaseEffects(tx, purchase, reason);
+      return null;
     }, TX_OPTIONS);
+    if (blocked) return { ok: false, error: blocked };
 
     await audit(
       { id: user.id, username: user.username },

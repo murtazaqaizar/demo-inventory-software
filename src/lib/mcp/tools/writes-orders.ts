@@ -6,8 +6,10 @@ import { audit } from "@/lib/audit";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { dateFromInput, dateInputValue } from "@/lib/dates";
 import { closedPeriodError } from "@/lib/period";
+import { voidBlocker } from "@/lib/billing-effects";
 import { MissingMoneyAccountError, pickMoneyAccountId, requireMoneyAccountId } from "@/lib/money-accounts";
 import { belowCostNames, billTotal, buildLines, discountFor } from "@/lib/bill-lines";
+import { outsideCostTotal } from "@/lib/outside-cost";
 import { cashSaleError, shortStockError } from "@/lib/bill-rules";
 import { getCustomerBalance } from "@/lib/receivables";
 import { getLocationStockMap, getStockAtLocation } from "@/lib/stock";
@@ -1884,9 +1886,15 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           if (invoice.status === "VOIDED") {
             throw new McpToolError(`Bill #${invoice.number} is already voided.`);
           }
+          // The same refusals voidInvoiceTx makes, given here too so a preview never
+          // offers a void that the commit would then turn down.
+          const refused =
+            (await voidBlocker(prisma, invoice.id)) ?? (await closedPeriodError(invoice.date, `Bill #${invoice.number}`));
+          if (refused) throw new McpToolError(refused);
 
           const totalPaisa = docTotal(invoice);
           const paidPaisa = sumPaid(invoice.payments);
+          const outsidePaidPaisa = outsideCostTotal(invoice.items);
           const summary = {
             invoiceId: invoice.id,
             number: invoice.number,
@@ -1908,6 +1916,9 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           };
           const warnings = [
             `Voiding Bill #${invoice.number} will reverse ${paidPaisa > 0 ? formatPKR(paidPaisa) + " paid at billing, " : ""}restore stock (unless it is an old bill), and reopen any linked quotation.`,
+            ...(outsidePaidPaisa > 0
+              ? [`This bill paid ${formatPKR(outsidePaidPaisa)} out of Cash or Bank for items bought from outside. Voiding puts that money back.`]
+              : []),
             "Voided bills remain visible as VOIDED in history and cannot be un-voided automatically from AI Activity.",
           ];
 

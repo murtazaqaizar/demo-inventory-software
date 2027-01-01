@@ -7,6 +7,7 @@ import { safeAction } from "@/lib/action-errors";
 import { requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
+import { closedPeriodError } from "@/lib/period";
 
 export type ActionResult = { ok: boolean; error?: string };
 
@@ -19,9 +20,13 @@ const drawingSchema = z.object({
 // Owner withdrawal (spec feature 25): reduces money, excluded from expenses/profit.
 export async function recordDrawing(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requirePermApi("cashMove");
+    const user = await requirePermApi("cashMove");
     const parsed = drawingSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
+    const closed = await closedPeriodError(new Date(), "A drawing");
+    if (closed) return { ok: false, error: closed };
+    const account = await prisma.moneyAccount.findUnique({ where: { id: parsed.data.accountId }, select: { name: true } });
+    if (!account) return { ok: false, error: "That account no longer exists. Refresh the page." };
     await prisma.moneyMovement.create({
       data: {
         accountId: parsed.data.accountId,
@@ -30,6 +35,13 @@ export async function recordDrawing(formData: FormData): Promise<ActionResult> {
         note: parsed.data.note || "Owner withdrawal",
       },
     });
+    await audit(
+      user,
+      "CASH_DRAWING",
+      "MoneyAccount",
+      parsed.data.accountId,
+      `Owner withdrawal of ${formatPKR(rupeesToPaisa(parsed.data.amountRs))} from ${account.name}${parsed.data.note ? ` — ${parsed.data.note}` : ""}`
+    );
     revalidatePath("/cash-bank");
     return { ok: true };
 }, (error) => ({ ok: false, error }));
@@ -43,11 +55,13 @@ const transferSchema = z.object({
 
 export async function recordTransfer(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requirePermApi("cashMove");
+    const user = await requirePermApi("cashMove");
     const parsed = transferSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message };
     const { fromAccountId, toAccountId, amountRs } = parsed.data;
     if (fromAccountId === toAccountId) return { ok: false, error: "Pick two different accounts" };
+    const closed = await closedPeriodError(new Date(), "A transfer");
+    if (closed) return { ok: false, error: closed };
     const amountPaisa = rupeesToPaisa(amountRs);
     const pair = await prisma.moneyAccount.findMany({ where: { id: { in: [fromAccountId, toAccountId] } } });
     const from = pair.find((a) => a.id === fromAccountId);
@@ -61,6 +75,7 @@ export async function recordTransfer(formData: FormData): Promise<ActionResult> 
         data: { accountId: toAccountId, type: "TRANSFER", amountPaisa: amountPaisa, note: `Transfer from ${from.name}` },
       }),
     ]);
+    await audit(user, "CASH_TRANSFER", "MoneyAccount", fromAccountId, `Transferred ${formatPKR(amountPaisa)} from ${from.name} to ${to.name}`);
     revalidatePath("/cash-bank");
     return { ok: true };
 }, (error) => ({ ok: false, error }));
@@ -75,18 +90,30 @@ const adjustSchema = z.object({
 // Opening balance / manual correction for an account (signed).
 export async function adjustAccount(formData: FormData): Promise<ActionResult> {
   return safeAction(async () => {
-    await requirePermApi("cashAdjust");
+    const user = await requirePermApi("cashAdjust");
     const parsed = adjustSchema.safeParse(Object.fromEntries(formData));
     if (!parsed.success) return { ok: false, error: "Invalid input" };
     if (parsed.data.amountRs === 0) return { ok: false, error: "Enter a non-zero amount" };
+    const closed = await closedPeriodError(new Date(), "A balance change");
+    if (closed) return { ok: false, error: closed };
+    const account = await prisma.moneyAccount.findUnique({ where: { id: parsed.data.accountId }, select: { name: true } });
+    if (!account) return { ok: false, error: "That account no longer exists. Refresh the page." };
+    const amountPaisa = rupeesToPaisa(parsed.data.amountRs);
     await prisma.moneyMovement.create({
       data: {
         accountId: parsed.data.accountId,
         type: "ADJUST",
-        amountPaisa: rupeesToPaisa(parsed.data.amountRs),
+        amountPaisa,
         note: parsed.data.note || "Opening / adjustment",
       },
     });
+    await audit(
+      user,
+      "CASH_ADJUST",
+      "MoneyAccount",
+      parsed.data.accountId,
+      `Adjusted ${account.name} by ${amountPaisa > 0 ? "+" : "−"}${formatPKR(Math.abs(amountPaisa))}${parsed.data.note ? ` — ${parsed.data.note}` : ""}`
+    );
     revalidatePath("/cash-bank");
     return { ok: true };
 }, (error) => ({ ok: false, error }));
@@ -114,6 +141,8 @@ export async function addMoneyAccount(formData: FormData): Promise<ActionResult>
     const clash = await prisma.moneyAccount.findFirst({ where: { name: { equals: name, mode: "insensitive" } } });
     if (clash) return { ok: false, error: `There is already an account called ${clash.name}.` };
     const opening = rupeesToPaisa(openingRs);
+    const closed = opening === 0 ? null : await closedPeriodError(new Date(), "An opening balance");
+    if (closed) return { ok: false, error: closed };
     const account = await prisma.$transaction(async (tx) => {
       const account = await tx.moneyAccount.create({ data: { name, kind, detail: detail || null } });
       if (opening !== 0) {

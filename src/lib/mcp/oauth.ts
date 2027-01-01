@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isExpired } from "@/lib/login-guard";
 import { prisma } from "@/lib/prisma";
 import { cleanPermissions, type Access } from "@/lib/permissions";
 import type { Role } from "@/generated/prisma/enums";
@@ -255,7 +256,7 @@ export async function exchangeAuthCode(input: {
   const row = await prisma.oAuthAuthCode.findUnique({
     where: { codeHash },
     include: {
-      user: { select: { id: true, active: true, mcpEnabled: true } },
+      user: { select: { id: true, active: true, mcpEnabled: true, expiresAt: true } },
     },
   });
 
@@ -287,7 +288,7 @@ export async function exchangeAuthCode(input: {
     return { ok: false, error: "invalid_target", error_description: "Authorization code resource does not match this server." };
   }
 
-  if (!row.user.active || !row.user.mcpEnabled) {
+  if (!row.user.active || !row.user.mcpEnabled || isExpired(row.user)) {
     return { ok: false, error: "invalid_grant", error_description: "MCP access is disabled for this login." };
   }
 
@@ -356,7 +357,7 @@ export async function refreshAccessToken(input: {
   const existing = await prisma.oAuthToken.findUnique({
     where: { refreshTokenHash: refreshHash },
     include: {
-      user: { select: { id: true, active: true, mcpEnabled: true } },
+      user: { select: { id: true, active: true, mcpEnabled: true, expiresAt: true } },
     },
   });
 
@@ -389,7 +390,7 @@ export async function refreshAccessToken(input: {
     return { ok: false, error: "invalid_target", error_description: "Token resource does not match this server." };
   }
 
-  if (!existing.user.active || !existing.user.mcpEnabled) {
+  if (!existing.user.active || !existing.user.mcpEnabled || isExpired(existing.user)) {
     return { ok: false, error: "invalid_grant", error_description: "MCP access is disabled for this login." };
   }
 
@@ -468,13 +469,14 @@ export async function authenticateMcpRequest(req: Request): Promise<McpActor | n
           active: true,
           permissions: true,
           mcpEnabled: true,
+          expiresAt: true,
         },
       },
     },
   });
 
   if (!row || row.revokedAt || row.expiresAt <= now) return null;
-  if (!row.user.active || !row.user.mcpEnabled) return null;
+  if (!row.user.active || !row.user.mcpEnabled || isExpired(row.user)) return null;
 
   if (row.resource) {
     const expected = getMcpResourceUrl(getRequestOrigin(req)).replace(/\/+$/, "");

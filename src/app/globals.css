@@ -234,6 +234,19 @@ input[type="month"] {
   table.rtable {
     min-width: 0 !important;
   }
+  /* A table with too many money columns for the sheet (the sales report). Plain
+     digits are narrower than the mono ones and still line up. */
+  .print-sheet table.print-compact {
+    font-size: 0.65625rem;
+  }
+  .print-sheet table.print-compact :is(th, td) {
+    font-size: inherit;
+    padding-left: 0.1875rem;
+    padding-right: 0.1875rem;
+  }
+  .print-sheet table.print-compact .font-mono {
+    font-family: var(--font-sans);
+  }
   /* Status tints must not print — a statement is not app chrome. */
   .print-sheet [class*="bg-ok"],
   .print-sheet [class*="bg-warn"],

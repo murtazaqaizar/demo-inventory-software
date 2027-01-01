@@ -126,6 +126,13 @@ export const DEFAULT_STAFF_PERMISSIONS: Permission[] = [
   "customerPay",
 ];
 
+/**
+ * What a new demo login opens: enough to try billing, stock and udhaar. The pages
+ * that show how the hard parts work (reports, purchase costs, stock ledger,
+ * import, cash) are for the owner to show in person. Tick more on /users.
+ */
+export const DEMO_PERMISSIONS: Permission[] = ["billing", "billMake", "products", "customers"];
+
 export function isPermission(v: string): v is Permission {
   return (PERMISSION_KEYS as string[]).includes(v);
 }

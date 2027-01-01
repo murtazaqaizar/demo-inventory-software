@@ -8,6 +8,8 @@ import { PRODUCT_INCLUDE } from "@/lib/products";
 import { colorsOf, lineColorError } from "@/lib/variants";
 import { qtyError, toMilli, unitOf } from "@/lib/qty";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
+import { closedPeriodError } from "@/lib/period";
+import { purchaseVoidBlocker } from "@/lib/purchasing";
 import { setChequeStatus } from "@/app/(app)/cheques/actions";
 import { recordMovement, updateProduct } from "@/app/(app)/products/actions";
 import { addMoneyAccount, recordTransfer } from "@/app/(app)/cash-bank/actions";
@@ -268,7 +270,6 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
               const res = await runWithMcpActor(actor, () => recordTransfer(fd));
               if (!res.ok) throw new McpToolError(res.error ?? "Could not transfer money.");
               markCommitted({ entityType: "MoneyTransfer", entityId: from.id });
-              await audit({ id: actor.id, username: actor.username }, "MCP_CASH_TRANSFER", "MoneyAccount", from.id, `[MCP] Transferred ${amt.formatted} from ${from.name} → ${to.name}`);
               return { mode: "commit", committed: true, summary, links: { cashBankUrl: `${origin}/cash-bank` } };
             },
           });
@@ -367,9 +368,11 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
             const replayed = await checkIdempotentReplay({ userId: actor.id, toolName: "void_purchase", key, payload: idempPayload });
             if (replayed) return replayed;
           }
-          const p = await prisma.purchase.findUnique({ where: { id: args.purchaseId }, include: { supplier: { select: { name: true } } } });
+          const p = await prisma.purchase.findUnique({ where: { id: args.purchaseId }, include: { items: true, supplier: { select: { name: true } } } });
           if (!p) throw new McpToolError("Purchase not found.");
           if (p.status === "VOIDED") throw new McpToolError(`Purchase #${p.number} is already voided.`);
+          const blocked = await purchaseVoidBlocker(prisma, p);
+          if (blocked) throw new McpToolError(blocked);
           const summary = { purchaseId: p.id, number: p.number, supplier: p.supplier?.name ?? "Cash / No supplier", reason: args.reason };
           if (args.mode === "preview") {
             const doc = {
@@ -431,6 +434,8 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
           const e = await prisma.expense.findUnique({ where: { id: args.expenseId } });
           if (!e) throw new McpToolError("Expense not found.");
           if (e.voidedAt) throw new McpToolError("Expense is already voided.");
+          const closed = await closedPeriodError(e.date, "This expense");
+          if (closed) throw new McpToolError(closed);
           const summary = { expenseId: e.id, category: e.category, amount: money(e.amountPaisa), reason: args.reason };
           if (args.mode === "preview") {
             const doc = {
@@ -718,10 +723,11 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
       "edit_product",
       {
         title: "Edit an existing product",
-        description: "Updates product category, brand, model, size, variant, specification, minStock, colors, and (if permitted) latestCostRs.",
+        description:
+          "Updates product category, brand, model, size, variant, specification, minStock, colors, and (if permitted) latestCostRs. Only productId is required: anything left out stays as it is.",
         inputSchema: z.strictObject({
           productId: idSchema,
-          categoryId: idSchema,
+          categoryId: idSchema.optional(),
           brandId: idSchema.optional(),
           model: z.string().trim().max(80).optional(),
           size: z.string().trim().max(80).optional(),
@@ -747,7 +753,9 @@ export function registerOpsAndCatalogTools(server: McpServer, actor: McpActor, o
           if (!existing) throw new McpToolError("Product not found.");
           const fd = new FormData();
           fd.set("productId", args.productId);
-          fd.set("categoryId", args.categoryId);
+          const categoryId = args.categoryId ?? existing.categoryId;
+          if (!categoryId) throw new McpToolError("This product has no category yet. Give a categoryId to edit it.");
+          fd.set("categoryId", categoryId);
           const brandId = args.brandId !== undefined ? args.brandId : (existing.brandId ?? "");
           const model = args.model !== undefined ? args.model : (existing.model ?? "");
           const size = args.size !== undefined ? args.size : (existing.size ?? "");

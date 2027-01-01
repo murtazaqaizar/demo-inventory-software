@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@/generated/prisma/client";
 import { num } from "@/lib/sql";
 import { stockKey } from "@/lib/variants";
 import { locStockKey } from "@/lib/locations";
@@ -36,8 +37,11 @@ export async function getColorStockMap(productIds?: string[]): Promise<Map<strin
 // ---------------------------------------------------------------------------
 
 /** Stock per product + color + location, keyed by locStockKey(). */
-export async function getLocationStockMap(productIds?: string[]): Promise<Map<string, number>> {
-  const grouped = await prisma.stockMovement.groupBy({
+export async function getLocationStockMap(
+  productIds?: string[],
+  db: Prisma.TransactionClient = prisma
+): Promise<Map<string, number>> {
+  const grouped = await db.stockMovement.groupBy({
     by: ["productId", "colorId", "locationId"],
     _sum: { qtyMilli: true },
     where: productIds ? { productId: { in: productIds } } : undefined,
@@ -50,13 +54,15 @@ export async function getLocationStockMap(productIds?: string[]): Promise<Map<st
 /**
  * Stock in ONE location — what a bill selling from there can actually take.
  * `byProduct`: productId → qty; `byColor`: stockKey(product, color) → qty, the same
- * keys as getColorStockMap so callers can swap one for the other.
+ * keys as getColorStockMap so callers can swap one for the other. Pass the
+ * transaction as `db` (after lockProducts) when the answer decides a save.
  */
 export async function getStockAtLocation(
   locationId: string,
-  productIds?: string[]
+  productIds?: string[],
+  db: Prisma.TransactionClient = prisma
 ): Promise<{ byProduct: Map<string, number>; byColor: Map<string, number> }> {
-  const grouped = await prisma.stockMovement.groupBy({
+  const grouped = await db.stockMovement.groupBy({
     by: ["productId", "colorId"],
     _sum: { qtyMilli: true },
     where: { locationId, ...(productIds ? { productId: { in: productIds } } : {}) },

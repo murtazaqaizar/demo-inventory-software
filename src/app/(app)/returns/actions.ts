@@ -13,7 +13,7 @@ import { colorsOf, lineColorError } from "@/lib/variants";
 import { PIECE, lineAmount, qtyError, toMilli, unitOf } from "@/lib/qty";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
 import { audit } from "@/lib/audit";
-import { returnBillError } from "@/lib/returns";
+import { itemKey, returnBillError, soldCosts } from "@/lib/returns";
 
 export type ReturnResult =
   | { ok: true; creditNoteId: string; number: number }
@@ -28,7 +28,7 @@ const itemSchema = z.object({
   colorId: z.string().optional(), // required when the product has colors (one of them)
   qty: z.coerce.number().positive("Quantity must be more than zero"),
   rateRs: z.coerce.number().min(0).default(0),
-  costRs: z.coerce.number().min(0).optional(), // custom lines only
+  costRs: z.coerce.number().min(0).optional(), // custom lines only; blank = the cost on their bill
 });
 
 const schema = z.object({
@@ -68,6 +68,11 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
     const billError = await returnBillError(prisma, d.customerId, d.invoiceId);
     if (billError) return { ok: false, error: billError };
 
+    const sold = await soldCosts(prisma, d.customerId, d.invoiceId, {
+      productIds: ids,
+      descriptions: d.items.filter((i) => !i.productId && i.description).map((i) => i.description!),
+    });
+
     type Line = {
       productId: string | null;
       description: string | null;
@@ -96,7 +101,7 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
           qtyMilli,
           colorId,
           ratePaisa: rupeesToPaisa(it.rateRs),
-          unitCostPaisa: product.latestCostPaisa,
+          unitCostPaisa: sold.byProduct.get(product.id) ?? product.latestCostPaisa,
         });
       } else {
         if (!it.description) return { ok: false, error: "A custom item needs a name." };
@@ -110,7 +115,7 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
           qtyMilli,
           colorId: null,
           ratePaisa: rupeesToPaisa(it.rateRs),
-          unitCostPaisa: it.costRs ? rupeesToPaisa(it.costRs) : 0,
+          unitCostPaisa: it.costRs !== undefined ? rupeesToPaisa(it.costRs) : (sold.byDescription.get(itemKey(it.description)) ?? 0),
         });
       }
     }

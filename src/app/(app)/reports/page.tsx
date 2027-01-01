@@ -10,12 +10,19 @@ import { getLocationStockMap, getStockMap } from "@/lib/stock";
 import { formatPKR } from "@/lib/money";
 import { Badge, Panel, EmptyState, PageHeader } from "@/components/ui";
 
-function Row({ label, value, bold, indent }: { label: string; value: string; bold?: boolean; indent?: boolean }) {
+function Row({ label, value, bold, indent, href }: { label: string; value: string; bold?: boolean; indent?: boolean; href?: string }) {
   return (
     <div
       className={`flex justify-between py-1.5 ${bold ? "border-t border-line-strong font-semibold text-ink" : "text-ink-muted"}`}
     >
-      <span className={indent ? "pl-4 text-ink-muted" : ""}>{label}</span>
+      <span className={indent ? "pl-4 text-ink-muted" : ""}>
+        {label}
+        {href && (
+          <Link href={href} className="ml-2 text-[13px] font-medium text-accent hover:underline">
+            See entries
+          </Link>
+        )}
+      </span>
       <span>{value}</span>
     </div>
   );
@@ -30,6 +37,8 @@ export default async function ReportsPage({
   const sp = await searchParams;
   const period = resolvePeriod(sp);
   const { statement, perProduct } = await getIncomeStatement(period.from, period.to);
+  // The same period, on the page that lists what is behind samples and corrections.
+  const entriesHref = `/reports/stock-entries${period.mode === "year" ? `?year=${period.label}` : sp.month ? `?month=${encodeURIComponent(sp.month)}` : ""}`;
 
   // Stock reports (feature 29) + stock valuation (improvement 9)
   const products = await prisma.product.findMany({
@@ -116,6 +125,7 @@ export default async function ReportsPage({
           {[
             { href: "/reports/sales?by=brand", label: "Sales by brand", show: true },
             { href: "/reports/sales?by=party", label: "Sales by party", show: true },
+            { href: "/reports/balance-sheet", label: "Balance sheet", show: user.role === "OWNER" },
             { href: "/aging/bills", label: "Outstanding bills (party-wise, bill-wise)", show: can(user.access, "aging") },
           ]
             .filter((x) => x.show)
@@ -137,6 +147,7 @@ export default async function ReportsPage({
         <div className="flex flex-wrap gap-2 text-sm">
           {[
             { href: `/api/export/income-statement?${sp.year ? `year=${sp.year}` : `month=${defaultMonth}`}`, label: "Income statement" },
+            ...(user.role === "OWNER" ? [{ href: "/api/export/balance-sheet", label: "Balance sheet" }] : []),
             { href: "/api/export/stock-valuation", label: "Stock valuation" },
             { href: "/api/export/aging", label: "Who owes me (aging)" },
             { href: "/api/export/customers", label: "Customer balances" },
@@ -163,7 +174,13 @@ export default async function ReportsPage({
             <Row label="Cost of goods sold" value={"− " + formatPKR(statement.cogsPaisa)} indent />
             <Row label="Gross profit" value={formatPKR(statement.grossPaisa)} bold />
             <Row label="Operating expenses" value={"− " + formatPKR(statement.expensesPaisa)} indent />
-            <Row label="Free samples (marketing)" value={"− " + formatPKR(statement.samplesCostPaisa)} indent />
+            <Row label="Free samples (marketing)" value={"− " + formatPKR(statement.samplesCostPaisa)} indent href={entriesHref} />
+            <Row
+              label={statement.stockLossPaisa < 0 ? "Stock corrections (gain)" : "Stock losses & corrections"}
+              value={(statement.stockLossPaisa < 0 ? "+ " : "− ") + formatPKR(Math.abs(statement.stockLossPaisa))}
+              indent
+              href={entriesHref}
+            />
             <Row label="Net profit" value={formatPKR(statement.netPaisa)} bold />
           </div>
           <p className="mt-3 text-[13px] text-ink-muted">

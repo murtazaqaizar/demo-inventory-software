@@ -3,6 +3,64 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Add stock without a purchase (2027-01-01)
+
+- **Products**: the stock box has a new choice, **Add stock**. Stock goes up, nothing is added to
+  Purchases, and cash, bank, supplier dues and profit stay the same.
+- The box now starts on **Choose…** instead of **Return in**, so new stock isn't entered as a return
+  by mistake.
+
+## The full sales report on paper (2027-01-01)
+
+- **Sales report**, bill by bill: the **Margin** column was cut off when printed. Every column now
+  fits on A4.
+
+## Pay for an outside item from Cash or Bank on the bill (2027-01-01)
+
+- On a **Custom item**, tick **I paid for this item now** and choose Cash or a bank account. Your cost
+  comes out of that account when the bill is saved. Not ticked, no money moves, as before.
+- Editing the bill corrects the money, and voiding the bill puts it back. Profit is not affected.
+
+## See and remove the entries behind samples and stock corrections (2026-12-31)
+
+- **Reports**: **See entries** next to **Free samples** and **Stock corrections** lists every entry
+  behind the amount: date, item, quantity, cost, and which login made it.
+- When an entry was a mistake and another entry undid it, the owner can tick **both** and **remove
+  them**, with a reason. Only entries that cancel each other out can go, so stock never changes. The
+  Activity log keeps a full record. It is refused when
+  the books are closed for that date.
+
+## Demo logins that end by themselves (2026-12-29)
+
+- **Users → New demo login.** Type the client's name, type or generate a password, and choose how long
+  it works. You get a message to copy to the client.
+- It opens Billing, Products and Customer Credit only, and stops at the end time, even for someone
+  already signed in. **Add 24 hours** gives more time.
+
+## Safer sign-in, stock and cash (2026-12-28)
+
+- **Wrong passwords.** After 5 wrong tries a login is paused for 15 minutes, in the app and on the AI
+  sign-in page. Sign-ins and wrong tries show in the **Activity log**. New passwords need 8 characters.
+- **Changing a password signs out** every phone and computer that used the old one. Everyone also has
+  to sign in once after this update.
+- **The last piece can't be sold twice.** If two people save at the same moment, the second is told
+  the stock is short. The same goes for transfers, and for editing or voiding bills and purchases.
+- **Cash & Bank:** withdrawals, transfers and balance adjustments now show in the Activity log with
+  who made them, and are refused when the books are closed for today.
+- **Purchases, Returns and Expenses** have next and previous pages, and the expense total counts
+  every expense.
+
+## Balance sheet, and a more accurate profit (2026-12-26)
+
+- **Balance sheet.** Reports → Print → **Balance sheet** (owner only): what the shop owns, what it
+  owes, and your share, as of now. It checks itself and says whether the records explain every
+  rupee. Also in Download for Excel, and for the owner's AI assistant.
+- **Samples given from the Products page** now come off profit, like samples on bills.
+- **Broken, lost or miscounted stock** now shows on the income statement as **Stock losses &
+  corrections**. Opening stock does not count. Past months change if they had such entries.
+- **Returns take back the cost at the time of sale**, not today's cost. Returned custom items now
+  take back their cost too: from the customer's bill, or type it on the return.
+
 ## Connect your own AI (Claude, ChatGPT, Gemini) — Remote MCP (2026-12-20)
 
 - **Use your own AI assistant with the shop.** Connect Claude, ChatGPT, or Gemini to this app's
@@ -48,7 +106,7 @@ deliberately not carried over — it is a different shop's history.
   counter. The website key must allow it. If an order changed a count meanwhile, that product
   waits for the next time, so nothing is sold twice.
 - The tally now knows the website's discounts, money given back, JazzCash, Easypaisa and card links.
-- **Database update:** migration `37_online_orders_more`. It only adds.
+- **Database update:** migration `40_online_orders_more`. It only adds.
 
 ## Online Orders from the website (2026-12-27)
 
@@ -74,7 +132,7 @@ deliberately not carried over — it is a different shop's history.
   switches that on (see the next section).
 - If the website key was made with **Hide customer details**, orders show as "Customer 3959" with
   no name, phone, address or note, and bills made from them start as a Cash Sale, which must be paid in full.
-- **Installing:** run the database migration `36_online_orders` before putting the new code live.
+- **Installing:** run the database migration `39_online_orders` before putting the new code live.
 
 ## Line amounts and a discount on the bill (2026-12-12)
 

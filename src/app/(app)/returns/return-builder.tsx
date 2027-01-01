@@ -20,9 +20,9 @@ import { SHOP_LOCATION_ID, type LocationRef } from "@/lib/locations";
 
 type CustomerOpt = { id: string; name: string; isCash: boolean };
 // "custom" credits a free-text bill line (goods bought from outside): money only, no stock.
-type Line = { kind: "stock" | "custom"; productId: string; colorId: string; description: string; unitId: string; qty: string; rateRs: string };
+type Line = { kind: "stock" | "custom"; productId: string; colorId: string; description: string; unitId: string; qty: string; rateRs: string; costRs: string }; // costRs: custom lines only
 
-const emptyLine: Line = { kind: "stock", productId: "", colorId: "", description: "", unitId: PIECE_UNIT_ID, qty: "", rateRs: "" };
+const emptyLine: Line = { kind: "stock", productId: "", colorId: "", description: "", unitId: PIECE_UNIT_ID, qty: "", rateRs: "", costRs: "" };
 
 export function ReturnBuilder({
   products,
@@ -65,7 +65,7 @@ export function ReturnBuilder({
       .map((l) =>
         l.kind === "stock"
           ? { productId: l.productId, colorId: l.colorId || undefined, qty: Number(l.qty), rateRs: Number(l.rateRs) || 0 }
-          : { description: l.description.trim(), unitId: l.unitId, qty: Number(l.qty), rateRs: Number(l.rateRs) || 0 }
+          : { description: l.description.trim(), unitId: l.unitId, qty: Number(l.qty), rateRs: Number(l.rateRs) || 0, costRs: l.costRs.trim() === "" ? undefined : Number(l.costRs) }
       );
     if (items.length === 0) {
       setError("Add at least one line with a product (or custom item name) and quantity.");
@@ -215,6 +215,22 @@ export function ReturnBuilder({
                 ✕
               </Button>
             </div>
+              {l.kind === "custom" && (
+                <div className="flex flex-wrap items-center gap-2 text-[13px] text-ink-muted">
+                  <label htmlFor={`cost-${i}`}>What it cost you per {unit?.short ?? "pcs"} (optional)</label>
+                  <Input
+                    id={`cost-${i}`}
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    placeholder="Cost Rs"
+                    className="w-32"
+                    value={l.costRs}
+                    onChange={(e) => updateLine(i, { costRs: e.target.value })}
+                  />
+                  <span>Blank uses the cost on their bill, when the name matches.</span>
+                </div>
+              )}
               {(() => {
                 const p = products.find((x) => x.id === l.productId);
                 return p && (p.colors?.length ?? 0) > 0 ? (

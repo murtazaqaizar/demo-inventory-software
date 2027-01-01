@@ -63,6 +63,7 @@ export default async function ReissueBillPage({ params }: { params: Promise<{ id
             // A stock line's cost is the owner's, and staff may open this page;
             // only a custom line's cost (typed on the bill) goes to the browser.
             costRs: it.productId ? 0 : it.unitCostPaisa / 100,
+            costPaidFromId: it.costPaidFromId,
             isSample: it.isSample,
           })),
           payments: invoice.payments
