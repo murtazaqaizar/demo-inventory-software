@@ -92,6 +92,9 @@ export async function recordCustomerPaymentTx(tx: Tx, p: CustomerPaymentInput) {
       : p.reentry && p.accountId
         ? p.accountId
         : await pickMoneyAccountId(tx, p.method === "CASH" ? "CASH" : "BANK", p.accountId);
+  if (p.method === "CHEQUE") {
+    await lockAndCheckCheque(tx, { number: p.chequeNumber, bank: p.chequeBank, amountPaisa: p.amountPaisa, direction: "RECEIVED" });
+  }
   const cheque =
     p.method === "CHEQUE"
       ? await tx.cheque.create({
@@ -141,23 +144,23 @@ export async function customerNameError(partyName?: string | null): Promise<stri
     : null;
 }
 
+type ChequeTyped = { number?: string; bank?: string; amountPaisa: number; direction: "RECEIVED" | "ISSUED" };
+
 /**
  * The same cheque typed in twice (once here, once as a payment) would count its
  * money twice. Same number, bank and amount, and not bounced = the same cheque.
  * One whose payment was reversed or whose bill was voided may be entered again:
  * that is how a cheque put on the wrong customer is corrected. With no bank
  * typed the bank can't tell two cheques apart, so any bank counts.
+ *
+ * `ignoreInvoiceIds`: bills whose own cheques don't count, because this save is
+ * replacing them (a bill being edited or re-issued).
  */
-export async function sameChequeError(c: {
-  number?: string;
-  bank?: string;
-  amountPaisa: number;
-  direction: "RECEIVED" | "ISSUED";
-}): Promise<string | null> {
+export async function sameChequeError(c: ChequeTyped, db: Tx = prisma, ignoreInvoiceIds: string[] = []): Promise<string | null> {
   const number = c.number?.trim();
   const bank = c.bank?.trim();
   if (!number) return null;
-  const same = await prisma.cheque.findMany({
+  const same = await db.cheque.findMany({
     where: {
       number: sameText(number),
       ...(bank ? { bank: sameText(bank) } : {}),
@@ -170,13 +173,40 @@ export async function sameChequeError(c: {
       partyName: true,
       createdAt: true,
       payment: { select: { reversedAt: true } },
-      invoicePayment: { select: { invoice: { select: { status: true } } } },
+      invoicePayment: { select: { invoice: { select: { id: true, status: true } } } },
     },
   });
-  const twin = same.find((t) => !t.payment?.reversedAt && t.invoicePayment?.invoice.status !== "VOIDED");
+  const twin = same.find((t) => {
+    const bill = t.invoicePayment?.invoice;
+    return !t.payment?.reversedAt && bill?.status !== "VOIDED" && !(bill && ignoreInvoiceIds.includes(bill.id));
+  });
   return twin
     ? `Cheque ${number} (${bank || twin.bank}) for ${formatPKR(c.amountPaisa)} is already entered${twin.partyName ? ` for ${twin.partyName}` : ""}, on ${twin.createdAt.toLocaleDateString("en-PK")}. Nothing was saved.${bank ? "" : " If this is another cheque, type its bank."}`
     : null;
+}
+
+/**
+ * The same check at the moment of saving: call it inside the transaction, after
+ * any bill, customer and product locks and just before the cheques are written.
+ * Two people saving one cheque together take turns here, so the second sees the
+ * first's. Stops the save (SaveRefused) when a cheque is already entered.
+ *
+ * Give it every cheque of the save in ONE call: they are held in one fixed order,
+ * so two bills sharing two cheques can't each wait for the other.
+ */
+export async function lockAndCheckCheque(tx: Tx, cheques: ChequeTyped | ChequeTyped[], ignoreInvoiceIds: string[] = []): Promise<void> {
+  const typed = (Array.isArray(cheques) ? cheques : [cheques]).filter((c) => c.number?.trim());
+  const keys = [...new Set(typed.map((c) => `cheque:${c.direction}:${c.number!.trim().toLowerCase()}:${c.amountPaisa}`))].sort();
+  for (const key of keys) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+  const same = (a?: string, b?: string) => (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
+  for (const [i, c] of typed.entries()) {
+    // Typed twice in this one save.
+    if (typed.slice(0, i).some((o) => o.direction === c.direction && o.amountPaisa === c.amountPaisa && same(o.number, c.number) && same(o.bank, c.bank))) {
+      throw new SaveRefused(`Cheque ${c.number!.trim()} for ${formatPKR(c.amountPaisa)} is entered twice here. Nothing was saved.`);
+    }
+    const twin = await sameChequeError(c, tx, ignoreInvoiceIds);
+    if (twin) throw new SaveRefused(twin);
+  }
 }
 
 // A payment bigger than what the customer owes leaves them in advance, and that

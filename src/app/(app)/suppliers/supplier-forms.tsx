@@ -34,10 +34,13 @@ export function AddSupplier() {
 }
 
 export function SupplierPayment({ supplierId }: { supplierId: string }) {
-  const [state, form, pending] = useSaveForm(recordSupplierPayment);
+  const [state, form, pending, setState] = useSaveForm(recordSupplierPayment);
   return (
-    <form {...form} className="flex items-center gap-1">
+    // The "more than you owe" answer is for the amount it was asked about.
+    <form {...form} onChange={() => state.overpay && setState({ ok: false })} className="flex flex-wrap items-center gap-1">
       <input type="hidden" name="supplierId" value={supplierId} />
+      {/* The server warned that this is more than is owed; sending again confirms it. */}
+      {state.overpay && <input type="hidden" name="confirmOverpay" value="1" />}
       <Input
         name="amountRs"
         type="number"
@@ -52,9 +55,10 @@ export function SupplierPayment({ supplierId }: { supplierId: string }) {
         <option value="CASH">Cash</option>
         <option value="BANK">Bank</option>
       </Select>
-      <Button type="submit" variant="secondary" disabled={pending} className="px-3 py-2">
-        {pending ? "…" : "Pay"}
+      <Button type="submit" variant={state.overpay ? "danger" : "secondary"} disabled={pending} className="px-3 py-2">
+        {pending ? "…" : state.overpay ? "Pay anyway" : "Pay"}
       </Button>
+      {state.overpay && <span className="basis-full text-[13px] text-warn">{state.overpay}</span>}
       {state.error && <span className="text-[13px] text-bad">{state.error}</span>}
     </form>
   );

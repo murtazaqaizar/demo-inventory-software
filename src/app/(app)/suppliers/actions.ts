@@ -12,10 +12,11 @@ import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { can } from "@/lib/permissions";
 import { audit } from "@/lib/audit";
 import { closedPeriodError } from "@/lib/period";
-import { getSupplierBalance, supplierHasHistory } from "@/lib/suppliers";
+import { getSupplierBalance, supplierHasHistory, supplierOverpayWarning } from "@/lib/suppliers";
 
-// `id`: the new record, when one was made.
-export type ActionResult = { ok: boolean; error?: string; message?: string; id?: string };
+// `id`: the new record, when one was made. `overpay`: the payment is more than is
+// owed; the form shows this and sends again with confirmOverpay.
+export type ActionResult = { ok: boolean; error?: string; message?: string; overpay?: string; id?: string };
 
 const supplierSchema = z.object({
   name: z.string().min(1, "Name is required"),
@@ -150,6 +151,7 @@ const paymentSchema = z.object({
   // Which Cash / Bank / wallet account it left (client request 2026-12-18).
   accountId: z.string().optional(),
   note: z.string().optional(),
+  confirmOverpay: z.string().optional(),
 });
 
 // The numbers of the purchases a payment names, held until it is saved: an edit
@@ -211,6 +213,10 @@ export async function recordSupplierPayment(formData: FormData): Promise<ActionR
 
     const supplier = await prisma.supplier.findUnique({ where: { id: supplierId }, select: { name: true } });
     const supplierName = supplier?.name ?? "supplier";
+    if (!parsed.data.confirmOverpay) {
+      const overpay = supplierOverpayWarning(supplierName, await getSupplierBalance(supplierId), amountPaisa);
+      if (overpay) return { ok: false, overpay };
+    }
     let purchaseNos: number[] = [];
 
     const entry = await prisma.$transaction(async (tx) => {

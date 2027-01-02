@@ -168,7 +168,7 @@ try {
     const pairs: [string, () => object][] = [
       ["record_expense", () => ({ category: "Water", amountRs: 12, accountId: till.id, note: tag })],
       ["record_customer_payment", () => ({ customerId: customer.id, amountRs: 11, method: "CASH", accountId: till.id })],
-      ["record_supplier_payment", () => ({ supplierId: supplier.id, amountRs: 13, method: "CASH", accountId: till.id })],
+      ["record_supplier_payment", () => ({ supplierId: supplier.id, amountRs: 13, method: "CASH", accountId: till.id, confirmOverpay: true })],
     ];
     for (const [tool, args] of pairs) {
       const ids: (string | null)[] = [];

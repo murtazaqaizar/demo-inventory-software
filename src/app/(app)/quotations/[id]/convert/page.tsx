@@ -2,11 +2,9 @@ import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
 import { can } from "@/lib/permissions";
-import { toPickerProducts } from "@/lib/picker";
-import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
+import { billFormLists } from "@/lib/bill-form";
+import { listUnits } from "@/lib/products";
 import { todayInputValue } from "@/lib/dates";
-import { locationChoice } from "@/lib/stock";
-import { getAccountOptions } from "@/lib/money-accounts";
 import { quotationSeed } from "@/lib/quotations";
 import { PageHeader } from "@/components/ui";
 import { BillingBuilder } from "../../../billing/new/billing-builder";
@@ -24,10 +22,6 @@ export default async function ConvertQuotationPage({ params }: { params: Promise
   if (q.status === "ACCEPTED" && q.invoiceId) redirect(`/billing/${q.invoiceId}/print`);
   if (q.status !== "OPEN") redirect("/quotations");
 
-  const [products, customers] = await Promise.all([
-    prisma.product.findMany({ where: { active: true }, include: PRODUCT_INCLUDE, orderBy: { code: "asc" } }),
-    prisma.customer.findMany({ where: { active: true }, orderBy: [{ isCashCustomer: "desc" }, { name: "asc" }] }),
-  ]);
   const today = todayInputValue();
 
   return (
@@ -37,13 +31,10 @@ export default async function ConvertQuotationPage({ params }: { params: Promise
         description="Check the items and prices, enter what the customer pays now, and save. Stock goes out and the rest goes on credit, like any bill."
       />
       <BillingBuilder
-        products={await toPickerProducts(products)}
-        customers={customers.map((c) => ({ id: c.id, name: c.name, isCash: c.isCashCustomer }))}
+        {...await billFormLists({ customerId: q.customerId, items: q.items })}
         units={await listUnits()}
         today={today}
-        {...await locationChoice(products.map((p) => p.id))}
         isOwner={user.role === "OWNER"}
-        accounts={await getAccountOptions()}
         seed={quotationSeed(q, today)}
         fromQuote={{ quotationId: q.id, number: q.number }}
       />

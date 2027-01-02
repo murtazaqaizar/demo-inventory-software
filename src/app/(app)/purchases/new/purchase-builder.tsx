@@ -328,7 +328,10 @@ export function PurchaseBuilder({
           </div>
           <div>
             <Label htmlFor="paid-by">Paid by</Label>
-            <Select id="paid-by" value={paidBy} onChange={(e) => setPaidBy(e.target.value as PaidBy)}>
+            <Select id="paid-by" value={paidBy} onChange={(e) => {
+                setPaidBy(e.target.value as PaidBy);
+                setAlreadyPaid(null); // asked about the old choice
+              }}>
               <option value="CASH">Cash in hand</option>
               <option value="BANK">Bank / wallet</option>
               <option value="CREDIT">On credit (add to what I owe the supplier)</option>

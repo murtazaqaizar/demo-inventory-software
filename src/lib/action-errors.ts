@@ -29,6 +29,8 @@ const PRISMA_MESSAGES: Record<string, string> = {
   P2003: "Something this refers to is missing or still in use. Refresh the page and try again.",
   // A number past what the database column holds (Rs 21,474,836.47, or 2,147,483 units).
   P2020: "An amount or quantity here is too large to save in one entry (the most is Rs 21,474,836, or 2,147,483 units). Split it into two entries.",
+  // Two saves each waited for the other, and the database stopped one of them.
+  P2034: "Two saves crossed, so this one was stopped. Nothing was saved. Press Save again.",
   // Record required but not found.
   P2025: "That record no longer exists — someone may have deleted it. Refresh the page.",
   // Can't reach the database.
@@ -38,7 +40,11 @@ const PRISMA_MESSAGES: Record<string, string> = {
   P1017: "The connection to the database dropped. Try again.",
 };
 
+// Postgres 40P01 (deadlock) reaches us under different Prisma codes, or none.
+const isDeadlock = (e: unknown) => e instanceof Error && /40P01|deadlock detected/i.test(`${e.message} ${e.cause instanceof Error ? e.cause.message : ""}`);
+
 function prismaCode(e: unknown): string | null {
+  if (isDeadlock(e)) return "P2034";
   if (typeof e === "object" && e !== null && "code" in e) {
     const code = (e as { code: unknown }).code;
     // The same "number too large" (Postgres 22003) from one of our own SQL statements.

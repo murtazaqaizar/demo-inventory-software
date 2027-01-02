@@ -14,6 +14,7 @@ import { audit } from "@/lib/audit";
 import { PIECE, formatQtyUnit, qtyError, toMilli, unitOf, type Unit } from "@/lib/qty";
 import { sameText } from "@/lib/same-text";
 import { colorsOf, lineColorError } from "@/lib/variants";
+import { Prisma } from "@/generated/prisma/client";
 import { getLocationStockMap } from "@/lib/stock";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
 import { ADD_STOCK_REASON } from "@/lib/stock-entries";
@@ -81,13 +82,13 @@ type Identity = {
 // product, and brand + model + size + variant tell items apart. `Product.name` stores
 // the category's name so every screen, search and report keeps reading it unchanged;
 // renaming a category renames its products (categories/actions.ts).
-async function nameAndClash(id: Identity, exceptId?: string): Promise<{ name: string } | { error: string }> {
-  const category = await prisma.category.findUnique({ where: { id: id.categoryId }, select: { name: true } });
+async function nameAndClash(id: Identity, exceptId?: string, db: Prisma.TransactionClient = prisma): Promise<{ name: string } | { error: string }> {
+  const category = await db.category.findUnique({ where: { id: id.categoryId }, select: { name: true } });
   if (!category) return { error: "That category no longer exists. Refresh the page." };
   // Same category + brand + model + size + variant would print identically on a
   // bill. Text compares ignoring case ("GWS 600" = "gws 600"); blank matches blank.
   const sameOrBlank = (v: string | null) => (v ? sameText(v) : null);
-  const twin = await prisma.product.findFirst({
+  const twin = await db.product.findFirst({
     where: {
       active: true,
       categoryId: id.categoryId,
@@ -150,10 +151,15 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
     const named = await nameAndClash(identity);
     if ("error" in named) return { ok: false, error: named.error };
 
-    const created = await withNextProductCode((code) => prisma.product.create({
-      data: {
+    const created = await withNextProductCode((code) => prisma.$transaction(async (tx) => {
+      // One at a time in a category, and looked for again: two people adding the same
+      // product at the same moment must not both get one.
+      await tx.$queryRaw`SELECT "id" FROM "Category" WHERE "id" = ${categoryId} FOR NO KEY UPDATE`;
+      const again = await nameAndClash(identity, undefined, tx);
+      if ("error" in again) throw new SaveRefused(again.error);
+      return tx.product.create({ data: {
         code,
-        name: named.name,
+        name: again.name,
         size: identity.size,
         variant: identity.variant,
         brandId: identity.brandId,
@@ -178,8 +184,8 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
                 })),
             }
           : undefined,
-      },
-    }));
+      } });
+    }, TX_OPTIONS));
 
     revalidatePath("/products");
     return { ok: true, id: created.id };
@@ -442,10 +448,18 @@ export async function deleteProduct(formData: FormData): Promise<ActionResult> {
 
     const used = await prisma.$transaction(async (tx) => {
       await lockProducts(tx, [productId]);
-      const held = (await tx.stockMovement.aggregate({ where: { productId }, _sum: { qtyMilli: true } }))._sum.qtyMilli ?? 0;
-      if (held !== 0) {
+      // Each color and location must be at zero: Shop −5 and Warehouse +5 is not "none left".
+      const held = [...(await getLocationStockMap([productId], tx))].filter(([, qty]) => qty !== 0);
+      if (held.length > 0) {
+        const total = held.reduce((s, [, qty]) => s + qty, 0);
+        if (total === 0) {
+          const names = new Map((await tx.location.findMany({ select: { id: true, name: true } })).map((l) => [l.id, l.name]));
+          throw new SaveRefused(
+            `${product.name} still has stock: ${held.map(([key, qty]) => `${formatQtyUnit(qty, unitOf(product))} in ${names.get(key.split("|")[2])}`).join(", ")}. Bring each to zero with Adjust first.`
+          );
+        }
         throw new SaveRefused(
-          `${product.name} still has ${formatQtyUnit(held, unitOf(product))} in stock. Bring it to zero with Adjust first, or its value would stay in your books with no way to sell it.`
+          `${product.name} still has ${formatQtyUnit(total, unitOf(product))} in stock. Bring it to zero with Adjust first, or its value would stay in your books with no way to sell it.`
         );
       }
       // Quotations and orders too: deleting would blank the product on them.

@@ -222,7 +222,10 @@ export function PayAgainst({
                         min={0}
                         aria-label={`Amount for ${docWord} ${d.number}`}
                         value={picked[d.id]}
-                        onChange={(e) => setPicked((p) => ({ ...p, [d.id]: e.target.value }))}
+                        onChange={(e) => {
+                          setPicked((p) => ({ ...p, [d.id]: e.target.value }));
+                          setOverpay(null);
+                        }}
                         className="text-right font-mono"
                       />
                     </div>

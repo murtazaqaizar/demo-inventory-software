@@ -20,7 +20,7 @@ import { productLabel } from "@/lib/product-label";
 import { formatQtyUnit, lineAmount, PIECE, qtyError, toMilli, unitOf } from "@/lib/qty";
 import { allocateLandedCost } from "@/lib/purchasing";
 import { poLabel } from "@/lib/purchase-orders";
-import { returnBillError, returnCreditError, returnQtyProblem, walkInCreditError } from "@/lib/returns";
+import { returnBillError, returnQtyProblem, returnableColors, settleAgainstBill, walkInCreditError } from "@/lib/returns";
 import { sameText } from "@/lib/same-text";
 import { getBusinessSettings } from "@/lib/settings";
 import { waLink } from "@/lib/whatsapp";
@@ -1438,7 +1438,7 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
       {
         title: "Record a customer sales return / credit note",
         description:
-          "Restocks returned goods and settles money as account credit or cash refund via the app's own createReturn Server Action. ALWAYS call with mode='preview' first.",
+          "Restocks returned goods and settles money as account credit or cash refund via the app's own createReturn Server Action. Against a bill (invoiceId), goods returned at the rate the bill charged are credited to the paisa, so a line may be split into two rates a paisa apart. ALWAYS call with mode='preview' first.",
         inputSchema: z.strictObject({
           mode: z.enum(["preview", "commit"]),
           idempotencyKey: idempotencyKeySchema.optional(),
@@ -1507,66 +1507,62 @@ export function registerOrderAndCatalogWriteTools(server: McpServer, actor: McpA
           ]);
           const byId = new Map(products.map((p) => [p.id, p]));
 
-          let totalPaisa = 0;
-          const previewItems: { name: string; qtyFormatted: string; rate: ReturnType<typeof money>; lineTotal: ReturnType<typeof money> }[] = [];
+          const colors = await returnableColors(prisma, args.invoiceId, prodIds);
+          const typed: { productId: string | null; colorId: string | null; description: string | null; name: string; label: string; unit: string; qtyMilli: number; ratePaisa: number }[] = [];
           for (const it of args.items) {
             const qtyMilli = toMilli(it.qty);
             const ratePaisa = rupeesToPaisa(it.rateRs);
-            const amt = lineAmount(qtyMilli, ratePaisa);
-            totalPaisa += amt;
             if (it.productId) {
               const p = byId.get(it.productId);
               if (!p) throw new McpToolError(`Product "${it.productId}" not found.`);
               const u = unitOf(p);
               const qe = qtyError(qtyMilli, u);
               if (qe) throw new McpToolError(`${productLabel(p)}: ${qe}`);
-              const ce = lineColorError(productLabel(p), colorsOf(p).map((c) => c.id), it.colorId || null);
+              const mayBe = colors.get(p.id) ?? [];
+              const ce = lineColorError(productLabel(p), mayBe.map((c) => c.id), it.colorId || null);
               if (ce) throw new McpToolError(ce);
-              previewItems.push({
-                name: productLabel(p, colorNameOf(p, it.colorId)),
-                qtyFormatted: formatQtyUnit(qtyMilli, u.short),
-                rate: money(ratePaisa),
-                lineTotal: money(amt),
+              typed.push({
+                productId: p.id, colorId: it.colorId ?? null, description: null,
+                name: productLabel(p),
+                label: productLabel(p, mayBe.find((c) => c.id === it.colorId)?.name),
+                unit: u.short, qtyMilli, ratePaisa,
               });
             } else {
               if (!it.description) throw new McpToolError("Custom return line requires a description.");
               const u = (it.unitId && customUnits.get(it.unitId)) || PIECE;
               const qe = qtyError(qtyMilli, u);
               if (qe) throw new McpToolError(`${it.description}: ${qe}`);
-              previewItems.push({
-                name: it.description,
-                qtyFormatted: formatQtyUnit(qtyMilli, u.short),
-                rate: money(ratePaisa),
-                lineTotal: money(amt),
+              typed.push({
+                productId: null, colorId: null, description: it.description,
+                name: it.description, label: it.description, unit: u.short, qtyMilli, ratePaisa,
               });
             }
           }
 
-          const walkInError = walkInCreditError(customer.isCashCustomer, args.refundMethod, totalPaisa);
+          const typedPaisa = typed.reduce((s, l) => s + lineAmount(l.qtyMilli, l.ratePaisa), 0);
+          const walkInError = walkInCreditError(customer.isCashCustomer, args.refundMethod, typedPaisa);
           if (walkInError) throw new McpToolError(walkInError);
-          if (args.refundMethod === "CASH_REFUND" && totalPaisa > 0) {
-            assertInt4(totalPaisa, "Cash refund total");
-          }
 
           const tooMany = await returnQtyProblem(
             prisma,
             customer.id,
             args.invoiceId,
-            args.items.map((it) => {
-              const p = it.productId ? byId.get(it.productId) : undefined;
-              return {
-                productId: it.productId ?? null,
-                colorId: it.colorId ?? null,
-                description: it.description ?? null,
-                name: p ? productLabel(p) : (it.description ?? "Item"),
-                unit: p ? unitOf(p).short : ((it.unitId && customUnits.get(it.unitId)) || PIECE).short,
-                qtyMilli: toMilli(it.qty),
-              };
-            })
+            typed
           );
           if (tooMany?.error) throw new McpToolError(tooMany.error);
-          const tooMuch = await returnCreditError(prisma, args.invoiceId, totalPaisa);
-          if (tooMuch) throw new McpToolError(tooMuch);
+          // The same lines and total the save will write.
+          const settled = await settleAgainstBill(prisma, args.invoiceId, typed);
+          if ("error" in settled) throw new McpToolError(settled.error);
+          const totalPaisa = settled.totalPaisa;
+          if (args.refundMethod === "CASH_REFUND" && totalPaisa > 0) {
+            assertInt4(totalPaisa, "Cash refund total");
+          }
+          const previewItems = settled.lines.map((l) => ({
+            name: l.label,
+            qtyFormatted: formatQtyUnit(l.qtyMilli, l.unit),
+            rate: money(l.ratePaisa),
+            lineTotal: money(lineAmount(l.qtyMilli, l.ratePaisa)),
+          }));
 
           let refundAccount: { id: string; name: string } | null = null;
           if (args.refundMethod === "CASH_REFUND" && totalPaisa > 0) {

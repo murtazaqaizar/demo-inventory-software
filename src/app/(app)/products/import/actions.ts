@@ -17,7 +17,7 @@ import { safeAction } from "@/lib/action-errors";
 import { requirePermApi } from "@/lib/guards";
 import { audit } from "@/lib/audit";
 import { planImport, MAX_ROWS, type ImportPlan, type Sheet } from "@/lib/product-import";
-import { applyImport, checkUndo, loadCatalog, undoImport, type ImportResult, type UndoBlocker } from "@/lib/product-import-db";
+import { applyImport, checkUndo, ImportChanged, loadCatalog, undoImport, type ImportResult, type UndoBlocker } from "@/lib/product-import-db";
 
 // Shape check on what the browser sends. Generous caps (blank rows still count
 // toward the length) — planImport gives the friendly "too many rows" message.
@@ -60,18 +60,24 @@ export async function runImport(input: unknown, fileName: unknown): Promise<RunR
     const name = typeof fileName === "string" && fileName.trim() ? fileName.trim().slice(0, 200) : "(unnamed file)";
 
     // Re-check against the shop as it is NOW, not as it was at preview time.
+    const refused = (plan: ImportPlan): RunResult => ({
+      ok: false,
+      error: plan.summary.errorRows
+        ? "Some rows have problems (the shop may have changed since the preview). Fix them and upload again."
+        : "Nothing new to import — every product in the sheet already exists.",
+      plan,
+    });
     const plan = planImport(sheet, await loadCatalog());
-    if (!plan.canImport) {
-      return {
-        ok: false,
-        error: plan.summary.errorRows
-          ? "Some rows have problems (the shop may have changed since the preview). Fix them and upload again."
-          : "Nothing new to import — every product in the sheet already exists.",
-        plan,
-      };
-    }
+    if (!plan.canImport) return refused(plan);
 
-    const result = await applyImport(plan, { fileName: name, username: user.username });
+    // And once more as it is written, so the same file sent twice adds nothing twice.
+    let result: ImportResult;
+    try {
+      result = await applyImport(plan, { fileName: name, username: user.username }, { replan: (catalog) => planImport(sheet, catalog) });
+    } catch (e) {
+      if (e instanceof ImportChanged) return refused(e.plan);
+      throw e;
+    }
 
     const extras = [
       result.categories && `${result.categories} new categor${result.categories === 1 ? "y" : "ies"}`,

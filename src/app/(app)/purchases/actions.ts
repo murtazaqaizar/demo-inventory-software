@@ -83,7 +83,8 @@ const editPurchaseSchema = purchaseSchema.extend({
 async function paymentFields(
   tx: Parameters<typeof pickMoneyAccountId>[0],
   paidBy: "CASH" | "BANK" | "CREDIT" | "NONE",
-  accountId: string | undefined
+  accountId: string | undefined,
+  keepId?: string | null // the account an edited purchase was paid from
 ) {
   const paidFrom = paidBy === "CASH" || paidBy === "BANK" ? paidBy : null;
   return {
@@ -91,7 +92,7 @@ async function paymentFields(
     paidFrom,
     // Checked (in use, right kind) and kept, so an edit or void puts the money
     // back into the same account.
-    paidFromAccountId: paidFrom ? await pickMoneyAccountId(tx, paidFrom, accountId) : null,
+    paidFromAccountId: paidFrom ? await pickMoneyAccountId(tx, paidFrom, accountId, keepId) : null,
   };
 }
 
@@ -219,6 +220,9 @@ export async function createPurchase(input: unknown): Promise<ActionResult> {
 }, (error) => ({ ok: false, error }));
 }
 
+const CHANGED = "Someone else just changed this purchase. Refresh the page and try again.";
+const lineIds = (items: { id: string }[]) => items.map((it) => it.id).sort().join();
+
 // Edit = reverse the old effects and re-apply the new ones in one transaction,
 // so stock, landed cost and the payable all end up matching the corrected entry.
 export async function updatePurchase(input: unknown): Promise<ActionResult> {
@@ -267,21 +271,26 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
     if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
     const { lines: computed, totalValuePaisa: totalValue } = computeLines(d);
 
-    // Old lines come out of where they were received; new lines go into `location`.
-    // A no-stock purchase (before or after) has no stock on that side.
-    const delta = stockDelta(existing.noStock ? [] : existing.items, d.noStock ? [] : computed, location.id);
-
     const refused = await prisma.$transaction(async (tx) => {
       // Checked with the products held, so a sale can't slip in before the save.
       await lockProducts(tx, [...existing.items, ...computed].map((l) => l.productId));
       // Held too, so a supplier payment can't be put against it halfway through.
       await tx.$queryRaw`SELECT "id" FROM "Purchase" WHERE "id" = ${existing.id} FOR UPDATE`;
       // Every edit writes new lines, so different ids mean someone else just saved it.
-      const now = await tx.purchase.findUnique({ where: { id: existing.id }, select: { status: true, items: { select: { id: true } } } });
-      const ids = (items: { id: string }[]) => items.map((it) => it.id).sort().join();
-      if (now?.status !== "ACTIVE" || ids(now.items) !== ids(existing.items)) {
-        return "Someone else just changed this purchase. Refresh the page and try again.";
+      // Only this copy is used from here on: the one read above may be half old, half
+      // new (its supplier and its lines are read one after the other).
+      const was = await tx.purchase.findUnique({ where: { id: existing.id }, include: { items: true } });
+      if (was?.status !== "ACTIVE" || lineIds(was.items) !== lineIds(existing.items)) return CHANGED;
+      const closedNow = await closedPeriodError(was.date, `Purchase #${was.number}`, tx);
+      if (closedNow) return closedNow;
+      // Paid to the supplier after the question above was answered: ask again.
+      if (was.onCredit && (d.paidBy === "CASH" || d.paidBy === "BANK") && !d.confirmPaid) {
+        const paidNow = await tx.supplierPaymentAllocation.count({ where: { purchaseId: was.id } });
+        if (paidNow > 0) return "A payment to the supplier was just put against this purchase. Save again to see it.";
       }
+      // Old lines come out of where they were received; new lines go into `location`.
+      // A no-stock purchase (before or after) has no stock on that side.
+      const delta = stockDelta(was.noStock ? [] : was.items, d.noStock ? [] : computed, location.id);
       const sold = await soldAlreadyError(tx, delta);
       if (sold) return sold;
 
@@ -289,16 +298,16 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
       // stock rows change (applyAverageCost reads units on hand).
       await applyAverageCost(
         tx,
-        existing.noStock ? [] : costLines(existing.items),
+        was.noStock ? [] : costLines(was.items),
         d.noStock ? [] : costLines(computed),
-        existing
+        was
       );
-      await reversePurchaseEffects(tx, existing);
+      await reversePurchaseEffects(tx, was);
       // A payment made against this purchase belongs to the supplier who was paid.
       // Moved to another supplier, or no longer on credit, it goes back to being
       // that supplier's advance instead of counting as paid here.
-      if (existing.supplierId !== (d.supplierId || null) || d.paidBy !== "CREDIT") {
-        await tx.supplierPaymentAllocation.deleteMany({ where: { purchaseId: existing.id } });
+      if (was.supplierId !== (d.supplierId || null) || d.paidBy !== "CREDIT") {
+        await tx.supplierPaymentAllocation.deleteMany({ where: { purchaseId: was.id } });
       }
 
       const purchase = await tx.purchase.update({
@@ -306,7 +315,7 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
         data: {
           supplierId: d.supplierId || null,
           isImport: d.isImport,
-          ...(await paymentFields(tx, d.paidBy, d.paidFromAccountId)),
+          ...(await paymentFields(tx, d.paidBy, d.paidFromAccountId, was.paidFromAccountId)),
           freightPaisa: rupeesToPaisa(d.freightRs),
           dutyPaisa: rupeesToPaisa(d.dutyRs),
           clearingPaisa: rupeesToPaisa(d.clearingRs),
@@ -351,22 +360,25 @@ export async function voidPurchase(formData: FormData): Promise<ActionResult> {
     if (!purchaseId) return { ok: false, error: "Missing purchase" };
     if (!reason) return { ok: false, error: "Give a reason for voiding." };
 
-    const purchase = await prisma.purchase.findUnique({
+    const seen = await prisma.purchase.findUnique({
       where: { id: purchaseId },
-      include: { items: true, supplier: true },
+      include: { items: true },
     });
-    if (!purchase) return { ok: false, error: "Purchase not found" };
-    if (purchase.status === "VOIDED") return { ok: false, error: "Already voided" };
+    if (!seen) return { ok: false, error: "Purchase not found" };
+    if (seen.status === "VOIDED") return { ok: false, error: "Already voided" };
 
-    const blocked = await prisma.$transaction(async (tx) => {
+    const voided = await prisma.$transaction(async (tx) => {
       // Checked with the products held, so neither a sale nor a second void of the
       // same purchase can slip in before the save.
-      await lockProducts(tx, purchase.items.map((it) => it.productId));
-      const now = await tx.purchase.findUnique({ where: { id: purchaseId }, select: { status: true, items: { select: { id: true } } } });
-      if (now?.status !== "ACTIVE") return "Already voided";
+      await lockProducts(tx, seen.items.map((it) => it.productId));
+      await tx.$queryRaw`SELECT "id" FROM "Purchase" WHERE "id" = ${purchaseId} FOR UPDATE`;
+      // Only this copy is used from here on. The one read above may be half old, half
+      // new (its supplier and its lines are read one after the other), and would then
+      // take the charge off the wrong supplier.
+      const purchase = await tx.purchase.findUnique({ where: { id: purchaseId }, include: { items: true, supplier: true } });
+      if (purchase?.status !== "ACTIVE") return "Already voided";
       // An edit writes new lines: voiding the ones read above would reverse the old purchase.
-      const ids = (items: { id: string }[]) => items.map((it) => it.id).sort().join();
-      if (ids(now.items) !== ids(purchase.items)) return "Someone else just changed this purchase. Refresh the page and try again.";
+      if (lineIds(purchase.items) !== lineIds(seen.items)) return CHANGED;
       const refused = await purchaseVoidBlocker(tx, purchase);
       if (refused) return refused;
 
@@ -374,16 +386,16 @@ export async function voidPurchase(formData: FormData): Promise<ActionResult> {
       // Stock back out of where it was received, the supplier charge and any
       // cash/bank payment reversed, and a purchase order it came from re-opened.
       await voidPurchaseEffects(tx, purchase, reason);
-      return null;
+      return purchase;
     }, TX_OPTIONS);
-    if (blocked) return { ok: false, error: blocked };
+    if (typeof voided === "string") return { ok: false, error: voided };
 
     await audit(
       { id: user.id, username: user.username },
       "PURCHASE_VOID",
       "Purchase",
       purchaseId,
-      `Voided purchase #${purchase.number} (${purchase.supplier?.name ?? "cash purchase"}) — ${reason}`
+      `Voided purchase #${voided.number} (${voided.supplier?.name ?? "cash purchase"}) — ${reason}`
     );
 
     revalidatePath("/purchases");

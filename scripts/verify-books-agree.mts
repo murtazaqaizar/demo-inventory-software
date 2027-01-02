@@ -238,7 +238,7 @@ const pay = (customerId: string, amountRs: number, bills: Record<string, number>
   }));
 const paySupplier = (supplierId: string, amountRs: number, purchases: Record<string, number> = {}) =>
   recordSupplierPayment(fd({
-    supplierId, amountRs, method: "CASH",
+    supplierId, amountRs, method: "CASH", confirmOverpay: "1",
     ...Object.fromEntries(Object.entries(purchases).map(([id, rs]) => [`purchase_${id}`, rs])),
   }));
 const chequeId = async (number: string) => (await prisma.cheque.findFirstOrThrow({ where: { number }, orderBy: { createdAt: "desc" } })).id;

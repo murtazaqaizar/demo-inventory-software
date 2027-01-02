@@ -8,14 +8,18 @@ import { safeAction } from "@/lib/action-errors";
 import { TX_OPTIONS } from "@/lib/tx";
 import { requirePermApi } from "@/lib/guards";
 import { rupeesToPaisa, formatPKR } from "@/lib/money";
-import { PRODUCT_INCLUDE, unitsById } from "@/lib/products";
-import { colorsOf, lineColorError } from "@/lib/variants";
+import { COLOR_FIELDS, PRODUCT_INCLUDE, unitsById } from "@/lib/products";
+import { toPickerProducts } from "@/lib/picker";
+import type { PickerProduct } from "@/components/product-picker";
+import { billCredit, billRate, type BillCredit } from "@/lib/return-credit";
+import { lineColorError, type ColorRef } from "@/lib/variants";
 import { PIECE, lineAmount, qtyError, toMilli, unitOf } from "@/lib/qty";
 import { SHOP_LOCATION_ID } from "@/lib/locations";
 import { audit } from "@/lib/audit";
-import { lockBill } from "@/lib/billing-effects";
-import { docTotal, lineTotal, sumLines } from "@/lib/receivables";
-import { itemKey, lockCustomer, returnBillError, returnCreditError, returnQtyProblem, soldCosts, walkInCreditError } from "@/lib/returns";
+import { lockBill, restoreColors, showProductsAgain } from "@/lib/billing-effects";
+import { lockProducts } from "@/lib/stock-lock";
+import { docTotal } from "@/lib/receivables";
+import { itemKey, lockCustomer, returnBillError, returnQtyProblem, returnableColors, settleAgainstBill, soldCosts, walkInCreditError } from "@/lib/returns";
 
 export type ReturnResult =
   | { ok: true; creditNoteId: string; number: number }
@@ -23,29 +27,51 @@ export type ReturnResult =
   // shows it and sends again with confirmMoreThanSold.
   | { ok: false; error?: string; moreThanSold?: string };
 
-/**
- * This customer's bills that still stand, newest first, to return goods against.
- * `rates`: product id → what one unit was charged in rupees, after the bill's
- * discount, to fill in the rate. Left out when the bill has it at several rates.
- */
-export async function getReturnBills(customerId: string): Promise<{ id: string; label: string; rates: Record<string, number> }[]> {
+export type ReturnBill = {
+  id: string;
+  label: string;
+  /**
+   * lineKey → what one unit was charged in rupees, after the bill's discount, to
+   * fill in the rate. Left out when the bill has it at several rates.
+   */
+  rates: Record<string, number>;
+  /** What the bill charged and has given back, for the total the form shows. */
+  credit: BillCredit;
+  /** Product id → its colors on the bill. */
+  colors: Record<string, ColorRef[]>;
+  /** Products on the bill that were deleted (hidden) since. */
+  hidden: PickerProduct[];
+};
+
+/** This customer's bills that still stand, newest first, to return goods against. */
+export async function getReturnBills(customerId: string): Promise<ReturnBill[]> {
   await requirePermApi("returns");
   const bills = await prisma.invoice.findMany({
     where: { customerId, status: "ACTIVE" },
     orderBy: [{ date: "desc" }, { number: "desc" }],
     take: 100,
-    include: { items: true },
+    include: {
+      items: { include: { color: { select: COLOR_FIELDS } } },
+      creditNotes: { select: { items: { select: { productId: true, description: true, qtyMilli: true, ratePaisa: true } } } },
+    },
   });
+  const sold = [...new Set(bills.flatMap((b) => b.items.flatMap((i) => i.productId ?? [])))];
+  const hidden = await toPickerProducts(await prisma.product.findMany({ where: { id: { in: sold }, active: false }, include: PRODUCT_INCLUDE }));
   return bills.map((b) => {
-    const before = sumLines(b.items);
-    const share = before > 0 ? docTotal(b) / before : 1;
+    const credit = billCredit(b, b.creditNotes.flatMap((n) => n.items));
     const rates: Record<string, number> = {};
-    for (const productId of new Set(b.items.flatMap((i) => (i.productId && lineTotal(i) > 0 ? [i.productId] : [])))) {
-      const charged = b.items.filter((i) => i.productId === productId && !i.isSample);
-      // Rounded down, so bringing everything back never comes to more than the bill.
-      if (charged.every((i) => i.ratePaisa === charged[0].ratePaisa)) rates[productId] = Math.floor(charged[0].ratePaisa * share + 1e-6) / 100;
+    for (const [key, goods] of Object.entries(credit.goods)) {
+      const rate = billRate(goods);
+      if (rate !== null) rates[key] = rate / 100;
     }
-    return { id: b.id, label: `#${b.number} · ${b.date.toLocaleDateString("en-PK")} · ${formatPKR(docTotal(b))}`, rates };
+    const colors: Record<string, ColorRef[]> = {};
+    for (const i of b.items) {
+      if (!i.productId || !i.color) continue;
+      const list = (colors[i.productId] ??= []);
+      if (!list.some((c) => c.id === i.colorId)) list.push(i.color);
+    }
+    const onBill = new Set(b.items.map((i) => i.productId));
+    return { id: b.id, label: `#${b.number} · ${b.date.toLocaleDateString("en-PK")} · ${formatPKR(docTotal(b))}`, rates, credit, colors, hidden: hidden.filter((p) => onBill.has(p.id)) };
   });
 }
 
@@ -97,6 +123,7 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
     });
     if (!location) return { ok: false, error: "That stock location no longer exists. Refresh the page." };
 
+    const colors = await returnableColors(prisma, d.invoiceId, ids);
     const sold = await soldCosts(prisma, d.customerId, d.invoiceId, {
       productIds: ids,
       descriptions: d.items.filter((i) => !i.productId && i.description).map((i) => i.description!),
@@ -121,7 +148,7 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
         const e = qtyError(qtyMilli, unit);
         if (e) return { ok: false, error: `${product.name}: ${e}` };
         const colorId = it.colorId || null;
-        const ce = lineColorError(product.name, colorsOf(product).map((c) => c.id), colorId);
+        const ce = lineColorError(product.name, (colors.get(product.id) ?? []).map((c) => c.id), colorId);
         if (ce) return { ok: false, error: ce };
         lines.push({
           productId: product.id,
@@ -148,28 +175,41 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
         });
       }
     }
-    const total = lines.reduce((s, l) => s + lineAmount(l.qtyMilli, l.ratePaisa), 0);
-    const walkInError = walkInCreditError(customer.isCashCustomer, d.refundMethod, total);
+    const typedTotal = lines.reduce((s, l) => s + lineAmount(l.qtyMilli, l.ratePaisa), 0);
+    const walkInError = walkInCreditError(customer.isCashCustomer, d.refundMethod, typedTotal);
     if (walkInError) return { ok: false, error: walkInError };
 
-    type Saved = { id: string; number: number; confirmed: boolean };
+    type Saved = { id: string; number: number; total: number; confirmed: boolean };
     type Refused = { error?: string; moreThanSold?: string };
     const result = await prisma.$transaction(async (tx): Promise<Saved | Refused> => {
       // Held first, so a void of the same bill or a second return can't slip in
       // between these checks and the save.
       if (d.invoiceId) await lockBill(tx, d.invoiceId);
       await lockCustomer(tx, d.customerId);
+      await lockProducts(tx, ids);
       const billError = await returnBillError(tx, d.customerId, d.invoiceId);
       if (billError) return { error: billError };
+      // The colors again, with the products held: someone may have just changed them.
+      const colorsNow = await returnableColors(tx, d.invoiceId, ids);
+      for (const l of lines) {
+        const ce = l.productId && lineColorError(byId.get(l.productId)!.name, (colorsNow.get(l.productId) ?? []).map((c) => c.id), l.colorId);
+        if (ce) return { error: ce };
+      }
+      const named = lines.map((l) => ({ ...l, name: l.description ?? byId.get(l.productId!)?.name ?? "Item" }));
       const tooMany = await returnQtyProblem(
         tx,
         d.customerId,
         d.invoiceId,
-        lines.map((l) => ({ ...l, name: l.description ?? byId.get(l.productId!)?.name ?? "Item" }))
+        named
       );
       if (tooMany?.error) return { error: tooMany.error };
-      const tooMuch = await returnCreditError(tx, d.invoiceId, total);
-      if (tooMuch) return { error: tooMuch };
+      // To the paisa what the bill charged (see src/lib/return-credit.ts).
+      const settled = await settleAgainstBill(tx, d.invoiceId, named);
+      if ("error" in settled) return { error: settled.error };
+      const total = settled.totalPaisa;
+      const saved: Line[] = settled.lines.map(({ productId, description, unit, qtyMilli, colorId, ratePaisa, unitCostPaisa }) => ({
+        productId, description, unit, qtyMilli, colorId, ratePaisa, unitCostPaisa,
+      }));
       if (tooMany?.warning && !d.confirmMoreThanSold) return { moreThanSold: tooMany.warning };
 
       const note = await tx.creditNote.create({
@@ -179,14 +219,17 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
           refundMethod: d.refundMethod,
           reason: d.reason || null,
           createdById: user.id,
-          items: { create: lines.map((l) => ({ ...l, locationId: location.id })) },
+          items: { create: saved.map((l) => ({ ...l, locationId: location.id })) },
         },
       });
 
       // Goods come back into stock at the cost they left at. One insert for every
       // line — a create per line is what blew the transaction limit on purchases.
       // Custom lines were never in stock, so only product lines come back.
-      const stocked = lines.filter((l): l is Line & { productId: string } => l.productId !== null);
+      const stocked = saved.filter((l): l is Line & { productId: string } => l.productId !== null);
+      // A deleted product, or a color taken off one, shows again with its goods.
+      await showProductsAgain(tx, ids);
+      await restoreColors(tx, stocked);
       if (stocked.length > 0) await tx.stockMovement.createMany({
         data: stocked.map((l) => ({
           productId: l.productId,
@@ -213,7 +256,7 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
         });
       }
 
-      return { id: note.id, number: note.number, confirmed: Boolean(tooMany?.warning) };
+      return { id: note.id, number: note.number, total, confirmed: Boolean(tooMany?.warning) };
     }, TX_OPTIONS);
     if (!("id" in result)) return { ok: false, ...result };
 
@@ -222,7 +265,7 @@ export async function createReturn(input: unknown): Promise<ReturnResult> {
       "RETURN_CREATE",
       "CreditNote",
       result.id,
-      `Return #${result.number} from ${customer.name} — ${formatPKR(total)} (${
+      `Return #${result.number} from ${customer.name} — ${formatPKR(result.total)} (${
         d.refundMethod === "CASH_REFUND" ? "cash refund" : "credit to account"
       })${location.id !== SHOP_LOCATION_ID ? `, back into ${location.name}` : ""}${result.confirmed ? ", more than their bills show (confirmed)" : ""}`
     );

@@ -10,7 +10,7 @@ import { requirePermApi } from "@/lib/guards";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { audit } from "@/lib/audit";
 import { sameText } from "@/lib/same-text";
-import { isBuiltIn, isKnownHead, PERSONAL_HEAD } from "@/lib/expense-heads";
+import { isBuiltIn, knownHead, PERSONAL_HEAD } from "@/lib/expense-heads";
 
 // `id`: the new record, when one was made.
 export type ActionResult = { ok: boolean; error?: string; id?: string };
@@ -42,12 +42,12 @@ export async function createExpense(formData: FormData): Promise<ActionResult> {
     const d = parsed.data;
 
     const personal = d.personal === "1";
-    const category = personal ? PERSONAL_HEAD : d.category ?? "";
-    if (!category) return { ok: false, error: "Pick a head for the expense." };
+    if (!personal && !d.category) return { ok: false, error: "Pick a head for the expense." };
     // The dropdown is only a suggestion; the server decides what counts as a
     // head, or a hand-made request could file an expense under anything.
-    if (!personal && !(await isKnownHead(category))) {
-      return { ok: false, error: `"${category}" is not one of your expense heads.` };
+    const category = personal ? PERSONAL_HEAD : await knownHead(d.category ?? "");
+    if (!category) {
+      return { ok: false, error: `"${d.category}" is not one of your expense heads.` };
     }
 
     const amountPaisa = rupeesToPaisa(d.amountRs);

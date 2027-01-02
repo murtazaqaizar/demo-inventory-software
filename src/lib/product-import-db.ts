@@ -14,7 +14,7 @@ import { prisma } from "@/lib/prisma";
 import { TX_OPTIONS } from "@/lib/tx";
 import { formatProductCode, lastProductNumber } from "@/lib/products";
 import type { Catalog, ImportPlan, Ref } from "@/lib/product-import";
-import type { Prisma } from "@/generated/prisma/client";
+import { Prisma } from "@/generated/prisma/client";
 
 // ---------------------------------------------------------------------------
 // Undo an import (client C, 2026-11-30: "what if I upload the wrong file?")
@@ -178,6 +178,16 @@ export type ImportResult = {
 /** Who imported which file — stored on the ProductImport record. */
 export type ImportMeta = { fileName: string; username: string };
 
+/** What is left to import changed between the check and the save. Nothing was written. */
+export class ImportChanged extends Error {
+  constructor(public plan: ImportPlan) {
+    super("the shop changed since the import was checked");
+  }
+}
+
+// Any fixed number: imports take turns on it.
+const IMPORT_LOCK = 20270102;
+
 // Thrown on purpose at the end of a rehearsal so Prisma rolls the transaction back.
 class Rehearsal extends Error {
   constructor(public result: ImportResult) {
@@ -194,20 +204,37 @@ class Rehearsal extends Error {
  * `rehearse: true` runs every INSERT for real, then rolls back: the database ends
  * exactly as it started. Used by scripts/verify-import-write.mts to test the SQL
  * and time it on a live database without leaving test products behind.
+ *
+ * `replan`: makes the plan again from the shop as it is once nobody else can add
+ * products. Always pass it when saving: the same file sent twice at once would
+ * otherwise add every product twice. Throws ImportChanged when nothing is left.
  */
-export async function applyImport(plan: ImportPlan, meta: ImportMeta, { rehearse = false } = {}): Promise<ImportResult> {
+export async function applyImport(
+  plan: ImportPlan,
+  meta: ImportMeta,
+  { rehearse = false, replan }: { rehearse?: boolean; replan?: (catalog: Catalog) => ImportPlan } = {}
+): Promise<ImportResult> {
   if (!plan.canImport) throw new Error("applyImport called with a plan that can't be imported");
   try {
-    return await writePlan(plan, meta, rehearse);
+    return await writePlan(plan, meta, rehearse, replan);
   } catch (e) {
     if (e instanceof Rehearsal) return e.result;
     throw e;
   }
 }
 
-function writePlan(plan: ImportPlan, meta: ImportMeta, rehearse: boolean): Promise<ImportResult> {
+function writePlan(checked: ImportPlan, meta: ImportMeta, rehearse: boolean, replan?: (catalog: Catalog) => ImportPlan): Promise<ImportResult> {
   return prisma.$transaction(
     async (tx) => {
+      let plan = checked;
+      if (replan) {
+        // Other imports wait, and so does the New product form for these categories.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${IMPORT_LOCK})`;
+        const ids = plan.products.flatMap((p) => ("id" in p.category ? [p.category.id] : []));
+        if (ids.length) await tx.$queryRaw`SELECT "id" FROM "Category" WHERE "id" IN (${Prisma.join([...new Set(ids)])}) ORDER BY "id" FOR NO KEY UPDATE`;
+        plan = replan(await loadCatalog(tx));
+        if (!plan.canImport) throw new ImportChanged(plan);
+      }
       const low = (s: string) => s.toLowerCase();
 
       // 1. New categories, brands, colors — one INSERT each, ids back by name.

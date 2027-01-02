@@ -309,6 +309,9 @@ export async function undoBillImport(
 ): Promise<Extract<BillUndoCheck, { ok: false }> | ({ ok: true } & BillUndoResult)> {
   return prisma.$transaction(
     async (tx) => {
+      // Hold the bills first. Someone voiding, editing or returning one of them right
+      // now finishes before the check, or finds it gone: its money can't go out twice.
+      await tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "importId" = ${importId} ORDER BY "id" FOR UPDATE`;
       const check = await checkBillUndo(importId, tx);
       if (!check.ok) return check;
       const record = await tx.billImport.findUniqueOrThrow({ where: { id: importId } });

@@ -65,6 +65,10 @@
     "verify:stock-fixes": "tsx scripts/verify-stock-fixes.mts",
     "verify:money-fixes": "tsx scripts/verify-money-fixes.mts",
     "verify:aitools-fixes": "tsx scripts/verify-aitools-fixes.mts",
+    "verify:money2-fixes": "tsx scripts/verify-money2-fixes.mts",
+    "verify:billing2-fixes": "tsx scripts/verify-billing2-fixes.mts",
+    "verify:returns-fixes": "tsx scripts/verify-returns-fixes.mts",
+    "verify:screens-fixes": "tsx scripts/verify-screens-fixes.mts",
     "verify:mcp": "tsx scripts/verify-mcp.mts"
   },
   "dependencies": {

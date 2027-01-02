@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
+import { formatPKR } from "@/lib/money";
 import { settleBills } from "@/lib/receivables";
 
 // Payable balance to a supplier = charges (purchases on credit) − payments made.
@@ -34,6 +35,15 @@ export async function getSupplierBalance(
     const amt = g._sum.amountPaisa ?? 0;
     return total + (g.direction === "CHARGE" ? amt : -amt);
   }, 0);
+}
+
+// Paying a supplier more than is owed leaves the rest with them as an advance.
+// Often meant, but also how a typed extra zero looks, so the form asks once (the
+// same question as for a customer's payment, see overpaymentWarning).
+export function supplierOverpayWarning(name: string, payablePaisa: number, amountPaisa: number): string | null {
+  const owed = Math.max(0, payablePaisa);
+  if (amountPaisa <= owed) return null;
+  return `You owe ${name} ${owed > 0 ? `only ${formatPKR(owed)}` : "nothing"}. ${formatPKR(amountPaisa)} would leave ${formatPKR(amountPaisa - owed)} with them as an advance.`;
 }
 
 // Deciding whether a supplier can be deleted outright or must be hidden. A

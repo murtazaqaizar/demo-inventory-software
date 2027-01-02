@@ -59,9 +59,9 @@ export default async function EditPurchasePage({
       />
       <PurchaseBuilder
         products={await toPickerProducts(products, { withCost: true })}
-        suppliers={suppliers.map((s) => ({ id: s.id, name: s.name }))}
+        suppliers={suppliers.map((s) => ({ id: s.id, name: s.active ? s.name : `${s.name} (hidden)` }))}
         locations={await listLocations()}
-        accounts={await getAccountOptions()}
+        accounts={await getAccountOptions([purchase.paidFromAccountId])}
         initial={{
           id: purchase.id,
           // A purchase is received into one location; its lines all carry it.

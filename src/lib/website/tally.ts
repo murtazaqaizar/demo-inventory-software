@@ -79,7 +79,10 @@ function namesCode(description: string, i: OrderItem): boolean {
 /** The line the bill form adds for what is short: our own product's name, then "(from outside)". */
 const fromOutside = (description: string, labels: string[]) => {
   const m = /^(.*?)\s*\(from outside\)$/i.exec(description.trim());
-  return !!m && labels.some((l) => norm(l) === norm(m[1]));
+  // Letters of any script: `norm` keeps only a-z and 0-9, so every Urdu name would be the same.
+  // A name with no letters at all is compared as it is.
+  const key = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "") || s.trim();
+  return !!m && labels.some((l) => key(l) === key(m[1]));
 };
 
 /** By its brand and model: how much of the name matched, 0 = none of it. */
@@ -154,7 +157,12 @@ export function tallyOrder(order: TallyOrder, bills: TallyBill[], matches: Map<s
   const waiting = live.length === 0 && !cancelled && !order.closedReason;
 
   if (cancelled) {
-    const active = live.filter((b) => b.returnedPaisa < billTotalOf(b));
+    // All returned but for under a rupee is rounding: a discounted bill's return
+    // rates are whole paisa.
+    const active = live.filter((b) => {
+      const left = billTotalOf(b) - b.returnedPaisa;
+      return left > 0 && (left >= 100 || b.returnedPaisa === 0);
+    });
     if (active.length) add("Cancelled", `Cancelled on the website, but ${billNames(active)} still counts here. Void it, or make a return.`);
     if (slips.length) add("DC slip", `Cancelled on the website, but ${slips.map((s) => dcLabel(s.number)).join(", ")} was made. Check whether the goods went out.`);
   } else if (waiting) {

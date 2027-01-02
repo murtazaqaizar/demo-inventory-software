@@ -2,12 +2,10 @@ import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
 import { can } from "@/lib/permissions";
-import { toPickerProducts } from "@/lib/picker";
-import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
+import { billFormLists } from "@/lib/bill-form";
+import { listUnits } from "@/lib/products";
 import { fromMilli } from "@/lib/qty";
 import { dateInputValue, todayInputValue } from "@/lib/dates";
-import { locationChoice } from "@/lib/stock";
-import { getAccountOptions } from "@/lib/money-accounts";
 import { PageHeader } from "@/components/ui";
 import { BillingBuilder } from "../../new/billing-builder";
 
@@ -20,16 +18,14 @@ export default async function ReissueBillPage({ params }: { params: Promise<{ id
   const canOldBill = can(user.access, "oldBills");
   const { id } = await params;
 
-  const invoice = await prisma.invoice.findUnique({ where: { id }, include: { items: true, payments: true } });
+  const invoice = await prisma.invoice.findUnique({ where: { id }, include: { items: true, payments: { include: { cheque: true } } } });
   if (!invoice) notFound();
   if (invoice.status === "VOIDED") redirect("/billing");
   // Changing an old bill needs the old-bills switch as well.
   if (invoice.isOld && !canOldBill) redirect(`/billing/${invoice.id}/print`);
 
-  const [products, customers] = await Promise.all([
-    prisma.product.findMany({ where: { active: true }, include: PRODUCT_INCLUDE, orderBy: { code: "asc" } }),
-    prisma.customer.findMany({ where: { active: true }, orderBy: [{ isCashCustomer: "desc" }, { name: "asc" }] }),
-  ]);
+  // A bounced cheque paid nothing, so it doesn't come along.
+  const payments = invoice.payments.filter((p) => p.cheque?.status !== "BOUNCED");
 
   return (
     <div>
@@ -38,16 +34,17 @@ export default async function ReissueBillPage({ params }: { params: Promise<{ id
         description={`Bill #${invoice.number} will be voided (kept on record, marked VOIDED) and replaced by a new bill with a new number. Stock and money from the old bill are reversed; the new bill's are recorded.`}
       />
       <BillingBuilder
-        products={await toPickerProducts(products)}
-        customers={customers.map((c) => ({ id: c.id, name: c.name, isCash: c.isCashCustomer }))}
+        {...await billFormLists(invoice)}
         units={await listUnits()}
         today={todayInputValue()}
-        {...await locationChoice(products.map((p) => p.id))}
         canOldBill={canOldBill}
         isOwner={user.role === "OWNER"}
-        accounts={await getAccountOptions()}
         canWebsite={can(user.access, "onlineTally")}
-        reissue={{ invoiceId: invoice.id, number: invoice.number }}
+        reissue={{
+          invoiceId: invoice.id,
+          number: invoice.number,
+          cheques: payments.flatMap((p) => (p.cheque ? [{ number: p.cheque.number, cleared: p.cheque.status === "CLEARED" }] : [])),
+        }}
         seed={{
           customerId: invoice.customerId,
           date: dateInputValue(invoice.date),
@@ -66,9 +63,15 @@ export default async function ReissueBillPage({ params }: { params: Promise<{ id
             costPaidFromId: it.costPaidFromId,
             isSample: it.isSample,
           })),
-          payments: invoice.payments
-            .filter((p) => !p.chequeId)
-            .map((p) => ({ method: p.method as "CASH" | "CHEQUE" | "ONLINE", amountRs: p.amountPaisa / 100, accountId: p.accountId })),
+          payments: payments.map((p) => ({
+            method: p.method as "CASH" | "CHEQUE" | "ONLINE",
+            amountRs: p.amountPaisa / 100,
+            accountId: p.accountId,
+            // The new bill writes the cheque again, so its details must come along.
+            chequeNumber: p.cheque?.number,
+            chequeBank: p.cheque?.bank,
+            chequeDate: p.cheque ? dateInputValue(p.cheque.chequeDate) : undefined,
+          })),
           isOld: invoice.isOld,
           oldBillNo: invoice.oldBillNo ?? undefined,
           recordOnly: invoice.status === "RECORD",

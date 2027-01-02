@@ -1298,6 +1298,8 @@ try {
         method: "BANK",
         accountId: bankAcct.id,
         allocations: [{ purchaseId: targetPur!.id, amountRs: supAllocRs }],
+        // The sample supplier was also paid sums on no purchase, so this is more than is owed.
+        confirmOverpay: true,
         note: `MCP verify spay ${runId}`,
       };
       const spay1 = await callTool(ownerWriteTok.accessToken, "record_supplier_payment", spayArgs);

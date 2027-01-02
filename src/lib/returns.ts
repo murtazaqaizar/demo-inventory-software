@@ -1,7 +1,8 @@
 import { Prisma } from "@/generated/prisma/client";
-import { formatPKR } from "@/lib/money";
 import { formatQtyUnit, lineAmount } from "@/lib/qty";
-import { docTotal } from "@/lib/receivables";
+import { billCredit, itemKey, lineKey, settleReturn } from "@/lib/return-credit";
+import { COLOR_FIELDS } from "@/lib/products";
+import { type ColorRef } from "@/lib/variants";
 import { num } from "@/lib/sql";
 
 type Tx = Prisma.TransactionClient;
@@ -31,7 +32,8 @@ export async function returnBillError(tx: Tx, customerId: string, invoiceId?: st
  * Read from the bill the return is against; for goods not on it (or a return
  * with no bill) from this customer's latest bill with the same goods. Custom
  * items are matched by name. Nothing found = not in the map, and the caller
- * falls back to today's cost.
+ * falls back to today's cost. Goods that were only a free sample on the bill come
+ * back at the cost they were given away at.
  */
 export async function soldCosts(
   tx: Tx,
@@ -47,9 +49,9 @@ export async function soldCosts(
           SELECT DISTINCT ON (it."productId") it."productId" AS "key", it."unitCostPaisa" AS "cost"
           FROM "InvoiceItem" it
           JOIN "Invoice" i ON i."id" = it."invoiceId"
-          WHERE i."customerId" = ${customerId} AND i."status" = 'ACTIVE' AND it."isSample" = false
+          WHERE i."customerId" = ${customerId} AND i."status" = 'ACTIVE' AND (it."isSample" = false OR i."id" = ${invoiceId ?? ""})
             AND (it."unitCostPaisa" > 0 OR i."id" = ${invoiceId ?? ""}) AND it."productId" IN (${Prisma.join(productIds)})
-          ORDER BY it."productId", (i."id" = ${invoiceId ?? ""}) DESC, (it."unitCostPaisa" > 0) DESC, i."date" DESC, i."number" DESC, it."id"
+          ORDER BY it."productId", (i."id" = ${invoiceId ?? ""}) DESC, it."isSample", (it."unitCostPaisa" > 0) DESC, i."date" DESC, i."number" DESC, it."id"
         `
       : [],
     names.length
@@ -57,9 +59,9 @@ export async function soldCosts(
           SELECT DISTINCT ON (LOWER(TRIM(it."description"))) LOWER(TRIM(it."description")) AS "key", it."unitCostPaisa" AS "cost"
           FROM "InvoiceItem" it
           JOIN "Invoice" i ON i."id" = it."invoiceId"
-          WHERE i."customerId" = ${customerId} AND i."status" = 'ACTIVE' AND it."isSample" = false
+          WHERE i."customerId" = ${customerId} AND i."status" = 'ACTIVE' AND (it."isSample" = false OR i."id" = ${invoiceId ?? ""})
             AND it."productId" IS NULL AND LOWER(TRIM(it."description")) IN (${Prisma.join(names)})
-          ORDER BY LOWER(TRIM(it."description")), (i."id" = ${invoiceId ?? ""}) DESC, i."date" DESC, i."number" DESC, it."id"
+          ORDER BY LOWER(TRIM(it."description")), (i."id" = ${invoiceId ?? ""}) DESC, it."isSample", i."date" DESC, i."number" DESC, it."id"
         `
       : [],
   ]);
@@ -69,17 +71,13 @@ export async function soldCosts(
   };
 }
 
-/** How a custom item's name is matched to the one on the bill. */
-export const itemKey = (description: string) => description.trim().toLowerCase();
+export { itemKey };
 
 // Waits for anyone else saving a return or a void for this customer, so two of
 // them can't both pass the checks below. Lock the bill first when there is one.
 export async function lockCustomer(tx: Tx, customerId: string) {
   await tx.$queryRaw`SELECT "id" FROM "Customer" WHERE "id" = ${customerId} FOR NO KEY UPDATE`;
 }
-
-/** What a return line is counted under: its product, or a custom item's name. */
-const lineKey = (l: { productId: string | null; description: string | null }) => l.productId ?? `custom:${itemKey(l.description ?? "")}`;
 
 // The same for custom items, by name (itemKey).
 async function customSoldAndReturned(tx: Tx, customerId: string, names: string[], invoiceId?: string | null) {
@@ -207,23 +205,49 @@ async function returnColorProblem(tx: Tx, invoiceId: string, lines: ReturnLine[]
 }
 
 /**
- * A return against a bill can't give back more money than the bill charged, after
- * its discount and what earlier returns against it already gave back.
+ * The lines of a return as they will be saved, and their total (see settleReturn).
+ * With no bill there is nothing to compare with: they stay as typed.
  */
-export async function returnCreditError(tx: Tx, invoiceId: string | null | undefined, totalPaisa: number): Promise<string | null> {
-  if (!invoiceId || totalPaisa <= 0) return null;
-  const bill = await tx.invoice.findUnique({ where: { id: invoiceId }, select: { number: true, discountPaisa: true } });
-  if (!bill) return "Bill not found.";
-  const items = await tx.invoiceItem.findMany({ where: { invoiceId }, select: { ratePaisa: true, qtyMilli: true, isSample: true } });
-  const back = await tx.creditNoteItem.findMany({ where: { creditNote: { invoiceId } }, select: { ratePaisa: true, qtyMilli: true } });
-  const charged = docTotal({ items, discountPaisa: bill.discountPaisa });
-  const given = back.reduce((s, l) => s + lineAmount(l.qtyMilli, l.ratePaisa), 0);
-  const left = Math.max(0, charged - given);
-  if (totalPaisa <= left) return null;
-  return (
-    `This return gives back ${formatPKR(totalPaisa)}, but bill #${bill.number} charged ${formatPKR(charged)}` +
-    `${given ? `, of which ${formatPKR(given)} was already given back` : ""}. The most it can give back is ${formatPKR(left)}. Lower the rate.`
-  );
+export async function settleAgainstBill<L extends { productId: string | null; description: string | null; name: string; qtyMilli: number; ratePaisa: number }>(
+  tx: Tx,
+  invoiceId: string | null | undefined,
+  lines: L[]
+): Promise<{ lines: L[]; totalPaisa: number } | { error: string }> {
+  if (!invoiceId) return { lines, totalPaisa: lines.reduce((s, l) => s + lineAmount(l.qtyMilli, l.ratePaisa), 0) };
+  const bill = await tx.invoice.findUnique({ where: { id: invoiceId }, include: { items: true } });
+  if (!bill) return { error: "Bill not found." };
+  const back = await tx.creditNoteItem.findMany({
+    where: { creditNote: { invoiceId } },
+    select: { productId: true, description: true, qtyMilli: true, ratePaisa: true },
+  });
+  return settleReturn(billCredit(bill, back), lines);
+}
+
+/**
+ * The colors each product may come back in: its own, and those on the bill. A color
+ * is often taken off a product once it is sold out, and its goods can still come
+ * back. A product with no colors now has none to pick.
+ */
+export async function returnableColors(
+  db: Tx,
+  invoiceId: string | null | undefined,
+  productIds: string[]
+): Promise<Map<string, ColorRef[]>> {
+  const ids = [...new Set(productIds)];
+  const own = await db.productColor.findMany({ where: { productId: { in: ids } }, select: { productId: true, color: { select: COLOR_FIELDS } } });
+  const sold = invoiceId
+    ? await db.invoiceItem.findMany({
+        where: { invoiceId, productId: { in: ids }, colorId: { not: null } },
+        select: { productId: true, color: { select: COLOR_FIELDS } },
+      })
+    : [];
+  const out = new Map<string, ColorRef[]>();
+  for (const r of own) out.set(r.productId, [...(out.get(r.productId) ?? []), r.color]);
+  for (const r of sold) {
+    const list = r.productId ? out.get(r.productId) : undefined;
+    if (list && r.color && !list.some((c) => c.id === r.color!.id)) list.push(r.color);
+  }
+  return out;
 }
 
 // Why a bill cannot be voided because of returns, or null when it can.

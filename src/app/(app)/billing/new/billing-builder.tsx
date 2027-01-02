@@ -23,7 +23,7 @@ import { SHOP_LOCATION_ID, locStockKey, type LocationRef } from "@/lib/locations
 import { PIECE, PIECE_UNIT_ID, formatQtyUnit, fromMilli, lineAmount, qtyStep, toMilli, type Unit, type UnitOption } from "@/lib/qty";
 
 // Warnings the person has seen and said yes to.
-type Ack = { belowCost?: boolean; shortStock?: boolean; overLimit?: boolean; website?: boolean; oldMoney?: boolean; quoteCustomer?: boolean };
+type Ack = { belowCost?: boolean; shortStock?: boolean; overLimit?: boolean; website?: boolean; oldMoney?: boolean; quoteCustomer?: boolean; sameOldBill?: boolean };
 type CustomerOpt = { id: string; name: string; isCash: boolean };
 // A "stock" line sells a product, in that product's unit. A "custom" line is free
 // text for goods bought from outside for this customer: it has its own unit and an
@@ -126,7 +126,8 @@ export function BillingBuilder({
   canOldBill?: boolean;
   /** Open with "Old bill" already ticked (the Billing page's "+ Old bill"). */
   startOld?: boolean;
-  reissue?: { invoiceId: string; number: number }; // this new bill replaces (voids) that one
+  // This new bill replaces (voids) that one. `cheques`: the ones it was paid with.
+  reissue?: { invoiceId: string; number: number; cheques?: { number: string; cleared: boolean }[] };
   // Only the owner may sell past stock (with a reason); staff see the split option only.
   isOwner?: boolean;
   /** May link bills to website orders: shows the "Website order no." field. */
@@ -141,6 +142,7 @@ export function BillingBuilder({
   const [belowCost, setBelowCost] = useState<string[] | null>(null);
   const [oldMoney, setOldMoney] = useState<string | null>(null);
   const [quoteWarning, setQuoteWarning] = useState<string | null>(null);
+  const [sameOldBill, setSameOldBill] = useState<string | null>(null);
   const [shortStock, setShortStock] = useState<ShortStock[] | null>(null);
   const [creditWarning, setCreditWarning] = useState<string | null>(null);
   const [websiteWarning, setWebsiteWarning] = useState<string | null>(null);
@@ -209,10 +211,6 @@ export function BillingBuilder({
         }))
       : [{ ...emptyPay }]
   );
-
-  // The account a saved payment went into, when it has been hidden since: still
-  // listed, so the person sees why and can pick another.
-  const isHidden = (accountId: string) => accountId !== "" && !accounts.some((a) => a.id === accountId);
 
   const selectedCustomer = customers.find((c) => c.id === customerId);
 
@@ -308,10 +306,12 @@ export function BillingBuilder({
     setWebsiteWarning(null);
     setOldMoney(null);
     setQuoteWarning(null);
+    setSameOldBill(null);
   }
 
   function submit(ack: Ack = {}) {
     clearWarnings();
+    setAcked({ for: content, yes: ack });
     const items = lines
       .filter((l) => (l.kind === "stock" ? l.productId : l.description.trim()) && Number(l.qty) > 0)
       .map((l) =>
@@ -393,6 +393,7 @@ export function BillingBuilder({
         confirmWebsite: !!ack.website,
         confirmOldMoney: !!ack.oldMoney,
         confirmQuoteCustomer: !!ack.quoteCustomer,
+        confirmSameOldBill: !!ack.sameOldBill,
         websiteRef: offerWebsite ? websiteRef : undefined,
         isOld,
         oldBillNo: isOld ? oldBillNo.trim() || undefined : undefined,
@@ -420,19 +421,29 @@ export function BillingBuilder({
         setOldMoney(res.oldMoney);
       } else if (res.quoteWarning) {
         setQuoteWarning(res.quoteWarning);
+      } else if (res.sameOldBill) {
+        setSameOldBill(res.sameOldBill);
       } else {
         setError(res.error ?? "Could not save the bill.");
       }
     });
   }
 
-  // Once a warning is acknowledged we keep acknowledging it on the retry.
+  // Once a warning is acknowledged we keep acknowledging it on the retry, as long
+  // as the form still says what it was asked about. Change anything (another
+  // customer, a lower rate, more pieces) and every question is asked again.
   const [shortReason, setShortReason] = useState("");
-  const [acked, setAcked] = useState<Ack>({});
+  const content = JSON.stringify([
+    customerId, date, locationId, isOld, oldBillNo, recordOnly, websiteRef, discountRs, payments,
+    lines.map((l) => ({ ...l, lastHint: undefined })),
+  ]);
+  const [acked, setAcked] = useState<{ for: string; yes: Ack }>({ for: "", yes: {} });
   function proceed(kind: keyof Ack) {
-    const next = { ...acked, [kind]: true };
-    setAcked(next);
-    submit(next);
+    submit(acked.for === content ? { ...acked.yes, [kind]: true } : {});
+  }
+  function goBack() {
+    clearWarnings();
+    setAcked({ for: "", yes: {} });
   }
 
   return (
@@ -444,11 +455,7 @@ export function BillingBuilder({
             <Select
               id="customer"
               value={customerId}
-              onChange={(e) => {
-                setCustomerId(e.target.value);
-                // A yes given for one customer doesn't count for the next.
-                setAcked((a) => ({ ...a, overLimit: false, quoteCustomer: false }));
-              }}
+              onChange={(e) => setCustomerId(e.target.value)}
             >
               {customers.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -497,10 +504,7 @@ export function BillingBuilder({
             <Input
               id="website-ref"
               value={websiteRef}
-              onChange={(e) => {
-                setWebsiteRef(e.target.value);
-                setAcked((a) => ({ ...a, website: false }));
-              }}
+              onChange={(e) => setWebsiteRef(e.target.value)}
               placeholder="ABS-2026-1234"
               maxLength={40}
               className="font-mono sm:max-w-[240px]"
@@ -713,9 +717,6 @@ export function BillingBuilder({
                                 {a.name}
                               </option>
                             ))}
-                            {l.paidFromId && !accounts.some((a) => a.id === l.paidFromId) && (
-                              <option value={l.paidFromId}>The account used before (now hidden)</option>
-                            )}
                           </Select>
                         </div>
                       )}
@@ -886,7 +887,7 @@ export function BillingBuilder({
                     ✕
                   </Button>
                 </div>
-                {!isQuote && p.method !== "CHEQUE" && (isHidden(p.accountId) || accounts.filter((a) => a.kind === (p.method === "CASH" ? "CASH" : "BANK")).length > 1) && (
+                {!isQuote && p.method !== "CHEQUE" && accounts.filter((a) => a.kind === (p.method === "CASH" ? "CASH" : "BANK")).length > 1 && (
                   <div className="mt-2 flex items-center gap-2">
                     <label htmlFor={`pay-acct-${i}`} className="text-[13px] text-ink-muted">
                       {p.method === "CASH" ? "Into" : "Transferred to"}
@@ -904,7 +905,6 @@ export function BillingBuilder({
                             {a.name}
                           </option>
                         ))}
-                      {isHidden(p.accountId) && <option value={p.accountId}>The account used before (now hidden)</option>}
                     </Select>
                   </div>
                 )}
@@ -918,6 +918,14 @@ export function BillingBuilder({
               </div>
             ))}
           </div>
+
+          {reissue?.cheques?.map((c, i) => (
+            <p key={i} className="mt-3 text-[13px] text-warn">
+              {c.cleared
+                ? `Cheque ${c.number} was marked cleared on the old bill. Saving takes its money back out of the account and puts the cheque back to pending on the new bill, so mark it cleared again on the Cheques page.`
+                : `Cheque ${c.number} moves to the new bill and stays pending. The old bill's entry on the Cheques page is marked bounced.`}
+            </p>
+          ))}
 
           <div className="mt-4 space-y-1 border-t border-line pt-4 text-sm">
             <div className="flex justify-between">
@@ -962,7 +970,7 @@ export function BillingBuilder({
             <Button type="button" onClick={() => splitFromOutside(shortStock)} disabled={pending}>
               Use what&apos;s in stock + add the rest from outside
             </Button>
-            <Button type="button" variant="secondary" onClick={clearWarnings}>
+            <Button type="button" variant="secondary" onClick={goBack}>
               Go back
             </Button>
           </div>
@@ -998,7 +1006,7 @@ export function BillingBuilder({
             <Button type="button" variant="danger" onClick={() => proceed("belowCost")} disabled={pending}>
               Save anyway
             </Button>
-            <Button type="button" variant="secondary" onClick={clearWarnings}>
+            <Button type="button" variant="secondary" onClick={goBack}>
               Go back
             </Button>
           </div>
@@ -1013,7 +1021,7 @@ export function BillingBuilder({
             <Button type="button" variant="danger" onClick={() => proceed("overLimit")} disabled={pending}>
               Approve anyway
             </Button>
-            <Button type="button" variant="secondary" onClick={clearWarnings}>
+            <Button type="button" variant="secondary" onClick={goBack}>
               Go back
             </Button>
           </div>
@@ -1028,7 +1036,7 @@ export function BillingBuilder({
             <Button type="button" variant="danger" onClick={() => proceed("website")} disabled={pending}>
               Save anyway
             </Button>
-            <Button type="button" variant="secondary" onClick={clearWarnings}>
+            <Button type="button" variant="secondary" onClick={goBack}>
               Go back
             </Button>
           </div>
@@ -1043,7 +1051,7 @@ export function BillingBuilder({
             <Button type="button" variant="danger" onClick={() => proceed("oldMoney")} disabled={pending}>
               It was not counted, save
             </Button>
-            <Button type="button" variant="secondary" onClick={clearWarnings}>
+            <Button type="button" variant="secondary" onClick={goBack}>
               Go back
             </Button>
           </div>
@@ -1058,7 +1066,22 @@ export function BillingBuilder({
             <Button type="button" variant="danger" onClick={() => proceed("quoteCustomer")} disabled={pending}>
               Yes, save
             </Button>
-            <Button type="button" variant="secondary" onClick={clearWarnings}>
+            <Button type="button" variant="secondary" onClick={goBack}>
+              Go back
+            </Button>
+          </div>
+        </Panel>
+      )}
+
+      {sameOldBill && (
+        <Panel className="border-warn/30 bg-warn-soft p-4">
+          <p className="text-[15px] font-semibold text-warn">This old bill may already be entered</p>
+          <p className="mt-1 text-[15px] text-ink">{sameOldBill}</p>
+          <div className="mt-3 flex gap-2">
+            <Button type="button" variant="danger" onClick={() => proceed("sameOldBill")} disabled={pending}>
+              It is a different bill, save
+            </Button>
+            <Button type="button" variant="secondary" onClick={goBack}>
               Go back
             </Button>
           </div>
@@ -1070,7 +1093,7 @@ export function BillingBuilder({
 
       {/* Running totals travel with the form — you never scroll up to check the
           bill total before saving (design/DESIGN.md, sticky action bar). */}
-      {!shortStock && !belowCost && !creditWarning && !websiteWarning && !oldMoney && !quoteWarning && (
+      {!shortStock && !belowCost && !creditWarning && !websiteWarning && !oldMoney && !quoteWarning && !sameOldBill && (
         <StickyActionBar>
           <div className="flex flex-wrap items-baseline gap-x-8 gap-y-2">
             <TotalReadout label={isQuote ? "Quotation total" : "Bill total"} value={formatPKR(totalPaisa)} />
@@ -1088,7 +1111,7 @@ export function BillingBuilder({
             <Button type="button" variant="secondary" onClick={() => router.push(fromWebsite ? `/online-orders/${fromWebsite.ref}` : isQuote || fromQuote ? "/quotations" : "/billing")}>
               Cancel
             </Button>
-            <Button type="button" onClick={() => submit(acked)} disabled={pending}>
+            <Button type="button" onClick={() => submit()} disabled={pending}>
               {pending
                 ? "Saving…"
                 : isQuote

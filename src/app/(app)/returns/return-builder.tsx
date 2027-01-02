@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { createReturn, getReturnBills } from "./actions";
+import { createReturn, getReturnBills, type ReturnBill } from "./actions";
 import {
   Button,
   Input,
@@ -15,7 +15,8 @@ import {
 import { ProductPicker, type PickerProduct } from "@/components/product-picker";
 import { LineColorSelect } from "@/components/line-color";
 import { formatPKR } from "@/lib/money";
-import { PIECE, PIECE_UNIT_ID, lineAmount, qtyStep, toMilli, type Unit, type UnitOption } from "@/lib/qty";
+import { PIECE, PIECE_UNIT_ID, formatQty, lineAmount, qtyStep, toMilli, type Unit, type UnitOption } from "@/lib/qty";
+import { lineKey, settleReturn } from "@/lib/return-credit";
 import { SHOP_LOCATION_ID, type LocationRef } from "@/lib/locations";
 
 type CustomerOpt = { id: string; name: string; isCash: boolean };
@@ -25,7 +26,7 @@ type Line = { kind: "stock" | "custom"; productId: string; colorId: string; desc
 const emptyLine: Line = { kind: "stock", productId: "", colorId: "", description: "", unitId: PIECE_UNIT_ID, qty: "", rateRs: "", costRs: "" };
 
 export function ReturnBuilder({
-  products,
+  products: inList,
   customers,
   units,
   locations = [],
@@ -49,7 +50,7 @@ export function ReturnBuilder({
   const [lines, setLines] = useState<Line[]>([{ ...emptyLine }]);
   // The bill the goods came from. Naming it lets the server refuse more than was
   // sold, and refuse voiding that bill later (the goods would come back twice).
-  const [bills, setBills] = useState<{ customerId: string; list: { id: string; label: string; rates: Record<string, number> }[] } | null>(null);
+  const [bills, setBills] = useState<{ customerId: string; list: ReturnBill[] } | null>(null);
   const [invoiceId, setInvoiceId] = useState("");
   const [moreThanSold, setMoreThanSold] = useState<string | null>(null);
   useEffect(() => {
@@ -64,19 +65,56 @@ export function ReturnBuilder({
   }, [customerId]);
   const billChoices = bills?.customerId === customerId ? bills.list : null;
 
-  const totalPaisa = useMemo(
-    () =>
-      lines.reduce(
-        (s, l) => s + lineAmount(toMilli(l.qty || 0) || 0, Math.round((Number(l.rateRs) || 0) * 100)),
-        0
-      ),
-    [lines]
-  );
+  const bill = billChoices?.find((b) => b.id === invoiceId);
 
-  // What the chosen bill charged for a product, as text for the rate box ("" = unknown).
-  const soldRate = (billId: string, productId: string) => String(billChoices?.find((b) => b.id === billId)?.rates[productId] ?? "");
-  // Put it in the box, unless a rate was typed by hand.
-  const fillRate = (l: Line, before: string, after: string) => (after && (!l.rateRs || l.rateRs === before) ? after : l.rateRs);
+  // What can be picked: the products in the list, those of the bill deleted since,
+  // and the colors the bill has that were taken off their product since.
+  const productsFor = (from: ReturnBill | undefined) =>
+    from
+      ? [...inList, ...from.hidden.filter((h) => !inList.some((p) => p.id === h.id))].map((p) => {
+          const more = p.colors?.length ? (from.colors[p.id] ?? []).filter((c) => !p.colors!.some((x) => x.id === c.id)) : [];
+          return more.length ? { ...p, colors: [...p.colors!, ...more] } : p;
+        })
+      : inList;
+  const products = productsFor(bill);
+
+  // The same sum the server saves, so the total on screen is the one on the return.
+  const counted = lines
+    .map((l) => ({
+      productId: l.kind === "stock" ? l.productId : null,
+      description: l.kind === "custom" ? l.description : null,
+      name: l.kind === "custom" ? l.description.trim() : (products.find((p) => p.id === l.productId)?.name ?? ""),
+      qtyMilli: toMilli(l.qty || 0) || 0,
+      ratePaisa: Math.round((Number(l.rateRs) || 0) * 100),
+    }))
+    .filter((l) => l.name && l.qtyMilli > 0 && l.ratePaisa >= 0);
+  const typedPaisa = counted.reduce((s, l) => s + lineAmount(l.qtyMilli, l.ratePaisa), 0);
+  const settled = bill ? settleReturn(bill.credit, counted) : null;
+  const tooMuch = settled && "error" in settled ? settled.error : null;
+  const totalPaisa = settled && "totalPaisa" in settled ? settled.totalPaisa : typedPaisa;
+
+  // What a bill charged for these goods, as text for the rate box ("" = unknown).
+  const soldRate = (from: ReturnBill | undefined, l: Line) => String(from?.rates[lineKey(l)] ?? "");
+  // Put it in the box, unless a rate was typed by hand. Another product's rate must not stay.
+  const fillRate = (l: Line, before: string, after: string) => (!l.rateRs || l.rateRs === before ? after : l.rateRs);
+  // What the chosen bill has of these goods, when one rate doesn't say it all.
+  const onBill = (l: Line) => {
+    const goods = bill?.credit.goods[lineKey(l)];
+    if (!goods || (goods.sold.length < 2 && !goods.samplesMilli)) return null;
+    const qty = (milli: number) => formatQty(milli);
+    return [
+      ...goods.sold.map((s) => `${qty(s.qtyMilli)} at ${formatPKR(Math.floor((s.chargedPaisa * 1000) / s.qtyMilli))}`),
+      ...(goods.samplesMilli ? [`${qty(goods.samplesMilli)} free sample${goods.samplesMilli === 1000 ? "" : "s"} (type rate 0 for these)`] : []),
+    ].join(", ");
+  };
+
+  // A line keeps its product and color only while they can still be picked.
+  function pickable(l: Line, from: ReturnBill | undefined): Line {
+    if (!l.productId) return l;
+    const p = productsFor(from).find((x) => x.id === l.productId);
+    if (!p) return { ...l, productId: "", colorId: "" };
+    return l.colorId && !p.colors?.some((c) => c.id === l.colorId) ? { ...l, colorId: "" } : l;
+  }
 
   function updateLine(i: number, patch: Partial<Line>) {
     setMoreThanSold(null);
@@ -124,6 +162,7 @@ export function ReturnBuilder({
               onChange={(e) => {
                 setCustomerId(e.target.value);
                 setInvoiceId("");
+                setLines((prev) => prev.map((l) => pickable(l, undefined)));
                 setMoreThanSold(null);
               }}
             >
@@ -153,11 +192,11 @@ export function ReturnBuilder({
             value={invoiceId}
             disabled={!billChoices}
             onChange={(e) => {
-              const next = e.target.value;
+              const next = billChoices?.find((b) => b.id === e.target.value);
               setLines((prev) =>
-                prev.map((l) => (l.productId ? { ...l, rateRs: fillRate(l, soldRate(invoiceId, l.productId), soldRate(next, l.productId)) } : l))
+                prev.map((l) => ({ ...pickable(l, next), rateRs: next ? fillRate(l, soldRate(bill, l), soldRate(next, l)) : l.rateRs }))
               );
-              setInvoiceId(next);
+              setInvoiceId(e.target.value);
               setMoreThanSold(null);
             }}
           >
@@ -225,7 +264,7 @@ export function ReturnBuilder({
                     updateLine(i, {
                       productId: id,
                       colorId: colors.length === 1 ? colors[0].id : "",
-                      rateRs: fillRate(l, soldRate(invoiceId, l.productId), soldRate(invoiceId, id)),
+                      rateRs: fillRate(l, soldRate(bill, l), soldRate(bill, { ...l, productId: id })),
                     });
                   }}
                 />
@@ -235,7 +274,12 @@ export function ReturnBuilder({
                   aria-label="Custom item name"
                   maxLength={120}
                   value={l.description}
-                  onChange={(e) => updateLine(i, { description: e.target.value })}
+                  onChange={(e) =>
+                    updateLine(i, {
+                      description: e.target.value,
+                      rateRs: fillRate(l, soldRate(bill, l), soldRate(bill, { ...l, description: e.target.value })),
+                    })
+                  }
                 />
               )}
               {l.kind === "custom" ? (
@@ -277,6 +321,7 @@ export function ReturnBuilder({
                 ✕
               </Button>
             </div>
+              {onBill(l) && <p className="text-[13px] text-ink-muted">On this bill: {onBill(l)}</p>}
               {l.kind === "custom" && (
                 <div className="flex flex-wrap items-center gap-2 text-[13px] text-ink-muted">
                   <label htmlFor={`cost-${i}`}>What it cost you per {unit?.short ?? "pcs"} (optional)</label>
@@ -308,6 +353,15 @@ export function ReturnBuilder({
           <span className="font-medium text-ink-muted">Credit total</span>
           <span className="font-semibold text-ink">{formatPKR(totalPaisa)}</span>
         </div>
+        {tooMuch ? (
+          <p className="mt-1 text-right text-[13px] text-bad">{tooMuch}</p>
+        ) : (
+          totalPaisa !== typedPaisa && (
+            <p className="mt-1 text-right text-[13px] text-ink-muted">
+              Quantity × rate comes to {formatPKR(typedPaisa)}. The total above is what the bill charged for these goods.
+            </p>
+          )
+        )}
       </Panel>
 
       {error && <p className="text-[13px] text-bad">{error}</p>}

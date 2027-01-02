@@ -5,11 +5,11 @@ import { can } from "@/lib/permissions";
 import { audit } from "@/lib/audit";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
 import { closedPeriodError } from "@/lib/period";
-import { isKnownHead, PERSONAL_HEAD } from "@/lib/expense-heads";
+import { knownHead, PERSONAL_HEAD } from "@/lib/expense-heads";
 import { MissingMoneyAccountError, pickMoneyAccountId } from "@/lib/money-accounts";
 import { getCustomerBalance } from "@/lib/receivables";
 import { billLinksError, customerNameError, overpaymentWarning, sameChequeError } from "@/lib/customer-payments";
-import { getSupplierBalance } from "@/lib/suppliers";
+import { getSupplierBalance, supplierOverpayWarning } from "@/lib/suppliers";
 import { dateInputValue } from "@/lib/dates";
 import { createExpense } from "@/app/(app)/expenses/actions";
 import { recordCustomerPayment } from "@/app/(app)/customers/actions";
@@ -88,10 +88,10 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
           }
 
           const personal = Boolean(args.personal);
-          const category = personal ? PERSONAL_HEAD : args.category ?? "";
-          if (!category) throw new McpToolError("Pick an expense category/head (or set personal: true for an owner drawing).");
-          if (!personal && !(await isKnownHead(category))) {
-            throw new McpToolError(`"${category}" is not one of your shop's expense heads. Call get_shop_context to list valid heads.`);
+          if (!personal && !args.category) throw new McpToolError("Pick an expense category/head (or set personal: true for an owner drawing).");
+          const category = personal ? PERSONAL_HEAD : await knownHead(args.category ?? "");
+          if (!category) {
+            throw new McpToolError(`"${args.category}" is not one of your shop's expense heads. Call get_shop_context to list valid heads.`);
           }
 
           const amountPaisa = rupeesToPaisa(args.amountRs);
@@ -457,6 +457,7 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
           method: z.enum(["CASH", "BANK"]).default("CASH"),
           accountId: idSchema.optional(),
           note: z.string().trim().max(200).optional(),
+          confirmOverpay: z.boolean().optional(),
           allocations: z
             .array(
               z.strictObject({
@@ -550,11 +551,8 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
           const payableBefore = await getSupplierBalance(supplier.id);
           const warnings: string[] = [];
           if (!supplier.active) warnings.push(`${supplier.name} is currently hidden/inactive.`);
-          if (amountPaisa > Math.max(0, payableBefore)) {
-            warnings.push(
-              `This payment (${formatPKR(amountPaisa)}) is more than what you currently owe ${supplier.name} (${formatPKR(Math.max(0, payableBefore))}); the extra will remain as an advance.`
-            );
-          }
+          const overpay = supplierOverpayWarning(supplier.name, payableBefore, amountPaisa);
+          if (overpay) warnings.push(overpay);
 
           const summary = {
             supplier: { id: supplier.id, name: supplier.name },
@@ -595,11 +593,14 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
             return {
               mode: "preview",
               readyToCommit: true,
+              requiresConfirmOverpay: Boolean(overpay),
               warnings,
               summary,
               verificationUrl: buildPreviewUrl(origin, doc),
               visualCard: formatVisualCard(doc),
-              nextStep: "Show the visualCard and verificationUrl to the user for confirmation, then call record_supplier_payment with mode='commit' and a unique idempotencyKey.",
+              nextStep: overpay
+                ? "Show the overpayment warning, visualCard, and verificationUrl to the user. Only commit with confirmOverpay: true and a unique idempotencyKey if they explicitly confirm."
+                : "Show the visualCard and verificationUrl to the user for confirmation, then call record_supplier_payment with mode='commit' and a unique idempotencyKey.",
             };
           }
 
@@ -615,12 +616,16 @@ export function registerWriteTools(server: McpServer, actor: McpActor, origin: s
               fd.set("method", args.method);
               if (resolvedAccount) fd.set("accountId", resolvedAccount.id);
               if (args.note) fd.set("note", args.note);
+              if (args.confirmOverpay) fd.set("confirmOverpay", "1");
               for (const a of allocations) {
                 fd.set(`purchase_${a.purchaseId}`, String(a.amountRs));
               }
 
               const res = await runWithMcpActor(actor, () => recordSupplierPayment(fd));
               if (!res.ok) {
+                if (res.overpay) {
+                  throw new McpToolError(`${res.overpay} Ask the user to confirm and retry with confirmOverpay: true.`);
+                }
                 throw new McpToolError(res.error ?? "Could not record supplier payment.");
               }
               markCommitted(res.id ? { entityType: "SupplierLedgerEntry", entityId: res.id } : undefined);

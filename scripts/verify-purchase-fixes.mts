@@ -76,7 +76,7 @@ const voidIt = (purchaseId: string) => voidPurchase(fd({ purchaseId, reason: "te
 const sell = async (productId: string, qty: number) => must(await createInvoice({ customerId: customer.id, items: [{ productId, qty, rateRs: 5000 }], payments: [] }));
 const credit = (supplierId: string) => ({ paidBy: "CREDIT", supplierId });
 const pay = (supplierId: string, amountRs: number, links: Record<string, number> = {}) =>
-  recordSupplierPayment(fd({ supplierId, amountRs, ...Object.fromEntries(Object.entries(links).map(([id, rs]) => [`purchase_${id}`, rs])) })) as Promise<Saved>;
+  recordSupplierPayment(fd({ supplierId, amountRs, confirmOverpay: "1", ...Object.fromEntries(Object.entries(links).map(([id, rs]) => [`purchase_${id}`, rs])) })) as Promise<Saved>;
 const costOf = async (id: string) => (await prisma.product.findUniqueOrThrow({ where: { id } })).latestCostPaisa / 100;
 const stock = async (productId: string) => ((await prisma.stockMovement.aggregate({ where: { productId }, _sum: { qtyMilli: true } }))._sum.qtyMilli ?? 0) / 1000;
 const owed = async (id: string) => (await getSupplierBalance(id)) / 100;

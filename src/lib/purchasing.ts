@@ -96,6 +96,7 @@ export async function applyAverageCost(
     // Out and in together, never one after the other: once some of the goods are
     // sold, taking the old lines out first can leave nothing (or less) to average.
     const soldQty = out.qty > 0 ? (sold.get(p.id) ?? 0) : 0;
+    // Less than zero when more came back than went out: those goods were not there yet.
     const qty = (onHand.get(p.id) ?? 0) + soldQty;
     const newQty = qty - out.qty + inn.qty;
     const value = qty * p.latestCostPaisa - out.value + inn.value;
@@ -107,7 +108,7 @@ export async function applyAverageCost(
     // Other purchases may have come in between those sales, so the pool is not
     // exact: never leave the range of what the goods really cost.
     const known = costs.get(p.id);
-    if (soldQty > 0 && known) {
+    if (soldQty !== 0 && known) {
       const range = [known.min, known.max, p.latestCostPaisa, ...(inn.qty > 0 ? [Math.round(inn.value / inn.qty)] : [])];
       avg = Math.min(Math.max(avg, Math.min(...range)), Math.max(...range));
     }
@@ -124,8 +125,14 @@ export async function applyAverageCost(
 }
 
 // For an edited or voided purchase, per product: how much was sold (or given out,
-// lost) since it was entered, less what came back, and the lowest and highest cost
-// of the other goods that came in.
+// lost) since it was entered, less what came back or was added by hand, and the
+// lowest and highest cost of the other goods that came in. Added and taken out by
+// hand count alike, so a slip and the entry that undoes it cancel out.
+//
+// Editing a bill writes its stock rows again with a new time, so a bill counts by
+// when the BILL was entered: one from before the purchase sold none of its goods,
+// however late it was edited. Goods such a bill gave back when it was voided did
+// come in since.
 async function soldSince(tx: Tx, purchase: { id: string; createdAt: Date } | undefined, ids: string[]) {
   const sold = new Map<string, number>();
   const costs = new Map<string, { min: number; max: number }>();
@@ -137,11 +144,11 @@ async function soldSince(tx: Tx, purchase: { id: string; createdAt: Date } | und
       createdAt: { gte: purchase.createdAt },
       purchaseId: null,
       transferId: null,
-      OR: [{ invoiceId: { not: null } }, { creditNoteId: { not: null } }, { qtyMilli: { lt: 0 } }],
+      OR: [{ invoiceId: null }, { invoice: { createdAt: { gte: purchase.createdAt } } }, { qtyMilli: { gt: 0 } }],
     },
     _sum: { qtyMilli: true },
   });
-  for (const m of moved) sold.set(m.productId, Math.max(0, -(m._sum.qtyMilli ?? 0)));
+  for (const m of moved) sold.set(m.productId, -(m._sum.qtyMilli ?? 0));
   const others = await tx.stockMovement.groupBy({
     by: ["productId"],
     where: {

@@ -20,6 +20,7 @@ export type PickerProduct = {
   colorStock?: Record<string, number>; // colorId -> thousandths in stock
   stock?: number; // thousandths of `unit`
   unit?: Unit;
+  hidden?: boolean; // deleted since, but on the document being corrected
 };
 
 // Type-to-search product picker (improvement 4). Much faster than a long <select>,
@@ -87,7 +88,7 @@ export function ProductPicker({
     }
   }
 
-  const label = (p: PickerProduct) => productLabel(p);
+  const label = (p: PickerProduct) => productLabel(p) + (p.hidden ? " (hidden)" : "");
 
   return (
     <div className="relative" ref={boxRef}>
@@ -139,6 +140,7 @@ export function ProductPicker({
               <span className="min-w-0">
                 <span className="flex items-center gap-1.5 truncate font-medium">
                   {p.name}
+                  {p.hidden && " (hidden)"}
                   {(p.colors ?? []).map((c) => (
                     <Swatch key={c.id} hex={c.hex} size={10} />
                   ))}

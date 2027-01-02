@@ -10,7 +10,7 @@ import { requirePermApi } from "@/lib/guards";
 import { can } from "@/lib/permissions";
 import { audit } from "@/lib/audit";
 import { formatPKR, rupeesToPaisa } from "@/lib/money";
-import { customerNameError, overpaymentWarning, recordCustomerPaymentTx, sameChequeError } from "@/lib/customer-payments";
+import { customerNameError, lockAndCheckCheque, overpaymentWarning, recordCustomerPaymentTx, sameChequeError } from "@/lib/customer-payments";
 import { getCustomerBalance } from "@/lib/receivables";
 
 // `overpay`: the cheque is more than the customer owes; the form shows it and
@@ -85,17 +85,21 @@ export async function createCheque(formData: FormData): Promise<ActionResult> {
       if (nameError) return { ok: false, error: nameError };
     }
 
-    const created = await prisma.cheque.create({
-      data: {
-        number: d.number,
-        bank: d.bank,
-        amountPaisa,
-        chequeDate: d.chequeDate ? new Date(d.chequeDate) : new Date(),
-        direction: d.direction,
-        status: "PENDING",
-        partyName: d.partyName || null,
-      },
-    });
+    const created = await prisma.$transaction(async (tx) => {
+      // Checked again with the cheque held: someone may be saving the same one now.
+      await lockAndCheckCheque(tx, { number: d.number, bank: d.bank, amountPaisa, direction: d.direction });
+      return tx.cheque.create({
+        data: {
+          number: d.number,
+          bank: d.bank,
+          amountPaisa,
+          chequeDate: d.chequeDate ? new Date(d.chequeDate) : new Date(),
+          direction: d.direction,
+          status: "PENDING",
+          partyName: d.partyName || null,
+        },
+      });
+    }, TX_OPTIONS);
     revalidatePath("/cheques");
     return { ok: true, id: created.id };
 }, (error) => ({ ok: false, error }));

@@ -29,13 +29,20 @@ export async function getAccountBalances(): Promise<
 /** An account as the pick lists show it: Cash first, then banks, oldest first. */
 export type AccountOption = { id: string; name: string; kind: "CASH" | "BANK" };
 
-/** Accounts money can be paid into or out of today (hidden ones left out). */
-export async function getAccountOptions(): Promise<AccountOption[]> {
-  return prisma.moneyAccount.findMany({
-    where: { active: true },
-    orderBy: [{ kind: "asc" }, { createdAt: "asc" }],
-    select: { id: true, name: true, kind: true },
+/**
+ * Accounts money can be paid into or out of today (hidden ones left out).
+ * `used`: the accounts already on the bill or purchase being corrected. They stay
+ * listed after being hidden, or the form would quietly move their money to
+ * another account.
+ */
+export async function getAccountOptions(used: (string | null | undefined)[] = []): Promise<AccountOption[]> {
+  const ids = used.filter((id): id is string => Boolean(id));
+  const accounts = await prisma.moneyAccount.findMany({
+    where: { OR: [{ active: true }, { id: { in: ids } }] },
+    orderBy: [{ kind: "asc" }, { active: "desc" }, { createdAt: "asc" }],
+    select: { id: true, name: true, kind: true, active: true },
   });
+  return accounts.map((a) => ({ id: a.id, name: a.active ? a.name : `${a.name} (hidden)`, kind: a.kind }));
 }
 
 // ---------------------------------------------------------------------------
@@ -70,16 +77,19 @@ export async function requireMoneyAccountId(db: AccountReader, kind: MoneyKind):
  * wallets), checked: it must exist, be in use, and be the right kind (cash
  * money into a Cash account, online money into a Bank or wallet). Nothing
  * picked = the first account of `kind`, as before.
+ * `keepId`: the account the document being corrected already uses. It may stay
+ * even if it was hidden since.
  */
 export async function pickMoneyAccountId(
   db: { moneyAccount: { findUnique: typeof prisma.moneyAccount.findUnique; findFirst: typeof prisma.moneyAccount.findFirst } },
   kind: MoneyKind,
-  requestedId?: string | null
+  requestedId?: string | null,
+  keepId?: string | null
 ): Promise<string> {
   if (!requestedId) return requireMoneyAccountId(db, kind);
   const a = await db.moneyAccount.findUnique({ where: { id: requestedId }, select: { id: true, kind: true, active: true, name: true } });
   if (!a) throw new MissingMoneyAccountError(kind, "That account no longer exists. Refresh the page and pick another. Nothing was saved.");
-  if (!a.active) throw new MissingMoneyAccountError(kind, `${a.name} is hidden on the Cash & Bank page. Pick another account. Nothing was saved.`);
+  if (!a.active && a.id !== keepId) throw new MissingMoneyAccountError(kind, `${a.name} is hidden on the Cash & Bank page. Pick another account. Nothing was saved.`);
   if (a.kind !== kind) {
     throw new MissingMoneyAccountError(
       kind,

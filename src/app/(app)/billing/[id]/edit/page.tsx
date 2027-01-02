@@ -2,12 +2,10 @@ import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requirePage } from "@/lib/guards";
 import { can } from "@/lib/permissions";
-import { toPickerProducts } from "@/lib/picker";
-import { PRODUCT_INCLUDE, listUnits } from "@/lib/products";
+import { billFormLists } from "@/lib/bill-form";
+import { listUnits } from "@/lib/products";
 import { fromMilli } from "@/lib/qty";
 import { dateInputValue, isToday, todayInputValue } from "@/lib/dates";
-import { locationChoice } from "@/lib/stock";
-import { getAccountOptions } from "@/lib/money-accounts";
 import { PageHeader } from "@/components/ui";
 import { BillingBuilder } from "../../new/billing-builder";
 
@@ -32,11 +30,6 @@ export default async function EditBillPage({
   // Only on the day it was entered; after that a bill is corrected by re-issuing.
   if (!isToday(invoice.createdAt)) redirect(`/billing/${invoice.id}/reissue`);
 
-  const [products, customers] = await Promise.all([
-    prisma.product.findMany({ where: { active: true }, include: PRODUCT_INCLUDE, orderBy: { code: "asc" } }),
-    prisma.customer.findMany({ where: { active: true }, orderBy: [{ isCashCustomer: "desc" }, { name: "asc" }] }),
-  ]);
-
   return (
     <div>
       <PageHeader
@@ -44,14 +37,11 @@ export default async function EditBillPage({
         description="Change the date, the items or the payment. Stock and the customer's balance are corrected automatically."
       />
       <BillingBuilder
-        products={await toPickerProducts(products)}
-        customers={customers.map((c) => ({ id: c.id, name: c.name, isCash: c.isCashCustomer }))}
+        {...await billFormLists(invoice)}
         units={await listUnits()}
         today={todayInputValue()}
-        {...await locationChoice(products.map((p) => p.id))}
         canOldBill={canOldBill}
         isOwner={user.role === "OWNER"}
-        accounts={await getAccountOptions()}
         canWebsite={can(user.access, "onlineTally")}
         edit={{
           invoiceId: invoice.id,

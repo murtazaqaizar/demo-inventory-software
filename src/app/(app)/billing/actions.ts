@@ -16,7 +16,9 @@ import { stockKey } from "@/lib/variants";
 import { SHOP_LOCATION_ID, locStockKey } from "@/lib/locations";
 import { belowCostNames, billTotal, billItemRows, buildLines, costsAtSale, discountFor, discountRsSchema, itemSchema, type BuiltLine } from "@/lib/bill-lines";
 import { PAYMENTS_WITH_CHEQUE, docTotal, getCustomerBalance, sumPaid } from "@/lib/receivables";
+import { lockAndCheckCheque } from "@/lib/customer-payments";
 import { lockCustomer } from "@/lib/returns";
+import { sameText } from "@/lib/same-text";
 import { audit } from "@/lib/audit";
 import { can } from "@/lib/permissions";
 import { closedPeriodError } from "@/lib/period";
@@ -30,8 +32,10 @@ import {
   moveBillPayments,
   refreshLastPrices,
   restoreColors,
+  returnColorless,
   returnsBlockingEdit,
   reverseInvoiceMoney,
+  showProductsAgain,
   voidInvoiceTx,
   writeInvoicePayments,
   writeSaleStock,
@@ -54,6 +58,16 @@ function toPaymentInputs(
   }));
 }
 
+// A cheque already entered on another bill, as a payment or on the Cheques page can't
+// pay this bill too. `ownBillId`: the bill being edited or replaced, whose cheques
+// this save writes again. One saved without a number comes back as "(no number)".
+async function checkBillCheques(tx: Prisma.TransactionClient, payments: PaymentInput[], ownBillId?: string) {
+  const cheques = payments
+    .filter((p) => p.method === "CHEQUE" && p.chequeNumber !== "(no number)")
+    .map((p) => ({ number: p.chequeNumber, bank: p.chequeBank, amountPaisa: p.amountPaisa, direction: "RECEIVED" as const }));
+  await lockAndCheckCheque(tx, cheques, ownBillId ? [ownBillId] : []);
+}
+
 export type InvoiceResult =
   | { ok: true; invoiceId: string; number: number }
   | {
@@ -68,6 +82,8 @@ export type InvoiceResult =
       // The quotation was made for someone else (`error` says the same, for callers
       // that don't ask).
       quoteWarning?: string;
+      // This paper bill's number is already on another old bill.
+      sameOldBill?: string;
     };
 
 // Quantities on the stock check are thousandths of the product's unit.
@@ -115,6 +131,7 @@ const invoiceSchema = z.object({
   confirmWebsite: z.boolean().default(false),
   confirmOldMoney: z.boolean().default(false),
   confirmQuoteCustomer: z.boolean().default(false),
+  confirmSameOldBill: z.boolean().default(false),
   // The website order this bill is for. Left out = the form didn't offer it.
   websiteRef: z.string().max(40, "That is not a website order number.").optional(),
   // Split payments (improvement 6). Anything not covered here becomes udhaar.
@@ -146,6 +163,33 @@ function oldBillProblem(d: InvoiceInput, mayEnterOld: boolean): string | null {
   return null;
 }
 
+// Asked once when the same paper bill may be getting typed in a second time. The
+// import skips such a bill. A bill being corrected that keeps its number isn't asked.
+async function sameOldBillWarning(d: InvoiceInput, correcting: { id: string; isOld: boolean; oldBillNo: string | null } | null): Promise<string | null> {
+  const no = d.isOld && !d.confirmSameOldBill ? d.oldBillNo : undefined;
+  if (!no || (correcting?.isOld && correcting.oldBillNo?.trim().toLowerCase() === no.toLowerCase())) return null;
+  const twin = await prisma.invoice.findFirst({
+    where: { isOld: true, oldBillNo: sameText(no), status: { not: "VOIDED" }, ...(correcting ? { id: { not: correcting.id } } : {}) },
+    select: { number: true, customer: { select: { name: true } } },
+    orderBy: { number: "asc" },
+  });
+  return twin ? `Old bill ${no} is already entered as bill #${twin.number} for ${twin.customer.name}. Save it only if this is a different paper bill with the same number.` : null;
+}
+
+// The accounts a bill being corrected already uses: its money may stay in them even
+// after they were hidden.
+const accountsOn = (bill: { payments: { accountId: string | null }[]; items: { costPaidFromId: string | null }[] }) => [
+  ...bill.payments.map((p) => p.accountId),
+  ...bill.items.map((i) => i.costPaidFromId),
+];
+
+// An old bill's cash or online money stays as it was: same amounts, same accounts,
+// same day. Then nothing is added to any account, so there is nothing to ask about.
+function sameOldMoney(was: { date: Date; payments: Parameters<typeof sameMoney>[0] }, payments: PaymentInput[], date: Date): boolean {
+  const direct = <T extends { method: string }>(ps: T[]) => ps.filter((p) => p.method !== "CHEQUE");
+  return dateInputValue(was.date) === dateInputValue(date) && sameMoney(direct(was.payments), direct(payments));
+}
+
 // Last rate sold to this customer for this product (spec feature 14).
 export async function getLastPrice(
   customerId: string,
@@ -167,8 +211,10 @@ async function resolveLocation(locationId: string | undefined) {
 
 // Stock lines asking for more than is on the shelf IN THE BILL'S LOCATION, per
 // color variant. `returning` = what the old version of an edited bill (sold from
-// this same location) is about to put back (stockKey). Each short line also lists
-// the other locations that have some, so the counter knows to transfer it first.
+// this same location) is about to put back (stockKey). A bill that takes no more of
+// something than it already had is never short of it, even when the shelf is below
+// zero. Each short line also lists the other locations that have some, so the
+// counter knows to transfer it first.
 async function findShortStock(
   lines: BuiltLine[],
   location: { id: string; name: string },
@@ -187,8 +233,9 @@ async function findShortStock(
   const here = await getStockAtLocation(location.id, [...productIds], db);
   const short: ShortStock[] = [];
   for (const [key, l] of needed) {
-    const available = (here.byColor.get(key) ?? 0) + (returning.get(key) ?? 0);
-    if (l.total > available)
+    const had = returning.get(key) ?? 0;
+    const available = (here.byColor.get(key) ?? 0) + had;
+    if (l.total > available && l.total > had)
       short.push({ productId: l.productId, colorId: l.colorId, name: l.name, unit: l.unit, available, requested: l.total, location: location.name, elsewhere: [] });
   }
   if (short.length) {
@@ -328,7 +375,10 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
     const cashErr = d.recordOnly ? null : cashSaleError(customer.isCashCustomer, udhaarPaisa);
     if (cashErr) return { ok: false, error: cashErr };
 
-    if (d.isOld && !d.confirmOldMoney) {
+    const sameOldBill = await sameOldBillWarning(d, replaced);
+    if (sameOldBill) return { ok: false, sameOldBill };
+
+    if (d.isOld && !d.confirmOldMoney && !(replaced && sameOldMoney(replaced, toPaymentInputs(d.payments), billDate ?? new Date()))) {
       const oldMoney = await oldBillMoneyWarning(billDate ?? new Date(), d.payments.map((p) => ({ ...p, amountPaisa: rupeesToPaisa(p.amountRs) })));
       if (oldMoney) return { ok: false, oldMoney };
     }
@@ -353,11 +403,14 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
         ? "UDHAAR"
         : d.payments[0]?.method ?? (udhaarPaisa > 0 ? "UDHAAR" : "CASH");
 
+    const keepAccounts = replaced ? accountsOn(replaced) : [];
     const result = await prisma.$transaction(async (tx) => {
-      // The bill being replaced first, read again in case it was just changed.
+      // The bill being replaced first, read again in case it was just changed (or
+      // moved to another customer: the one it has now is the one to hold).
       if (replaced) {
         await lockBill(tx, replaced.id);
-        await lockCustomer(tx, replaced.customerId);
+        const now = await tx.invoice.findUnique({ where: { id: replaced.id }, select: { customerId: true } });
+        if (now) await lockCustomer(tx, now.customerId);
       }
       const was = replaced
         ? await tx.invoice.findUnique({ where: { id: replaced.id }, include: { items: true, quotation: { select: { id: true } } } })
@@ -380,6 +433,8 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
         const websiteWarning = await otherBillsWarning(tx, website.ref, replaced?.id);
         if (websiteWarning) return { websiteWarning };
       }
+
+      await checkBillCheques(tx, toPaymentInputs(d.payments), replaced?.id);
 
       const invoice = await tx.invoice.create({
         data: {
@@ -414,10 +469,11 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
           customerName: customer.name,
           note: `Invoice #${invoice.number}`,
           date: billDate,
+          keepAccounts,
         },
         toPaymentInputs(d.payments)
       );
-      await writeOutsideCosts(tx, { id: invoice.id, number: invoice.number, date: billDate }, lines);
+      await writeOutsideCosts(tx, { id: invoice.id, number: invoice.number, date: billDate }, lines, keepAccounts);
 
       // Close the quotation in the same transaction, so a bill can never exist
       // without its quotation being marked accepted (or the other way round).
@@ -433,7 +489,14 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
       // both count. Its quotation (if any) moves to the new bill, and so do the
       // payments received against it.
       if (was) {
-        const v = await voidInvoiceTx(tx, was.id, { userId: user.id, reason: `Re-issued as bill #${invoice.number}` });
+        // A new bill for the same day takes the same money again on that day, so the
+        // old bill's goes back out on it too: that day, and today, stay as counted.
+        const sameDay = dateInputValue(billDate ?? new Date()) === dateInputValue(was.date);
+        const v = await voidInvoiceTx(tx, was.id, {
+          userId: user.id,
+          reason: `Re-issued as bill #${invoice.number}`,
+          ...(sameDay ? { moneyDate: was.date } : {}),
+        });
         if (!v.ok) throw new SaveRefused(v.error);
         if (was.quotation) {
           await tx.quotation.update({
@@ -441,7 +504,10 @@ export async function createInvoice(input: unknown): Promise<InvoiceResult> {
             data: { status: "ACCEPTED", invoiceId: invoice.id, closedAt: new Date() },
           });
         }
-        if (was.customerId === d.customerId && !d.recordOnly) await moveBillPayments(tx, was.id, invoice.id, udhaarPaisa);
+        // A record-only bill holds no payments (they are the customer's advance).
+        if (was.customerId === d.customerId && was.status === "ACTIVE" && !d.recordOnly) {
+          await moveBillPayments(tx, { fromId: was.id, toId: invoice.id, customerId: d.customerId, owingPaisa: udhaarPaisa });
+        }
       }
 
       return { id: invoice.id, number: invoice.number };
@@ -553,7 +619,10 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
     const cashErr = d.recordOnly ? null : cashSaleError(customer.isCashCustomer, udhaarPaisa);
     if (cashErr) return { ok: false, error: cashErr };
 
-    if (d.isOld && !d.confirmOldMoney) {
+    const sameOldBill = await sameOldBillWarning(d, old);
+    if (sameOldBill) return { ok: false, sameOldBill };
+
+    if (d.isOld && !d.confirmOldMoney && !sameOldMoney(old, toPaymentInputs(d.payments), dateFromInput(d.date) ?? old.date)) {
       const oldMoney = await oldBillMoneyWarning(dateFromInput(d.date) ?? old.date, d.payments.map((p) => ({ ...p, amountPaisa: rupeesToPaisa(p.amountRs) })));
       if (oldMoney) return { ok: false, oldMoney };
     }
@@ -599,7 +668,7 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
       if (blockedNow) return { error: blockedNow };
       // Goods that came back stay sold on this bill, to this customer.
       await lockCustomer(tx, was.customerId);
-      const returned = await returnsBlockingEdit(tx, was, { customerId: d.customerId, recordOnly: d.recordOnly, lines });
+      const returned = await returnsBlockingEdit(tx, was, { customerId: d.customerId, recordOnly: d.recordOnly, lines, totalPaisa: newTotal });
       if (returned) return { error: returned };
       const moneyUnchanged = newDate.getTime() === was.date.getTime() && sameMoney(was.payments, newPayments);
 
@@ -615,6 +684,8 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
         if (websiteWarning) return { websiteWarning };
       }
 
+      await checkBillCheques(tx, newPayments, old.id);
+
       // 1) reverse old money — the cheque this bill created never really existed,
       //    so it is removed rather than bounced.
       if (!moneyUnchanged) {
@@ -628,7 +699,14 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
 
       // 2) clear old lines/stock — allowed only on the day the bill was entered
       await tx.stockMovement.deleteMany({ where: { invoiceId: old.id } });
-      if (!was.isOld) await restoreColors(tx, was.items);
+      if (!was.isOld) {
+        await returnColorless(tx, old.number, was.items, await restoreColors(tx, was.items));
+        // A deleted product shows again when some of it comes back (an old bill takes none).
+        const sold = (items: { productId: string | null; qtyMilli: number }[], id: string) =>
+          items.reduce((s, i) => s + (i.productId === id ? i.qtyMilli : 0), 0);
+        const ids = [...new Set(was.items.flatMap((i) => (i.productId ? [i.productId] : [])))];
+        await showProductsAgain(tx, ids.filter((id) => (d.isOld ? 0 : sold(lines, id)) < sold(was.items, id)));
+      }
       await tx.invoiceItem.deleteMany({ where: { invoiceId: old.id } });
 
       // 3) apply the new bill (same number)
@@ -654,9 +732,15 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
       await refreshLastPrices(tx, d.customerId, products);
       if (was.customerId !== d.customerId) {
         await refreshLastPrices(tx, was.customerId, products);
+      }
+      if (was.customerId !== d.customerId || d.recordOnly) {
         // Payments received against this bill were the first customer's money: they
         // stay on that account as an advance, and must not pay someone else's bill.
+        // A record-only bill charges nothing, so it lets go of them too.
         await tx.paymentAllocation.deleteMany({ where: { invoiceId: old.id } });
+      } else {
+        // A bill made smaller keeps only what it still owes; the rest is advance.
+        await moveBillPayments(tx, { fromId: old.id, toId: old.id, customerId: d.customerId, owingPaisa: udhaarPaisa });
       }
 
       if (!moneyUnchanged) {
@@ -668,11 +752,12 @@ export async function editInvoice(input: unknown): Promise<InvoiceResult> {
             customerName: customer.name,
             note: `Invoice #${old.number} (edited)`,
             date: newDate,
+            keepAccounts: accountsOn(was),
           },
           newPayments
         );
       }
-      await changeOutsideCosts(tx, { id: old.id, number: old.number, oldDate: was.date, date: newDate }, lines);
+      await changeOutsideCosts(tx, { id: old.id, number: old.number, oldDate: was.date, date: newDate }, lines, accountsOn(was));
       return null;
     }, TX_OPTIONS);
     if (refused) return { ok: false, ...refused };

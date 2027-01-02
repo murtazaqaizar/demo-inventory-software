@@ -49,9 +49,7 @@ export function AddCategoryForm({ units }: { units: UnitOption[] }) {
         The unit decides how its products are counted and sold — e.g. wire and pipe by the
         meter, sheets by the foot, tools by the piece. Missing a unit? Add it under Units below.
       </p>
-      {/* key resets the inputs after a successful add */}
       <form
-        key={state.ok ? state.message : "form"}
         {...form}
         className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end"
       >
@@ -183,7 +181,6 @@ export function AddUnitForm() {
   const [state, form, pending] = useSaveForm(createUnit);
   return (
     <form
-      key={state.ok ? state.message : "unit-form"}
       {...form}
       className="grid grid-cols-1 gap-3 border-b border-line px-6 py-4 sm:grid-cols-[1fr_140px_auto_auto] sm:items-end"
     >
@@ -282,7 +279,6 @@ export function AddColorForm() {
   const [state, form, pending] = useSaveForm(createColor);
   return (
     <form
-      key={state.ok ? state.message : "color-form"}
       {...form}
       className="grid grid-cols-1 gap-3 border-b border-line px-6 py-4 sm:grid-cols-[1fr_auto_auto] sm:items-end"
     >
@@ -356,7 +352,6 @@ export function AddLocationForm() {
   const [state, form, pending] = useSaveForm(createLocation);
   return (
     <form
-      key={state.ok ? state.message : "location-form"}
       {...form}
       className="grid grid-cols-1 gap-3 border-b border-line px-6 py-4 sm:grid-cols-[1fr_auto] sm:items-end"
     >
@@ -445,7 +440,6 @@ export function AddBrandForm() {
   const [state, form, pending] = useSaveForm(createBrand);
   return (
     <form
-      key={state.ok ? state.message : "brand-form"}
       {...form}
       className="grid grid-cols-1 gap-3 border-b border-line px-6 py-4 sm:grid-cols-[1fr_auto] sm:items-end"
     >

@@ -29,14 +29,17 @@ export function outsideCosts(lines: CostLine[]): { accountId: string; amountPais
 
 export const outsideCostTotal = (lines: CostLine[]) => outsideCosts(lines).reduce((s, c) => s + c.amountPaisa, 0);
 
-/** Take the money out, dated like the bill's own payments. */
-export async function writeOutsideCosts(tx: Tx, bill: { id: string; number: number; date?: Date }, lines: CostLine[]) {
+/**
+ * Take the money out, dated like the bill's own payments. `keepAccounts`: accounts
+ * the bill being corrected already used, which may stay even if hidden since.
+ */
+export async function writeOutsideCosts(tx: Tx, bill: { id: string; number: number; date?: Date }, lines: CostLine[], keepAccounts: (string | null)[] = []) {
   const costs = outsideCosts(lines);
   if (costs.length === 0) return;
   // Hidden accounts are refused, as for the bill's payments. (One that no longer
   // exists is refused by the database when the bill line is saved.)
   const hidden = await tx.moneyAccount.findFirst({
-    where: { id: { in: costs.map((c) => c.accountId) }, active: false },
+    where: { id: { in: costs.map((c) => c.accountId).filter((id) => !keepAccounts.includes(id)) }, active: false },
     select: { kind: true, name: true },
   });
   if (hidden) {
@@ -84,7 +87,8 @@ export async function reverseOutsideCosts(tx: Tx, invoiceId: string, opts: { not
 export async function changeOutsideCosts(
   tx: Tx,
   bill: { id: string; number: number; oldDate: Date; date: Date },
-  lines: CostLine[]
+  lines: CostLine[],
+  keepAccounts: (string | null)[] = []
 ) {
   const taken = await takenSoFar(tx, bill.id);
   const wanted = new Map<string, number>();
@@ -93,5 +97,5 @@ export async function changeOutsideCosts(
   // Compared by day: saving a bill dated today gives it the current time again.
   if (same && dateInputValue(bill.date) === dateInputValue(bill.oldDate)) return;
   await reverseOutsideCosts(tx, bill.id, { note: `Bill #${bill.number} edited: outside item money put back`, date: bill.oldDate });
-  await writeOutsideCosts(tx, bill, lines);
+  await writeOutsideCosts(tx, bill, lines, keepAccounts);
 }

@@ -43,15 +43,16 @@ export async function getExpenseHeads(): Promise<ExpenseHead[]> {
 }
 
 /**
- * Is this a head an expense may be filed under right now?
+ * The head an expense may be filed under, spelled the way the shop has it ("labour"
+ * gives "Labour"): expenses are totalled by this text. Null = not one of the heads.
  *
  * Checked server-side because the dropdown is only a suggestion — the action has
  * to be the one that decides, or a hand-made request could invent a head that
  * then appears in the books with nothing behind it.
  */
-export async function isKnownHead(name: string): Promise<boolean> {
+export async function knownHead(name: string): Promise<string | null> {
   const heads = await getExpenseHeads();
-  return heads.some((h) => key(h.name) === key(name));
+  return heads.find((h) => key(h.name) === key(name))?.name ?? null;
 }
 
 export function isBuiltIn(name: string): boolean {
