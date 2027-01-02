@@ -14,6 +14,7 @@ import {
   costLines,
   purchaseVoidBlocker,
   reversePurchaseEffects,
+  trimSupplierLinks,
   soldAlreadyError,
   stockDelta,
   voidPurchaseEffects,
@@ -308,6 +309,8 @@ export async function updatePurchase(input: unknown): Promise<ActionResult> {
       // that supplier's advance instead of counting as paid here.
       if (was.supplierId !== (d.supplierId || null) || d.paidBy !== "CREDIT") {
         await tx.supplierPaymentAllocation.deleteMany({ where: { purchaseId: was.id } });
+      } else {
+        await trimSupplierLinks(tx, was.id, totalValue);
       }
 
       const purchase = await tx.purchase.update({

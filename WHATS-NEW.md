@@ -3,6 +3,28 @@
 Changes to this installation, newest first. The previous instance's changelog was
 deliberately not carried over — it is a different shop's history.
 
+## Bug fixes across billing, stock and money (2027-01-02)
+
+Nothing already saved was changed. These rules apply from now on.
+
+- **Correcting a purchase or bill keeps its account.** If the bank account it was paid from had been
+  hidden since, saving any small change moved the money to another account. Now the hidden account,
+  customer and products stay on it, marked **(hidden)**.
+- **Returns give back exactly what the bill charged**, to the paisa, after its discount. At most the
+  full amount comes back, however many returns are made.
+- **The same cheque can't be entered twice**: same number, bank and amount.
+- **The same old bill number** asks you once before it is saved again.
+- **Paying a supplier more than you owe** asks once, as it already did for customers.
+- **Making a credit purchase smaller** frees the extra payment as an advance with that supplier.
+- **Re-issuing a bill paid by cheque** brings the cheque along. One that was cleared goes back to
+  pending, so mark it cleared again. The form tells you.
+- **Changing a bill after you said yes to a warning** asks again, because the answer was for the old bill.
+- **Samples and breakage** can't be more than what is on the shelf.
+- **A customer with a balance, or a supplier you still owe, can't be hidden.** Settle it first.
+- **Dashboard sales** are after returns, and show only to logins allowed to see Billing or Reports.
+- **Expense heads** typed by the AI assistant as "labour" go under your own **Labour**, not a second head.
+- Two people saving the same purchase, product, import or cheque at the same moment can't count it twice.
+
 ## Returns, voids and dates (2027-01-01)
 
 Nothing already saved was changed. These rules apply from now on.

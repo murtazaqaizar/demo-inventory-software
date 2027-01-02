@@ -279,6 +279,23 @@ export async function reversePurchaseEffects(
   await tx.purchaseItem.deleteMany({ where: { purchaseId: purchase.id } });
 }
 
+// A credit purchase made smaller keeps only the payments it still needs, oldest
+// first; the rest goes back to being the supplier's advance (as moveBillPayments
+// does for a bill). Call it with the purchase locked.
+export async function trimSupplierLinks(tx: Tx, purchaseId: string, chargePaisa: number) {
+  const links = await tx.supplierPaymentAllocation.findMany({
+    where: { purchaseId },
+    orderBy: [{ entry: { date: "asc" } }, { id: "asc" }],
+    select: { id: true, amountPaisa: true },
+  });
+  let room = chargePaisa;
+  for (const l of links) {
+    if (room <= 0) await tx.supplierPaymentAllocation.delete({ where: { id: l.id } });
+    else if (l.amountPaisa > room) await tx.supplierPaymentAllocation.update({ where: { id: l.id }, data: { amountPaisa: room } });
+    room -= l.amountPaisa;
+  }
+}
+
 // What a purchase paid on the spot takes out of the account: the goods value
 // plus every landed extra (freight, duty, clearing, transport) — all of it left
 // the till. A credit purchase posts only the goods value to the supplier.

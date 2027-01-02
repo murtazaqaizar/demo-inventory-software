@@ -301,7 +301,8 @@ export async function removePurchaseFromSupplierPayment(input: unknown): Promise
       // must each come off what the other left.
       await tx.$queryRaw`SELECT "id" FROM "SupplierLedgerEntry" WHERE "id" = ${entry.id} FOR UPDATE`;
       const now = await tx.supplierLedgerEntry.findUnique({ where: { id: entry.id }, select: { amountPaisa: true } });
-      const { count } = await tx.supplierPaymentAllocation.deleteMany({ where: { id: alloc.id } });
+      // (An edit that made the purchase smaller may have changed the amount too.)
+      const { count } = await tx.supplierPaymentAllocation.deleteMany({ where: { id: alloc.id, amountPaisa: alloc.amountPaisa } });
       if (!now || count !== 1) throw new SaveRefused("That purchase is no longer on this payment. Refresh the page.");
       const left = now.amountPaisa - alloc.amountPaisa;
       if (mode === "ADVANCE") return left;

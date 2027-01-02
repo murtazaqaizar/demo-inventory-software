@@ -167,6 +167,20 @@ try {
     check("so is none", (await createExpense(fd({ amountRs: "5", note: tag }))).error, "Pick a head for the expense.");
   });
 
+  await part("A credit purchase lowered below what was paid against it", async () => {
+    const buy = (rs: number, extra: object = {}) => ({ paidBy: "CREDIT", supplierId: supplier.id, items: [{ productId: product.id, qty: 1, unitCostRs: rs }], ...extra });
+    const purchaseId = String(must(await createPurchase(buy(1000))).purchaseId);
+    must(await recordSupplierPayment(fd({ supplierId: supplier.id, amountRs: "400", [`purchase_${purchaseId}`]: "400" })));
+    must(await recordSupplierPayment(fd({ supplierId: supplier.id, amountRs: "600", [`purchase_${purchaseId}`]: "600" })));
+    must(await updatePurchase(buy(700, { purchaseId })));
+    const links = async () => (await prisma.supplierPaymentAllocation.findMany({ where: { purchaseId }, orderBy: { entry: { date: "asc" } } })).map((a) => a.amountPaisa / 100);
+    check("keeps only what it still needs, oldest payment first", await links(), [400, 300]);
+    must(await updatePurchase(buy(300, { purchaseId })));
+    check("and lets go of the rest", await links(), [300]);
+    must(await updatePurchase(buy(1000, { purchaseId })));
+    await prisma.supplierLedgerEntry.deleteMany({ where: { supplierId: supplier.id } });
+  });
+
   await part("Paying a supplier more than is owed", async () => {
     must(await createPurchase({ paidBy: "CREDIT", supplierId: supplier.id, items: [{ productId: product.id, qty: 1, unitCostRs: 500 }] }));
     const pay = async (rs: number, extra: Record<string, string> = {}) => (await recordSupplierPayment(fd({ supplierId: supplier.id, amountRs: String(rs), ...extra }))) as Result;

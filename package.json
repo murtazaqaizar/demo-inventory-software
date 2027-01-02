@@ -69,6 +69,7 @@
     "verify:billing2-fixes": "tsx scripts/verify-billing2-fixes.mts",
     "verify:returns-fixes": "tsx scripts/verify-returns-fixes.mts",
     "verify:screens-fixes": "tsx scripts/verify-screens-fixes.mts",
+    "verify:random-days": "tsx scripts/verify-random-days.mts",
     "verify:mcp": "tsx scripts/verify-mcp.mts"
   },
   "dependencies": {

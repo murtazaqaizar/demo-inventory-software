@@ -557,7 +557,8 @@ Bought something only to pass straight on to a customer? On the purchase form, s
 - Ticked the wrong purchase? Under **Payments made**, tap **Remove** next to it and choose:
   **Keep as advance** (the money stays paid to the supplier) or **Reduce the payment** (the
   money goes back into cash or bank).
-- A supplier you paid more than you owe shows **Advance paid**.
+- A supplier you paid more than you owe shows **Advance paid**. Paying more than you owe asks
+  you once first: press **Pay anyway** if it is meant.
 - The bottom row shows your **total payable** across all suppliers, with any advances beside it.
 
 ---
